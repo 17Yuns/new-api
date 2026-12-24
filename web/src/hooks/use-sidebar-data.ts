@@ -17,14 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  Activity,
   Box,
   ClipboardList,
   CreditCard,
   FileText,
-  FlaskConical,
+  Home,
   Key,
-  LayoutDashboard,
+  LineChart,
   ListTodo,
   MessageSquare,
   PlugZap,
@@ -55,18 +54,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   return {
     navGroups: [
       {
-        id: 'chat',
-        title: t('Chat'),
+        id: 'dashboard',
         items: [
           {
-            title: t('Playground'),
-            url: '/playground',
-            icon: FlaskConical,
-          },
-          {
-            title: t('Chat'),
-            icon: MessageSquare,
-            type: 'chat-presets',
+            title: t('Dashboard'),
+            url: '/dashboard/overview',
+            icon: Home,
           },
         ],
       },
@@ -75,14 +68,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         title: t('General'),
         items: [
           {
-            title: t('Overview'),
-            url: '/dashboard/overview',
-            icon: Activity,
+            title: t('Messages'),
+            url: '/playground',
+            icon: MessageSquare,
+            drillIn: true,
           },
           {
-            title: t('Dashboard'),
+            title: t('Analytics'),
             url: '/dashboard/models',
-            icon: LayoutDashboard,
+            activeUrls: ['/dashboard/flow', '/dashboard/users'],
+            icon: LineChart,
           },
           {
             title: t('API Keys'),
@@ -182,6 +177,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             activeUrls: ['/system-settings'],
             icon: Settings,
             requiredRole: ROLE.SUPER_ADMIN,
+            drillIn: true,
             // Model pricing lives in System Settings.
             badge: badges.modelPricing,
           },

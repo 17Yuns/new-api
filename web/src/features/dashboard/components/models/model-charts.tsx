@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
-import { PieChart as PieChartIcon } from 'lucide-react'
+import { LineChart } from 'lucide-react'
 import { useEffect, useMemo, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge } from '@/components/ui/icon-badge'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { useTheme } from '@/context/theme-provider'
 import {
@@ -35,6 +35,7 @@ import type {
 } from '@/features/dashboard/types'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
+import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 let themeManagerPromise: Promise<
@@ -64,18 +65,19 @@ export function ModelCharts(props: ModelChartsProps) {
     '--radius-md',
     `${customization.preset}:${customization.radius}`
   )
-  const [activeTab, setActiveTab] = useState<ModelAnalyticsChartTab>(
-    props.defaultChartTab ?? 'trend'
-  )
+  const [activeTabOverride, setActiveTabOverride] = useState<{
+    base?: ModelAnalyticsChartTab
+    value: ModelAnalyticsChartTab
+  } | null>(null)
+  const activeTab =
+    activeTabOverride && activeTabOverride.base === props.defaultChartTab
+      ? activeTabOverride.value
+      : (props.defaultChartTab ?? 'trend')
   const [themeReady, setThemeReady] = useState(false)
   const themeManagerRef = useRef<
     (typeof import('@visactor/vchart'))['ThemeManager'] | null
   >(null)
   const timeGranularity = props.timeGranularity ?? DEFAULT_TIME_GRANULARITY
-
-  useEffect(() => {
-    if (props.defaultChartTab) setActiveTab(props.defaultChartTab)
-  }, [props.defaultChartTab])
 
   useEffect(() => {
     const updateTheme = async () => {
@@ -109,6 +111,7 @@ export function ModelCharts(props: ModelChartsProps) {
 
   const spec = chartData[CHART_SPEC_KEYS[activeTab]]
   const specType = typeof spec?.type === 'string' ? spec.type : activeTab
+  const isEmpty = !props.loading && props.data.length === 0
   const chartKey = [
     activeTab,
     specType,
@@ -118,52 +121,78 @@ export function ModelCharts(props: ModelChartsProps) {
     customization.preset,
   ].join('-')
 
+  let chartBody: React.ReactNode = null
+  if (props.loading) {
+    chartBody = <Skeleton className='h-full w-full rounded-lg' />
+  } else if (isEmpty) {
+    chartBody = (
+      <div className='flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center'>
+        <LineChart
+          className='text-muted-foreground/45 mb-1 size-7 stroke-[1.4]'
+          aria-hidden='true'
+        />
+        <p className='text-foreground/85 text-sm font-medium'>
+          {t('No usage data for this period')}
+        </p>
+        <p className='text-muted-foreground max-w-sm text-xs'>
+          {t('Try selecting a wider time range or making an API request.')}
+        </p>
+      </div>
+    )
+  } else if (themeReady && spec) {
+    chartBody = (
+      <VChart
+        key={chartKey}
+        spec={{
+          ...spec,
+          theme: resolvedTheme === 'dark' ? 'dark' : 'light',
+          background: 'transparent',
+        }}
+        option={VCHART_OPTION}
+      />
+    )
+  }
+
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='flex w-full flex-col gap-1.5 border-b px-3 py-2 sm:gap-3 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
-        <div className='flex items-center gap-2'>
-          <IconBadge tone='chart-4' size='sm'>
-            <PieChartIcon />
-          </IconBadge>
-          <div className='text-sm font-semibold'>
+    <div className='bg-card border-border overflow-hidden rounded-xl border'>
+      <div className='border-border/70 flex w-full flex-col gap-2.5 border-b px-4 py-3.5 sm:px-5 sm:py-4 lg:flex-row lg:items-center lg:justify-between'>
+        <div className='flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5'>
+          <h3 className='text-foreground text-[14px] font-medium'>
             {t('Model Call Analytics')}
-          </div>
-          <span className='text-muted-foreground text-xs'>
+          </h3>
+          <span className='text-muted-foreground font-mono text-xs tabular-nums'>
             {t('Total:')} {chartData.totalCountDisplay}
           </span>
         </div>
 
-        <div className='bg-muted/60 inline-flex h-7 w-full overflow-x-auto rounded-lg border p-0.5 sm:h-8 sm:w-auto'>
-          {MODEL_ANALYTICS_CHART_OPTIONS.map((tab) => (
-            <button
-              key={tab.value}
-              type='button'
-              onClick={() => setActiveTab(tab.value)}
-              className={`shrink-0 rounded-md px-3 text-xs font-medium transition-colors ${
-                activeTab === tab.value
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {t(tab.labelKey)}
-            </button>
-          ))}
+        <div className='bg-muted/70 border-border/60 inline-flex h-8 w-full overflow-x-auto rounded-lg border p-0.5 sm:w-auto'>
+          {MODEL_ANALYTICS_CHART_OPTIONS.map((tab) => {
+            const active = activeTab === tab.value
+            return (
+              <button
+                key={tab.value}
+                type='button'
+                onClick={() =>
+                  setActiveTabOverride({
+                    base: props.defaultChartTab,
+                    value: tab.value,
+                  })
+                }
+                className={cn(
+                  'flex-1 shrink-0 rounded-md px-3 text-xs font-medium transition-all sm:flex-none',
+                  active
+                    ? 'bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {t(tab.labelKey)}
+              </button>
+            )
+          })}
         </div>
       </div>
 
-      <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-        {themeReady && spec && (
-          <VChart
-            key={chartKey}
-            spec={{
-              ...spec,
-              theme: resolvedTheme === 'dark' ? 'dark' : 'light',
-              background: 'transparent',
-            }}
-            option={VCHART_OPTION}
-          />
-        )}
-      </div>
+      <div className='h-[300px] p-3 sm:h-96 sm:p-4'>{chartBody}</div>
     </div>
   )
 }

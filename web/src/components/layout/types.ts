@@ -43,6 +43,8 @@ export type NavLink = BaseNavItem & {
   url: LinkProps['to'] | (string & {})
   items?: never
   type?: never
+  /** Show a subtle right chevron to hint that clicking drills into a nested sidebar view */
+  drillIn?: boolean
 }
 
 /**
@@ -73,7 +75,7 @@ export type NavItem = NavCollapsible | NavLink | NavChatPresets
  */
 export type NavGroup = {
   id?: string
-  title: string
+  title?: string
   items: NavItem[]
 }
 
@@ -128,8 +130,12 @@ export type SidebarBadges = {
 export type SidebarView = {
   /** Stable identifier (also drives transition animation keys) */
   id: string
+  /** Centered workspace title key rendered in the drill-in header */
+  title?: string
   /** Path matcher that activates this view */
   pathPattern: RegExp
+  /** Whether to filter nav groups through admin/user sidebar_modules visibility */
+  filterBySidebarConfig?: boolean
   /** Back-navigation descriptor; required for nested views */
   parent: SidebarViewParent
   /** Nav group builder, called per render with the active translator and badges */

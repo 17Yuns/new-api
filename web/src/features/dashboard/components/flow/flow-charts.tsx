@@ -31,14 +31,7 @@ import {
   Route,
   WalletCards,
 } from 'lucide-react'
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MultiSelect } from '@/components/multi-select'
@@ -50,7 +43,6 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '@/components/ui/empty'
-import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Toggle } from '@/components/ui/toggle'
@@ -287,31 +279,31 @@ export function FlowCharts(props: FlowChartsProps) {
     () => stages.filter((stage) => !hiddenStages.includes(stage)),
     [stages, hiddenStages]
   )
-  useEffect(() => {
-    const visible = new Set(visibleStages)
+  const toggleStage = (stage: FlowNodeKind) => {
+    const hidden = new Set(hiddenStages)
+    if (hidden.has(stage)) {
+      hidden.delete(stage)
+    } else {
+      const remaining = stages.filter((item) => !hidden.has(item)).length
+      if (remaining <= MIN_VISIBLE_STAGES) return
+      hidden.add(stage)
+    }
+
+    const nextHidden = stages.filter((item) => hidden.has(item))
+    const nextVisible = new Set(
+      stages.filter((item) => !nextHidden.includes(item))
+    )
+    setHiddenStages(nextHidden)
     setSelectedNodes((prev) => {
-      const next = prev.filter((filter) => visible.has(filter.kind))
+      const next = prev.filter((filter) => nextVisible.has(filter.kind))
       return next.length === prev.length ? prev : next
     })
     setActiveFlowNode((prev) =>
-      prev && visible.has(prev.kind) ? prev : undefined
+      prev && nextVisible.has(prev.kind) ? prev : undefined
     )
     // The graph reshapes when columns are toggled, so any highlighted edge may
     // no longer exist. Drop the link selection rather than leave it dangling.
     setActiveFlowLink(undefined)
-  }, [visibleStages])
-  const toggleStage = (stage: FlowNodeKind) => {
-    setHiddenStages((prev) => {
-      const hidden = new Set(prev)
-      if (hidden.has(stage)) {
-        hidden.delete(stage)
-      } else {
-        const remaining = stages.filter((item) => !hidden.has(item)).length
-        if (remaining <= MIN_VISIBLE_STAGES) return prev
-        hidden.add(stage)
-      }
-      return stages.filter((item) => hidden.has(item))
-    })
   }
 
   const timeRange = useMemo(
@@ -674,13 +666,16 @@ export function FlowCharts(props: FlowChartsProps) {
         </div>
       </div>
 
-      <div className='overflow-hidden rounded-lg border'>
-        <div className='flex w-full flex-col gap-2 border-b px-3 py-2 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
+      <div className='bg-card border-border overflow-hidden rounded-xl border'>
+        <div className='border-border/70 flex w-full flex-col gap-2 border-b px-4 py-3.5 sm:px-5 sm:py-4 lg:flex-row lg:items-center lg:justify-between'>
           <div className='flex min-w-0 items-center gap-2'>
-            <IconBadge tone='info' size='sm'>
-              <GitBranch />
-            </IconBadge>
-            <div className='text-sm font-semibold'>{chartTitle}</div>
+            <GitBranch
+              className='text-muted-foreground size-4 shrink-0 stroke-[1.6]'
+              aria-hidden='true'
+            />
+            <h3 className='text-foreground text-[14px] font-medium'>
+              {chartTitle}
+            </h3>
           </div>
           <TooltipProvider>
             <div className='flex min-w-0 items-center gap-1 overflow-x-auto pb-1 lg:justify-end lg:pb-0'>

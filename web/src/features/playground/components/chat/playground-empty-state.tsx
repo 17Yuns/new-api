@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
-  BarChartIcon,
-  CodeSquareIcon,
+  BarChart3Icon,
+  Code2Icon,
+  FileTextIcon,
   GraduationCapIcon,
-  MessageSquarePlusIcon,
-  NotepadTextIcon,
+  PenLineIcon,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,54 +31,39 @@ type PlaygroundEmptyStateProps = {
   onSelectPrompt: (prompt: string) => void
 }
 
-const starterPrompts = [
-  { icon: BarChartIcon, text: 'Analyze data' },
-  { icon: NotepadTextIcon, text: 'Summarize text' },
-  { icon: CodeSquareIcon, text: 'Code' },
-  { icon: GraduationCapIcon, text: 'Get advice' },
-]
+const STARTER_PILLS = [
+  { icon: PenLineIcon, labelKey: 'Write', promptKey: 'Write' },
+  { icon: GraduationCapIcon, labelKey: 'Learn', promptKey: 'Get advice' },
+  { icon: Code2Icon, labelKey: 'Code', promptKey: 'Code' },
+  { icon: BarChart3Icon, labelKey: 'Analyze', promptKey: 'Analyze data' },
+  { icon: FileTextIcon, labelKey: 'Summarize', promptKey: 'Summarize text' },
+] as const
 
-export function PlaygroundEmptyState({
-  onSelectPrompt,
-}: PlaygroundEmptyStateProps) {
+export function PlaygroundEmptyState(props: PlaygroundEmptyStateProps) {
   const { t } = useTranslation()
 
   return (
-    <div className='flex min-h-[min(520px,calc(100svh-18rem))] items-center justify-center px-1 py-8 md:py-12'>
-      <div className='grid w-full max-w-2xl gap-5 text-center'>
-        <div className='bg-muted/50 text-muted-foreground mx-auto flex size-11 items-center justify-center rounded-xl border'>
-          <MessageSquarePlusIcon className='size-5' aria-hidden='true' />
-        </div>
+    <div className='mt-4 flex flex-wrap items-center justify-center gap-2'>
+      {STARTER_PILLS.map(({ icon: Icon, labelKey, promptKey }) => {
+        const label = t(labelKey)
+        const prompt = t(promptKey)
 
-        <div className='grid gap-2'>
-          <h2 className='text-xl font-semibold tracking-tight text-balance md:text-2xl'>
-            {t('Start a playground chat')}
-          </h2>
-          <p className='text-muted-foreground mx-auto max-w-lg text-sm leading-6 text-balance'>
-            {t(
-              'Test a model with a starter prompt, or write your own request below.'
-            )}
-          </p>
-        </div>
-
-        <div className='grid gap-2 sm:grid-cols-2'>
-          {starterPrompts.map(({ icon: Icon, text }) => {
-            const prompt = t(text)
-
-            return (
-              <Button
-                className='h-auto min-h-11 justify-start gap-2 px-3 py-2.5 text-left whitespace-normal'
-                key={text}
-                onClick={() => onSelectPrompt(prompt)}
-                variant='outline'
-              >
-                <Icon className='text-muted-foreground size-4' />
-                <span>{prompt}</span>
-              </Button>
-            )
-          })}
-        </div>
-      </div>
+        return (
+          <Button
+            key={labelKey}
+            type='button'
+            variant='outline'
+            onClick={() => props.onSelectPrompt(prompt)}
+            className='border-border/90 bg-card text-foreground/85 hover:bg-accent/70 hover:text-foreground h-9 gap-2 rounded-xl px-3.5 text-[13px] font-normal shadow-none'
+          >
+            <Icon
+              className='text-muted-foreground size-3.5 stroke-[1.7]'
+              aria-hidden='true'
+            />
+            <span>{label}</span>
+          </Button>
+        )
+      })}
     </div>
   )
 }

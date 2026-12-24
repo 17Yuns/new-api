@@ -18,7 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
-import { Sidebar, SidebarContent, SidebarRail } from '@/components/ui/sidebar'
+import { ProfileDropdown } from '@/components/profile-dropdown'
+import { Sidebar, SidebarContent, SidebarFooter } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
@@ -29,27 +30,17 @@ import { SidebarViewHeader } from './sidebar-view-header'
 /**
  * Application sidebar.
  *
- * Adopts the Vercel / Cloudflare "drill-in" pattern: the URL drives
- * which sidebar *view* is rendered. Clicking a top-level entry like
- * `System Settings` swaps the sidebar to a contextual workspace —
- * with a `← Back to Dashboard` affordance — instead of stacking the
- * sub-navigation inside the root tree.
- *
- * Architecture:
- *   - View resolution + filtering: {@link useSidebarView}
- *   - View registry: `layout/lib/sidebar-view-registry.ts`
- *   - Per-view header: {@link SidebarViewHeader}
- *
- * Adding a new nested view only requires registering a {@link SidebarView}
- * in the registry; this component requires no changes.
+ * Adopts the Claude Platform minimalist navigation rail sitting cleanly
+ * below the full-width top bar, with flat navigation items and a single
+ * anchored workspace/account row in the footer.
  */
 export function AppSidebar() {
-  const { collapsible, variant } = useLayout()
+  const { variant } = useLayout()
   const { key, view, navGroups } = useSidebarView()
   const shouldReduce = useReducedMotion()
 
   return (
-    <Sidebar collapsible={collapsible} variant={variant}>
+    <Sidebar collapsible='offcanvas' variant={variant}>
       {view && <SidebarViewHeader view={view} />}
 
       <SidebarContent className='py-2'>
@@ -71,7 +62,9 @@ export function AppSidebar() {
         </AnimatePresence>
       </SidebarContent>
 
-      <SidebarRail />
+      <SidebarFooter className='border-sidebar-border border-t px-2.5 py-2.5'>
+        <ProfileDropdown variant='sidebar' />
+      </SidebarFooter>
     </Sidebar>
   )
 }

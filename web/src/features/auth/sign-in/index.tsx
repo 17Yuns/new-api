@@ -30,25 +30,42 @@ export function SignIn() {
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
 
+  const showSignUp =
+    !status?.self_use_mode_enabled &&
+    (status?.register_enabled ?? status?.data?.register_enabled ?? true)
+  const hasTerms = Boolean(
+    status?.user_agreement_enabled || status?.privacy_policy_enabled
+  )
+
   return (
     <AuthLayout>
       <div className='w-full space-y-6'>
-        <div className='space-y-2'>
+        <div className='auth-card-head'>
+          <div className='auth-card-kicker'>
+            <i />
+            <span>{t('Welcome back')}</span>
+          </div>
           <h2 className='auth-heading'>{t('Sign in')}</h2>
-          {!status?.self_use_mode_enabled &&
-            status?.register_enabled !== false && (
+          <p className='auth-subtext mt-1.5'>
+            {t('Manage your API keys, usage logs, and account balance.')}
+          </p>
+        </div>
+
+        <UserAuthForm redirectTo={redirect} />
+
+        {showSignUp || hasTerms ? (
+          <div className='auth-card-footer'>
+            {showSignUp ? (
               <p className='auth-subtext'>
                 {t("Don't have an account?")}{' '}
                 <Link to='/sign-up' className='auth-inline-link'>
                   {t('Sign up')}
                 </Link>
               </p>
-            )}
-        </div>
-
-        <UserAuthForm redirectTo={redirect} />
-
-        <TermsFooter variant='sign-in' status={status} />
+            ) : null}
+            <TermsFooter variant='sign-in' status={status} />
+          </div>
+        ) : null}
       </div>
     </AuthLayout>
   )

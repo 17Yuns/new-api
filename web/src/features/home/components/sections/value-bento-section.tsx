@@ -97,26 +97,26 @@ export function ValueBentoSection(props: ValueBentoSectionProps) {
           <article className='bento-card bento-narrow tone-sage reveal'>
             <div>
               <div className='bento-kicker'>
-                {t('02 · Dedicated low-latency routes')}
+                {t('02 · Multi-channel routing & failover')}
               </div>
-              <h3>
-                {t('Rock-solid under high concurrency, uninterrupted sessions')}
-              </h3>
+              <h3>{t('Weighted routing with automatic channel failover')}</h3>
               <p>
                 {t(
-                  'Enterprise multi-region acceleration switches routes seamlessly in milliseconds when congestion or spikes hit. From long Claude Code refactors to production traffic, responses stay consistently smooth.'
+                  'Distribute requests across multiple upstream channels by priority and weight. When a channel hits rate limits or upstream errors before the first token, the gateway automatically retries a healthy backup.'
                 )}
               </p>
             </div>
 
-            <div className='mini-metrics' aria-hidden='true'>
+            <div className='mini-metrics'>
               <div className='mini-metric'>
-                <strong>99.9%</strong>
-                <span>{t('High-availability dedicated output')}</span>
+                <strong>{t('Auto Failover')}</strong>
+                <span>{t('Retry healthy channels on upstream errors')}</span>
               </div>
               <div className='mini-metric'>
-                <strong>&lt; 50ms</strong>
-                <span>{t('Seamless automatic route failover')}</span>
+                <strong>{t('Weighted Routing')}</strong>
+                <span>
+                  {t('Dispatch traffic by priority and channel weight')}
+                </span>
               </div>
             </div>
           </article>
@@ -133,7 +133,7 @@ export function ValueBentoSection(props: ValueBentoSectionProps) {
               </h3>
               <p>
                 {t(
-                  'No subscriptions or minimum spend. Native Prompt Caching discounts significantly lower coding and long-context costs, with real-time latency and billing breakdowns for every request.'
+                  'Supports upstream Prompt Caching discounts where providers offer them, with per-request latency, token usage, and billing breakdowns available in real time.'
                 )}
               </p>
             </div>
@@ -142,23 +142,23 @@ export function ValueBentoSection(props: ValueBentoSectionProps) {
               <div className='quota-row'>
                 <span>{t('Code Assistant')}</span>
                 <div className='quota-track'>
-                  <div className='quota-fill clay' style={{ width: '68%' }} />
+                  <div className='quota-fill clay' style={{ width: '54%' }} />
                 </div>
-                <span>68%</span>
+                <span>54%</span>
               </div>
               <div className='quota-row'>
                 <span>{t('Research & Writing')}</span>
                 <div className='quota-track'>
-                  <div className='quota-fill' style={{ width: '32%' }} />
+                  <div className='quota-fill' style={{ width: '31%' }} />
                 </div>
-                <span>32%</span>
+                <span>31%</span>
               </div>
               <div className='quota-row'>
-                <span>{t('Cache Savings')}</span>
+                <span>{t('Multimodal')}</span>
                 <div className='quota-track'>
-                  <div className='quota-fill sage' style={{ width: '82%' }} />
+                  <div className='quota-fill sage' style={{ width: '15%' }} />
                 </div>
-                <span>-82%</span>
+                <span>15%</span>
               </div>
             </div>
           </article>
@@ -166,16 +166,14 @@ export function ValueBentoSection(props: ValueBentoSectionProps) {
           <article className='bento-card bento-wide tone-dark reveal'>
             <div>
               <div className='bento-kicker'>
-                {t('04 · Token controls & privacy protection')}
+                {t('04 · Token controls & access security')}
               </div>
               <h3>
-                {t(
-                  'Per-project quotas with zero retention of your business data'
-                )}
+                {t('Per-project quotas with fine-grained access control')}
               </h3>
               <p>
                 {t(
-                  'Issue dedicated API keys by project, member, or client with custom model allowlists, spend caps, and expiration dates—revoke any key without disrupting your main account. End-to-end encrypted relay, never stored or used for training.'
+                  'Issue scoped API keys by project, member, or client with custom model allowlists, IP restrictions, spend caps, and expiration dates—revoke any key without disrupting your main account, with full control over access and audit policies.'
                 )}
               </p>
             </div>
@@ -191,7 +189,7 @@ export function ValueBentoSection(props: ValueBentoSectionProps) {
               </span>
               <span>
                 <Shield aria-hidden='true' />
-                {t('Zero storage of prompts or code')}
+                {t('IP allowlists & key expiration')}
               </span>
               <span>
                 <Shield aria-hidden='true' />
@@ -203,29 +201,25 @@ export function ValueBentoSection(props: ValueBentoSectionProps) {
 
         <div
           className='stats-strip reveal'
-          aria-label={t('Platform service metrics')}
+          aria-label={t('Gateway capability highlights')}
         >
           <div className='stat-cell'>
             <strong>
-              100<em>+</em>
+              40<em>+</em>
             </strong>
-            <span>{t('Leading global flagship models ready to call')}</span>
+            <span>{t('Upstream providers and model ecosystems')}</span>
           </div>
           <div className='stat-cell'>
-            <strong>
-              99.9<em>%</em>
-            </strong>
-            <span>{t('Multi-node dedicated route uptime')}</span>
+            <strong>4</strong>
+            <span>{t('Native API protocols with official SDK support')}</span>
           </div>
           <div className='stat-cell'>
-            <strong>
-              90<em>%</em>
-            </strong>
-            <span>{t('Maximum savings on Prompt Caching hits')}</span>
+            <strong>1</strong>
+            <span>{t('Unified API key and billing ledger')}</span>
           </div>
           <div className='stat-cell'>
             <strong>0</strong>
-            <span>{t('Business prompts or code retained')}</span>
+            <span>{t('Code rewrites — just change your Base URL')}</span>
           </div>
         </div>
       </div>

@@ -21,7 +21,6 @@ import { Gauge, HeartPulse, Timer } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
 import {
@@ -61,21 +60,22 @@ export function PerformanceOverview() {
 
   if (!loading && !hasData) {
     return (
-      <div className='text-muted-foreground overflow-hidden rounded-lg border px-4 py-3 text-center text-xs'>
+      <div className='bg-card border-border text-muted-foreground overflow-hidden rounded-xl border px-5 py-3.5 text-center text-xs'>
         {t('No performance data available')}
       </div>
     )
   }
 
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='flex flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-2.5 sm:px-5 sm:py-3'>
+    <div className='bg-card border-border overflow-hidden rounded-xl border'>
+      <div className='flex flex-wrap items-center gap-x-5 gap-y-2.5 px-5 py-3.5'>
         {/* Title */}
-        <div className='flex items-center gap-1.5'>
-          <IconBadge tone='success' size='xs'>
-            <HeartPulse />
-          </IconBadge>
-          <span className='text-xs font-semibold whitespace-nowrap'>
+        <div className='flex items-center gap-2'>
+          <HeartPulse
+            className='text-muted-foreground size-4 stroke-[1.6]'
+            aria-hidden='true'
+          />
+          <span className='text-[13px] font-medium whitespace-nowrap'>
             {t('Performance health')}
           </span>
         </div>
@@ -102,19 +102,16 @@ export function PerformanceOverview() {
               valueClassName={getSuccessRateTextClass(
                 summary?.success_rate ?? Number.NaN
               )}
-              tone='success'
             />
             <InlineMetric
               icon={Timer}
               label={t('Average latency')}
               value={formatLatency(summary?.avg_latency_ms ?? 0)}
-              tone='warning'
             />
             <InlineMetric
               icon={Gauge}
               label={t('Throughput')}
               value={formatThroughput(summary?.avg_tps ?? 0)}
-              tone='info'
             />
           </div>
         )}
@@ -140,19 +137,19 @@ function InlineMetric(props: {
   label: string
   value: string
   valueClassName?: string
-  tone: IconBadgeTone
 }) {
   const Icon = props.icon
 
   return (
     <div className='flex items-center gap-1.5'>
-      <IconBadge tone={props.tone} size='xs'>
-        <Icon />
-      </IconBadge>
-      <span className='text-muted-foreground text-[11px]'>{props.label}</span>
+      <Icon
+        className='text-muted-foreground/75 size-3.5 stroke-[1.6]'
+        aria-hidden='true'
+      />
+      <span className='text-muted-foreground text-xs'>{props.label}</span>
       <span
         className={cn(
-          'font-mono text-xs font-semibold tabular-nums',
+          'text-foreground font-mono text-xs font-semibold tabular-nums',
           props.valueClassName
         )}
       >
@@ -166,7 +163,7 @@ function ModelBadge(props: { model: PerfModelSummary }) {
   const model = props.model
 
   return (
-    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1'>
+    <span className='border-border/80 bg-muted/40 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1'>
       <span className='max-w-[10rem] truncate font-mono text-[11px]'>
         {model.model_name}
       </span>

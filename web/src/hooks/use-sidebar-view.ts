@@ -54,9 +54,18 @@ export function useSidebarView(): ResolvedSidebarView {
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
   const modelPricingBadge = useModelPricingIssueBadge()
-  const badges: SidebarBadges = { modelPricing: modelPricingBadge }
+  const badges = useMemo<SidebarBadges>(
+    () => ({ modelPricing: modelPricingBadge }),
+    [modelPricingBadge]
+  )
   const rootSidebarData = useSidebarData(badges)
+  const view = resolveSidebarView(pathname)
+  const viewRawGroups = useMemo<NavGroup[]>(
+    () => (view ? view.getNavGroups(t, badges) : []),
+    [view, t, badges]
+  )
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
+  const configFilteredView = useSidebarConfig(viewRawGroups)
 
   const rootNavGroups = useMemo<NavGroup[]>(() => {
     const role = userRole ?? ROLE.GUEST
@@ -71,13 +80,13 @@ export function useSidebarView(): ResolvedSidebarView {
       })
   }, [configFilteredRoot, userRole])
 
-  const view = resolveSidebarView(pathname)
-
   if (view) {
     return {
       key: view.id,
       view,
-      navGroups: view.getNavGroups(t, badges),
+      navGroups: view.filterBySidebarConfig
+        ? configFilteredView
+        : viewRawGroups,
     }
   }
 

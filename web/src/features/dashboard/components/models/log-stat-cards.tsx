@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useModelStatCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
@@ -35,7 +34,6 @@ import type {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { computeTimeRange } from '@/lib/time'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 interface LogStatCardsProps {
@@ -43,7 +41,8 @@ interface LogStatCardsProps {
   onDataUpdate?: (data: QuotaDataItem[], loading: boolean) => void
 }
 
-const MAX_INLINE_STAT_CHARS = 7
+const MAX_INLINE_STAT_CHARS = 9
+const PRIMARY_STAT_ORDER = ['quota', 'count', 'tokens'] as const
 
 function formatStatNumber(value: number, locale: Intl.LocalesArgument) {
   const fullValue = formatNumber(value, locale)
@@ -121,107 +120,133 @@ export function LogStatCards(props: LogStatCardsProps) {
     cacheCreation: stats?.totalCacheCreationTokens ?? 0,
   }
 
-  const items = statCardsConfig.map((config) => {
-    const rawValue = config.getValue(adaptedStats, timeRangeMinutes)
-    const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-    const formatted =
-      config.key === 'quota'
-        ? {
-            displayValue: formatQuota(rawValue),
-            fullValue: formatQuota(rawValue),
-          }
-        : formatStatNumber(rawValue, locale)
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const itemsByKey = new Map(
+    statCardsConfig.map((config) => {
+      const rawValue = config.getValue(adaptedStats, timeRangeMinutes)
+      const formatted =
+        config.key === 'quota'
+          ? {
+              displayValue: formatQuota(rawValue),
+              fullValue: formatQuota(rawValue),
+            }
+          : formatStatNumber(rawValue, locale)
 
-    return {
-      key: config.key,
-      title: config.title,
-      value: formatted.displayValue,
-      fullValue: formatted.fullValue,
-      desc: config.description,
-      icon: config.icon,
-      iconTone: config.iconTone,
-    }
-  })
+      return [
+        config.key,
+        {
+          key: config.key,
+          title: config.title,
+          value: formatted.displayValue,
+          fullValue: formatted.fullValue,
+          desc: config.description,
+          icon: config.icon,
+        },
+      ] as const
+    })
+  )
+
+  const primaryItems = PRIMARY_STAT_ORDER.map((key) =>
+    itemsByKey.get(key)
+  ).filter((item): item is NonNullable<typeof item> => Boolean(item))
+
+  const secondaryItems = statCardsConfig
+    .filter(
+      (config) =>
+        !(PRIMARY_STAT_ORDER as readonly string[]).includes(config.key)
+    )
+    .map((config) => itemsByKey.get(config.key))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item))
 
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-7'>
-        {items.map((it, idx) => {
+    <div className='space-y-3'>
+      <div className='grid gap-3.5 md:grid-cols-3'>
+        {primaryItems.map((it) => {
           const Icon = it.icon
-          let valueContent
-          if (loading) {
-            valueContent = (
-              <div className='mt-1 flex flex-col gap-1 sm:mt-2 sm:gap-1.5'>
-                <Skeleton className='h-5 w-16 sm:h-7 sm:w-20' />
-                <Skeleton className='hidden h-3.5 w-28 md:block' />
-              </div>
-            )
-          } else if (error) {
-            valueContent = (
-              <>
-                <div className='text-muted-foreground mt-1 font-mono text-base leading-tight font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl sm:leading-normal'>
-                  --
-                </div>
-                <div className='text-muted-foreground/40 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
-              </>
-            )
-          } else {
-            valueContent = (
-              <>
-                <div
-                  className='text-foreground mt-1 max-w-full truncate font-mono text-base leading-tight font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl sm:leading-normal'
-                  title={it.fullValue}
-                >
-                  {it.value}
-                </div>
-                <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>
-                  {it.desc}
-                </div>
-              </>
-            )
-          }
-
           return (
             <div
               key={it.key}
               role='group'
               aria-label={it.title}
               aria-busy={loading}
-              className={cn(
-                'min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-4 xl:px-4',
-                idx === items.length - 1 &&
-                  items.length % 2 !== 0 &&
-                  'col-span-2 sm:col-span-1'
-              )}
+              className='bg-card border-border flex min-w-0 flex-col justify-between rounded-xl border p-5'
             >
-              <div className='flex min-w-0 items-center gap-1.5 sm:gap-2'>
-                <IconBadge
-                  tone={it.iconTone}
-                  size='stat'
-                  className='size-4 rounded-sm sm:size-7 sm:rounded-md [&>svg]:size-2.5 sm:[&>svg]:size-3.5'
-                >
-                  <Icon />
-                </IconBadge>
-                <div
-                  className='text-muted-foreground truncate text-[11px] leading-4 font-medium tracking-wide uppercase sm:text-xs sm:tracking-wider'
-                  title={it.title}
-                >
+              <div className='flex items-center justify-between gap-2'>
+                <span className='text-muted-foreground truncate text-[13px] font-medium'>
                   {it.title}
-                </div>
+                </span>
+                <Icon
+                  className='text-muted-foreground/70 size-4 shrink-0 stroke-[1.6]'
+                  aria-hidden='true'
+                />
               </div>
 
-              {valueContent}
+              {loading ? (
+                <div className='mt-3 space-y-2'>
+                  <Skeleton className='h-8 w-28' />
+                  <Skeleton className='h-3.5 w-32' />
+                </div>
+              ) : (
+                <>
+                  <div
+                    className='text-foreground mt-2.5 truncate font-mono text-[26px] leading-tight font-semibold tracking-[-0.02em] tabular-nums sm:text-[28px]'
+                    title={error ? undefined : it.fullValue}
+                  >
+                    {error ? '--' : it.value}
+                  </div>
+                  <div className='text-muted-foreground/80 mt-2 truncate text-xs'>
+                    {it.desc}
+                  </div>
+                </>
+              )}
             </div>
           )
         })}
       </div>
-      {/*<p className='text-muted-foreground border-t px-3 py-2 text-xs'>*/}
-      {/*  {t(*/}
-      {/*    'Cache usage is recorded only after the upgrade; historical data is not backfilled.'*/}
-      {/*  )}*/}
-      {/*</p>*/}
+
+      <div className='bg-card border-border divide-border grid grid-cols-2 divide-y overflow-hidden rounded-xl border lg:grid-cols-4 lg:divide-x lg:divide-y-0'>
+        {secondaryItems.map((it) => {
+          const Icon = it.icon
+          return (
+            <div
+              key={it.key}
+              role='group'
+              aria-label={it.title}
+              aria-busy={loading}
+              className='min-w-0 px-4 py-3.5 sm:px-5'
+            >
+              <div className='flex min-w-0 items-center gap-1.5'>
+                <Icon
+                  className='text-muted-foreground/70 size-3.5 shrink-0 stroke-[1.6]'
+                  aria-hidden='true'
+                />
+                <span
+                  className='text-muted-foreground truncate text-xs font-medium'
+                  title={it.title}
+                >
+                  {it.title}
+                </span>
+              </div>
+
+              {loading ? (
+                <Skeleton className='mt-2 h-6 w-20' />
+              ) : (
+                <div className='mt-1.5 flex items-baseline justify-between gap-2'>
+                  <span
+                    className='text-foreground truncate font-mono text-lg font-semibold tracking-[-0.015em] tabular-nums'
+                    title={error ? undefined : it.fullValue}
+                  >
+                    {error ? '--' : it.value}
+                  </span>
+                  <span className='text-muted-foreground/70 hidden truncate text-[11px] xl:inline'>
+                    {it.desc}
+                  </span>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

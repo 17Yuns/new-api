@@ -107,7 +107,7 @@ export function ClosingCtaSection(props: ClosingCtaSectionProps) {
                 </span>
                 <span>
                   <Check aria-hidden='true' />
-                  {t('Zero prompt retention')}
+                  {t('Scoped keys & quota controls')}
                 </span>
               </div>
             </div>

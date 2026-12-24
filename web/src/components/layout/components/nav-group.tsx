@@ -65,11 +65,13 @@ export function NavGroup({ title, items }: NavGroupProps) {
   const href = useLocation({ select: (location) => location.href })
 
   return (
-    <SidebarGroup className='px-2 py-1'>
-      <SidebarGroupLabel className='text-muted-foreground/70 px-2 text-[11px] font-medium tracking-wider uppercase'>
-        {title}
-      </SidebarGroupLabel>
-      <SidebarMenu>
+    <SidebarGroup className={title ? 'px-2.5 py-1.5' : 'px-2.5 pt-2 pb-1'}>
+      {title && (
+        <SidebarGroupLabel className='text-muted-foreground/70 h-7 px-2.5 text-[11.5px] font-normal tracking-[0.01em]'>
+          {title}
+        </SidebarGroupLabel>
+      )}
+      <SidebarMenu className='gap-0.5'>
         {items.map((item) => {
           const key = `${item.title}-${item.url || item.type}`
 
@@ -138,6 +140,12 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
         {item.icon && <item.icon className='shrink-0' />}
         <span className='min-w-0 flex-1 truncate'>{item.title}</span>
         {item.badge && <NavBadge>{item.badge}</NavBadge>}
+        {item.drillIn && (
+          <ChevronRight
+            className='text-muted-foreground/70 ms-auto size-3.5 shrink-0'
+            aria-hidden='true'
+          />
+        )}
       </SidebarMenuButton>
     </SidebarMenuItem>
   )

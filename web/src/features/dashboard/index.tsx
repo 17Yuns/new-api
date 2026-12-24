@@ -25,20 +25,20 @@ import { SectionPageLayout } from '@/components/layout'
 import { FadeIn } from '@/components/page-transition'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { ROLE } from '@/lib/roles'
+import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ModelsChartPreferences } from './components/models/models-chart-preferences'
 import { ModelsFilter } from './components/models/models-filter-dialog'
 import { OverviewDashboard } from './components/overview/overview-dashboard'
-import { DEFAULT_TIME_GRANULARITY } from './constants'
+import { DEFAULT_TIME_GRANULARITY, TIME_RANGE_PRESETS } from './constants'
 import {
   buildDefaultDashboardFilters,
   getDefaultDays,
@@ -60,10 +60,8 @@ import type {
 
 const route = getRouteApi('/_authenticated/dashboard/$section')
 
-const LOG_STAT_CARD_FALLBACK_KEYS = [
-  'count',
-  'quota',
-  'tokens',
+const HERO_STAT_FALLBACK_KEYS = ['quota', 'count', 'tokens'] as const
+const DETAIL_STAT_FALLBACK_KEYS = [
   'cache-read',
   'cache-creation',
   'average-rpm',
@@ -115,30 +113,42 @@ const LazyFlowCharts = lazy(() =>
   }))
 )
 
+function granularityForRangeDays(days: number): TimeGranularity {
+  if (days <= 1) return 'hour'
+  if (days >= 29) return 'week'
+  return 'day'
+}
+
+function detectQuickRangeDays(filters: DashboardFilters): number | null {
+  const start = filters.start_timestamp
+  const end = filters.end_timestamp
+  if (!start || !end) return null
+  const days = Math.round((end.getTime() - start.getTime()) / 86_400_000)
+  return TIME_RANGE_PRESETS.some((preset) => preset.days === days) ? days : null
+}
+
 function LogStatCardsFallback() {
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid min-w-0 grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-7'>
-        {LOG_STAT_CARD_FALLBACK_KEYS.map((key, index) => (
+    <div className='space-y-3'>
+      <div className='grid gap-3.5 md:grid-cols-3'>
+        {HERO_STAT_FALLBACK_KEYS.map((key) => (
           <div
             key={key}
-            className={cn(
-              'min-w-0 px-2.5 py-1.5 sm:px-3 sm:py-4 xl:px-4',
-              index === LOG_STAT_CARD_FALLBACK_KEYS.length - 1 &&
-                'col-span-2 sm:col-span-1'
-            )}
+            className='bg-card border-border rounded-xl border p-5'
           >
-            <div className='flex items-center gap-1.5 sm:gap-2'>
-              <Skeleton className='size-4 rounded-sm sm:size-7 sm:rounded-md' />
-              <Skeleton className='h-4 w-16' />
-            </div>
-            <Skeleton className='mt-1 h-5 w-16 sm:mt-2 sm:h-7 sm:w-20' />
-            <Skeleton className='mt-1 hidden h-3.5 w-28 md:block' />
+            <Skeleton className='h-3.5 w-20' />
+            <Skeleton className='mt-3 h-8 w-28' />
+            <Skeleton className='mt-2.5 h-3.5 w-32' />
           </div>
         ))}
       </div>
-      <div className='border-t px-3 py-2'>
-        <Skeleton className='h-4 w-full max-w-md' />
+      <div className='bg-card border-border divide-border grid grid-cols-2 divide-y rounded-xl border lg:grid-cols-4 lg:divide-x lg:divide-y-0'>
+        {DETAIL_STAT_FALLBACK_KEYS.map((key) => (
+          <div key={key} className='px-5 py-3.5'>
+            <Skeleton className='h-3.5 w-20' />
+            <Skeleton className='mt-2 h-6 w-20' />
+          </div>
+        ))}
       </div>
     </div>
   )
@@ -146,13 +156,13 @@ function LogStatCardsFallback() {
 
 function ModelChartsFallback() {
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='flex items-center justify-between border-b px-4 py-3 sm:px-5'>
-        <Skeleton className='h-5 w-32' />
-        <Skeleton className='h-8 w-72' />
+    <div className='bg-card border-border overflow-hidden rounded-xl border'>
+      <div className='border-border/70 flex items-center justify-between border-b px-5 py-4'>
+        <Skeleton className='h-5 w-36' />
+        <Skeleton className='h-8 w-56 rounded-lg' />
       </div>
-      <div className='h-96 p-2'>
-        <Skeleton className='h-full w-full' />
+      <div className='h-96 p-4'>
+        <Skeleton className='h-full w-full rounded-lg' />
       </div>
     </div>
   )
@@ -160,20 +170,18 @@ function ModelChartsFallback() {
 
 function PerformanceOverviewFallback() {
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-5'>
-        <div className='flex items-center gap-2'>
-          <Skeleton className='h-4 w-24' />
-        </div>
+    <div className='bg-card border-border overflow-hidden rounded-xl border'>
+      <div className='flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-3.5'>
+        <Skeleton className='h-4 w-24' />
         {PERFORMANCE_METRIC_FALLBACK_KEYS.map((key) => (
           <div key={key} className='flex items-center gap-1.5'>
             <Skeleton className='h-3 w-14' />
             <Skeleton className='h-4 w-16' />
           </div>
         ))}
-        <div className='ml-auto flex items-center gap-2'>
+        <div className='ms-auto flex items-center gap-2'>
           {PERFORMANCE_MODEL_FALLBACK_KEYS.map((key) => (
-            <Skeleton key={key} className='h-5 w-28 rounded-full' />
+            <Skeleton key={key} className='h-6 w-28 rounded-lg' />
           ))}
         </div>
       </div>
@@ -231,6 +239,16 @@ export function Dashboard() {
     setModelFilters(buildDefaultDashboardFilters(chartPreferences))
   }, [chartPreferences])
 
+  const handleQuickRangeSelect = useCallback((days: number) => {
+    const { start, end } = getRollingDateRange(days)
+    setModelFilters((prev) => ({
+      ...prev,
+      start_timestamp: start,
+      end_timestamp: end,
+      time_granularity: granularityForRangeDays(days),
+    }))
+  }, [])
+
   const handleDataUpdate = useCallback(
     (data: QuotaDataItem[], loading: boolean) => {
       setModelData(data)
@@ -248,7 +266,6 @@ export function Dashboard() {
     []
   )
 
-  const meta = SECTION_META[activeSection] ?? SECTION_META.overview
   const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
   const visibleSections = useMemo(
     () =>
@@ -266,43 +283,86 @@ export function Dashboard() {
     },
     [navigate]
   )
+
+  const activeQuickRangeDays = useMemo(
+    () => detectQuickRangeDays(modelFilters),
+    [modelFilters]
+  )
+  const hasCustomFilter =
+    Boolean(modelFilters.username?.trim()) || activeQuickRangeDays === null
+
+  const quickRangeControl = (
+    <div
+      role='group'
+      aria-label={t('Quick Range')}
+      className='bg-muted/70 border-border/60 inline-flex h-8 items-center rounded-lg border p-0.5'
+    >
+      {TIME_RANGE_PRESETS.map((preset) => {
+        const active = activeQuickRangeDays === preset.days
+        return (
+          <button
+            key={preset.days}
+            type='button'
+            aria-pressed={active}
+            onClick={() => handleQuickRangeSelect(preset.days)}
+            className={cn(
+              'h-7 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-all',
+              active
+                ? 'bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {t(preset.label)}
+          </button>
+        )
+      })}
+    </div>
+  )
+
   const showSectionTabs =
     activeSection !== 'overview' && visibleSections.length > 1
   const modelActions =
     activeSection === 'models' ? (
       <>
-        <ModelsChartPreferences
-          preferences={chartPreferences}
-          onPreferencesChange={handleChartPreferencesChange}
-        />
+        {quickRangeControl}
         <ModelsFilter
           preferences={chartPreferences}
           currentFilters={modelFilters}
           onFilterChange={handleFilterChange}
           onReset={handleResetFilters}
+          hasActiveIndicator={hasCustomFilter}
+        />
+        <ModelsChartPreferences
+          preferences={chartPreferences}
+          onPreferencesChange={handleChartPreferencesChange}
         />
       </>
     ) : null
   const flowActions =
     activeSection === 'flow' ? (
       <>
+        {quickRangeControl}
         <Tooltip>
           <TooltipTrigger
             render={
               <Button
-                variant='ghost'
-                size='icon'
+                variant='outline'
+                size='icon-sm'
                 onClick={() => setFlowSensitiveVisible((prev) => !prev)}
                 aria-label={
                   flowSensitiveVisible
                     ? t('Hide sensitive data')
                     : t('Show sensitive data')
                 }
-                className='text-muted-foreground hover:text-foreground size-8'
+                className='text-muted-foreground hover:text-foreground size-8 rounded-lg shadow-none'
               />
             }
           >
-            {flowSensitiveVisible ? <Eye /> : <EyeOff />}
+            {flowSensitiveVisible ? (
+              <Eye className='size-4' />
+            ) : (
+              <EyeOff className='size-4' />
+            )}
           </TooltipTrigger>
           <TooltipContent>
             {flowSensitiveVisible
@@ -315,6 +375,7 @@ export function Dashboard() {
           currentFilters={modelFilters}
           onFilterChange={handleFilterChange}
           onReset={handleResetFilters}
+          hasActiveIndicator={hasCustomFilter}
           titleKey='Flow Filters'
           descriptionKey='Filter the traffic flow view by time range and user.'
         />
@@ -328,31 +389,51 @@ export function Dashboard() {
 
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>{t('Analytics')}</SectionPageLayout.Title>
+      {sectionActions != null && (
+        <SectionPageLayout.Actions>{sectionActions}</SectionPageLayout.Actions>
+      )}
       <SectionPageLayout.Content>
-        <div className='space-y-3 sm:space-y-4'>
-          <div className='flex flex-wrap items-center justify-between gap-1.5 sm:gap-2'>
-            {showSectionTabs ? (
-              <Tabs value={activeSection} onValueChange={handleSectionChange}>
-                <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-                  {visibleSections.map((section) => (
-                    <TabsTrigger key={section} value={section}>
+        <div className='space-y-5 pb-6'>
+          <div className='space-y-4'>
+            <p className='text-muted-foreground -mt-1 text-[13.5px]'>
+              {t(
+                'Track token spend, model calls, cache hits, and traffic flow.'
+              )}
+            </p>
+
+            {showSectionTabs && (
+              <div
+                role='tablist'
+                aria-label={t('Analytics')}
+                className='border-border flex items-center gap-6 overflow-x-auto border-b'
+              >
+                {visibleSections.map((section) => {
+                  const isActive = activeSection === section
+                  return (
+                    <button
+                      key={section}
+                      type='button'
+                      role='tab'
+                      aria-selected={isActive}
+                      onClick={() => handleSectionChange(section)}
+                      className={cn(
+                        'relative -mb-px shrink-0 border-b-2 pb-2.5 text-[13.5px] transition-colors outline-none',
+                        isActive
+                          ? 'border-foreground text-foreground font-medium'
+                          : 'text-muted-foreground hover:text-foreground border-transparent font-normal'
+                      )}
+                    >
                       {t(SECTION_META[section].titleKey)}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            ) : (
-              <div />
-            )}
-            {sectionActions != null && (
-              <div className='flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2'>
-                {sectionActions}
+                    </button>
+                  )
+                })}
               </div>
             )}
           </div>
+
           {activeSection === 'models' && (
-            <>
+            <div className='space-y-4'>
               <FadeIn>
                 <Suspense fallback={<LogStatCardsFallback />}>
                   <LazyLogStatCards
@@ -362,13 +443,13 @@ export function Dashboard() {
                 </Suspense>
               </FadeIn>
               {isAdmin && (
-                <FadeIn delay={0.05}>
+                <FadeIn delay={0.04}>
                   <Suspense fallback={<PerformanceOverviewFallback />}>
                     <LazyPerformanceOverview />
                   </Suspense>
                 </FadeIn>
               )}
-              <FadeIn delay={0.1}>
+              <FadeIn delay={0.08}>
                 <Suspense fallback={<ModelChartsFallback />}>
                   <LazyConsumptionDistributionChart
                     data={modelData}
@@ -382,7 +463,7 @@ export function Dashboard() {
                   />
                 </Suspense>
               </FadeIn>
-              <FadeIn delay={0.15}>
+              <FadeIn delay={0.12}>
                 <Suspense fallback={<ModelChartsFallback />}>
                   <LazyModelCharts
                     data={modelData}
@@ -394,7 +475,7 @@ export function Dashboard() {
                   />
                 </Suspense>
               </FadeIn>
-            </>
+            </div>
           )}
           {activeSection === 'users' && (
             <FadeIn>

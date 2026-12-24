@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
-import { AreaChart, BarChart3, WalletCards } from 'lucide-react'
+import { AreaChart, BarChart3 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge } from '@/components/ui/icon-badge'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { useTheme } from '@/context/theme-provider'
 import {
@@ -35,6 +35,7 @@ import type {
 } from '@/features/dashboard/types'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
+import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 let themeManagerPromise: Promise<
@@ -66,18 +67,19 @@ export function ConsumptionDistributionChart(
     '--radius-md',
     `${customization.preset}:${customization.radius}`
   )
-  const [chartType, setChartType] = useState<ConsumptionDistributionChartType>(
-    props.defaultChartType ?? 'bar'
-  )
+  const [chartTypeOverride, setChartTypeOverride] = useState<{
+    base?: ConsumptionDistributionChartType
+    value: ConsumptionDistributionChartType
+  } | null>(null)
+  const chartType =
+    chartTypeOverride && chartTypeOverride.base === props.defaultChartType
+      ? chartTypeOverride.value
+      : (props.defaultChartType ?? 'bar')
   const [themeReady, setThemeReady] = useState(false)
   const themeManagerRef = useRef<
     (typeof import('@visactor/vchart'))['ThemeManager'] | null
   >(null)
   const timeGranularity = props.timeGranularity ?? DEFAULT_TIME_GRANULARITY
-
-  useEffect(() => {
-    if (props.defaultChartType) setChartType(props.defaultChartType)
-  }, [props.defaultChartType])
 
   useEffect(() => {
     const updateTheme = async () => {
@@ -110,6 +112,7 @@ export function ConsumptionDistributionChart(
   )
   const spec = chartType === 'bar' ? chartData.spec_line : chartData.spec_area
   const specType = typeof spec?.type === 'string' ? spec.type : chartType
+  const isEmpty = !props.loading && props.data.length === 0
   const chartKey = [
     chartType,
     specType,
@@ -119,34 +122,72 @@ export function ConsumptionDistributionChart(
     customization.preset,
   ].join('-')
 
+  let chartBody: React.ReactNode = null
+  if (props.loading) {
+    chartBody = <Skeleton className='h-full w-full rounded-lg' />
+  } else if (isEmpty) {
+    chartBody = (
+      <div className='flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center'>
+        <BarChart3
+          className='text-muted-foreground/45 mb-1 size-7 stroke-[1.4]'
+          aria-hidden='true'
+        />
+        <p className='text-foreground/85 text-sm font-medium'>
+          {t('No usage data for this period')}
+        </p>
+        <p className='text-muted-foreground max-w-sm text-xs'>
+          {t('Try selecting a wider time range or making an API request.')}
+        </p>
+      </div>
+    )
+  } else if (themeReady && spec) {
+    chartBody = (
+      <VChart
+        key={chartKey}
+        spec={{
+          ...spec,
+          theme: resolvedTheme === 'dark' ? 'dark' : 'light',
+          background: 'transparent',
+        }}
+        option={VCHART_OPTION}
+      />
+    )
+  }
+
   return (
-    <div className='overflow-hidden rounded-lg border'>
-      <div className='flex w-full flex-col gap-1.5 border-b px-3 py-2 sm:gap-3 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
-        <div className='flex items-center gap-2'>
-          <IconBadge tone='success' size='sm'>
-            <WalletCards />
-          </IconBadge>
-          <div className='text-sm font-semibold'>{t('Quota Distribution')}</div>
-          <span className='text-muted-foreground text-xs'>
+    <div className='bg-card border-border overflow-hidden rounded-xl border'>
+      <div className='border-border/70 flex w-full flex-col gap-2.5 border-b px-4 py-3.5 sm:px-5 sm:py-4 lg:flex-row lg:items-center lg:justify-between'>
+        <div className='flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5'>
+          <h3 className='text-foreground text-[14px] font-medium'>
+            {t('Quota Distribution')}
+          </h3>
+          <span className='text-muted-foreground font-mono text-xs tabular-nums'>
             {t('Total:')} {chartData.totalQuotaDisplay}
           </span>
         </div>
 
-        <div className='bg-muted/60 inline-flex h-7 w-full overflow-x-auto rounded-lg border p-0.5 sm:h-8 sm:w-auto'>
+        <div className='bg-muted/70 border-border/60 inline-flex h-8 w-full overflow-x-auto rounded-lg border p-0.5 sm:w-auto'>
           {CONSUMPTION_DISTRIBUTION_CHART_OPTIONS.map((item) => {
             const Icon = CHART_TYPE_ICONS[item.value]
+            const active = chartType === item.value
             return (
               <button
                 key={item.value}
                 type='button'
-                onClick={() => setChartType(item.value)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                  chartType === item.value
-                    ? 'bg-background text-foreground shadow-sm'
+                onClick={() =>
+                  setChartTypeOverride({
+                    base: props.defaultChartType,
+                    value: item.value,
+                  })
+                }
+                className={cn(
+                  'inline-flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-all sm:flex-none',
+                  active
+                    ? 'bg-card text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
                     : 'text-muted-foreground hover:text-foreground'
-                }`}
+                )}
               >
-                <Icon className='size-3.5' />
+                <Icon className='size-3.5 stroke-[1.7]' aria-hidden='true' />
                 {t(item.labelKey)}
               </button>
             )
@@ -154,19 +195,7 @@ export function ConsumptionDistributionChart(
         </div>
       </div>
 
-      <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
-        {themeReady && spec && (
-          <VChart
-            key={chartKey}
-            spec={{
-              ...spec,
-              theme: resolvedTheme === 'dark' ? 'dark' : 'light',
-              background: 'transparent',
-            }}
-            option={VCHART_OPTION}
-          />
-        )}
-      </div>
+      <div className='h-[300px] p-3 sm:h-96 sm:p-4'>{chartBody}</div>
     </div>
   )
 }

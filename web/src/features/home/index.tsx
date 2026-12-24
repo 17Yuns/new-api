@@ -140,7 +140,7 @@ export function Home() {
   const brandName =
     systemName && systemName !== DEFAULT_SYSTEM_NAME
       ? systemName
-      : t('Purple Polaris')
+      : t('PurplePolaris')
 
   const apiOrigin =
     typeof window !== 'undefined' &&

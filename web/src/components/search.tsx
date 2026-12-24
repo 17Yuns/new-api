@@ -34,11 +34,15 @@ export function Search({ className = '', placeholder }: SearchProps) {
   const { t } = useTranslation()
   const { setOpen } = useSearch()
   const resolvedPlaceholder = placeholder ?? t('Search')
+  const isApplePlatform =
+    typeof navigator !== 'undefined' &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+
   return (
     <Button
       variant='outline'
       className={cn(
-        'bg-muted/25 group text-muted-foreground hover:bg-accent relative h-8 w-full flex-1 justify-start rounded-md text-sm font-normal shadow-none sm:w-40 sm:pe-12 md:flex-none lg:w-52 xl:w-64',
+        'bg-muted/75 border-border/80 group text-muted-foreground hover:bg-muted hover:text-foreground relative h-8 w-full flex-1 justify-start rounded-lg text-[13px] font-normal shadow-none sm:w-44 sm:pe-16 md:flex-none lg:w-64',
         className
       )}
       onClick={() => setOpen(true)}
@@ -46,14 +50,21 @@ export function Search({ className = '', placeholder }: SearchProps) {
     >
       <SearchIcon
         aria-hidden='true'
-        className='absolute start-1.5 top-1/2 -translate-y-1/2'
-        size={16}
+        className='text-muted-foreground/80 absolute start-2.5 top-1/2 -translate-y-1/2'
+        size={14}
       />
-      <span className='ms-4'>{resolvedPlaceholder}</span>
-      <kbd className='bg-muted group-hover:bg-accent pointer-events-none absolute end-[0.3rem] top-[0.3rem] hidden h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium opacity-100 select-none sm:flex'>
-        <span className='text-xs'>⌘</span>
-        {t('K')}
-      </kbd>
+      <span className='ms-5 truncate'>{resolvedPlaceholder}</span>
+      <span
+        aria-hidden='true'
+        className='pointer-events-none absolute end-1.5 top-1/2 hidden -translate-y-1/2 items-center gap-1 select-none sm:flex'
+      >
+        <kbd className='bg-background/90 border-border text-muted-foreground inline-flex h-5 items-center rounded border px-1.5 font-sans text-[10.5px] font-medium'>
+          {isApplePlatform ? '⌘' : 'Ctrl'}
+        </kbd>
+        <kbd className='bg-background/90 border-border text-muted-foreground inline-flex h-5 items-center rounded border px-1.5 font-sans text-[10.5px] font-medium'>
+          {t('K')}
+        </kbd>
+      </span>
     </Button>
   )
 }

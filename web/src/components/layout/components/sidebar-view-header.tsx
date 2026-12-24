@@ -17,17 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ChevronLeft } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import {
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  useSidebar,
-} from '@/components/ui/sidebar'
-import { cn } from '@/lib/utils'
+import { SidebarHeader, useSidebar } from '@/components/ui/sidebar'
 
 import type { SidebarView } from '../types'
 
@@ -36,38 +29,35 @@ type SidebarViewHeaderProps = {
 }
 
 /**
- * Header for a nested sidebar view (Vercel / Cloudflare drill-in pattern).
+ * Header for a nested sidebar view (Claude Platform drill-in pattern).
  *
- * Renders only the back affordance — workspace context is conveyed by
- * the nav groups below, not a redundant title row.
+ * Renders a left back arrow and centered workspace title.
  */
 export function SidebarViewHeader(props: SidebarViewHeaderProps) {
   const { t } = useTranslation()
   const { isMobile, setOpenMobile } = useSidebar()
+  const backLabel = t(props.view.parent.label)
+  const heading = t(props.view.title ?? props.view.parent.label)
 
   return (
-    <SidebarHeader className='border-sidebar-border border-b px-2 py-2'>
-      <SidebarMenu>
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            tooltip={t(props.view.parent.label)}
-            className={cn(
-              'text-muted-foreground hover:text-foreground',
-              'gap-1.5 font-medium'
-            )}
-            render={
-              <Link
-                to={props.view.parent.to}
-                preload={isMobile ? false : undefined}
-                onClick={() => setOpenMobile(false)}
-              />
-            }
-          >
-            <ChevronLeft className='size-4 shrink-0' />
-            <span className='truncate'>{t(props.view.parent.label)}</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      </SidebarMenu>
+    <SidebarHeader className='px-2.5 pt-2.5 pb-1'>
+      <Link
+        to={props.view.parent.to}
+        preload={isMobile ? false : undefined}
+        onClick={() => setOpenMobile(false)}
+        aria-label={backLabel}
+        title={backLabel}
+        className='text-foreground hover:bg-sidebar-accent flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 transition-colors'
+      >
+        <ArrowLeft
+          className='size-4 shrink-0 stroke-[1.75]'
+          aria-hidden='true'
+        />
+        <span className='min-w-0 flex-1 truncate text-center text-[14px] font-medium'>
+          {heading}
+        </span>
+        <span className='size-4 shrink-0' aria-hidden='true' />
+      </Link>
     </SidebarHeader>
   )
 }

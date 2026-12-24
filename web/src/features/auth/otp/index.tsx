@@ -28,19 +28,23 @@ export function Otp() {
   return (
     <AuthLayout>
       <div className='w-full space-y-6'>
-        <div className='space-y-3'>
-          <div className='auth-status-badge' aria-hidden='true'>
+        <div className='auth-card-head'>
+          <div className='auth-status-badge mb-3' aria-hidden='true'>
             <ShieldCheck className='size-6' />
           </div>
+          <div className='auth-card-kicker'>
+            <i />
+            <span>{t('Two-step verification')}</span>
+          </div>
           <h2 className='auth-heading'>{t('Security verification')}</h2>
-          <p className='auth-subtext'>
+          <p className='auth-subtext mt-1.5'>
             {t('Verify your identity to finish signing in.')}
           </p>
         </div>
 
         <OtpForm />
 
-        <div className='border-border/60 border-t pt-4'>
+        <div className='auth-card-footer'>
           <p className='auth-subtext'>
             {t('Session expired?')}{' '}
             <Link to='/sign-in' className='auth-inline-link'>

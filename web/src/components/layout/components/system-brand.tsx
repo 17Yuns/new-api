@@ -61,8 +61,8 @@ export function SystemBrand(props: SystemBrandProps) {
         to='/'
         aria-label={t('Go to home')}
         className={cn(
-          'text-foreground inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-sm font-medium transition-colors outline-none select-none',
-          'hover:bg-accent focus-visible:ring-ring/40 focus-visible:ring-2'
+          'text-foreground inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 font-serif text-[15px] font-medium tracking-[-0.01em] transition-colors outline-none select-none',
+          'hover:bg-accent/70 focus-visible:ring-ring/40 focus-visible:ring-2'
         )}
       >
         <div className='flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-md'>

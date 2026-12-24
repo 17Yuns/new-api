@@ -16,8 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { dataScheme as vchartDefaultDataScheme } from '@visactor/vchart/esm/theme/color-scheme/builtin/default'
-
 import { MAX_CHART_TREND_POINTS } from '@/features/dashboard/constants'
 import type {
   QuotaDataItem,
@@ -39,14 +37,34 @@ type TooltipLineItem = {
   shapeSize?: number
 }
 
-export function getDashboardChartColors(domainLength: number): string[] {
-  const scheme =
-    vchartDefaultDataScheme.find(
-      (item) => !item.maxDomainLength || domainLength <= item.maxDomainLength
-    ) ?? vchartDefaultDataScheme.at(-1)
+const EDITORIAL_CHART_PALETTE = [
+  '#D97757', // terracotta
+  '#6B9ED4', // slate blue
+  '#6F9E7D', // sage green
+  '#D9A35B', // warm ochre
+  '#8E86B8', // muted iris
+  '#C97A8E', // dusty rose
+  '#5C9EAD', // warm teal
+  '#A68B6B', // sandstone
+  '#7C8FA6', // cool pewter
+  '#C48B5C', // apricot clay
+  '#7AA899', // seafoam sage
+  '#9E7B9B', // muted plum
+  '#B89C56', // antique gold
+  '#6E88B5', // denim blue
+  '#B87464', // burnt sienna
+  '#7E9674', // olive moss
+] as const
 
-  return (scheme?.scheme ?? []).filter(
-    (color): color is string => typeof color === 'string'
+export function getDashboardChartColors(domainLength: number): string[] {
+  if (domainLength <= EDITORIAL_CHART_PALETTE.length) {
+    return [...EDITORIAL_CHART_PALETTE]
+  }
+
+  return Array.from(
+    { length: domainLength },
+    (_, index) =>
+      EDITORIAL_CHART_PALETTE[index % EDITORIAL_CHART_PALETTE.length]
   )
 }
 

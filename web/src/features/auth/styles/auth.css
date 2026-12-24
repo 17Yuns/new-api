@@ -293,9 +293,10 @@ For commercial licensing, please contact support@quantumnous.com
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 16px;
   font-size: 12.5px;
+  line-height: 1.5;
   color: var(--auth-muted);
 }
 
@@ -311,25 +312,100 @@ For commercial licensing, please contact support@quantumnous.com
   display: flex;
   flex-direction: column;
   min-height: 100svh;
+  overflow-x: clip;
   background:
+    linear-gradient(
+      90deg,
+      rgba(182, 80, 50, 0.045) 0%,
+      rgba(182, 80, 50, 0.012) 96px,
+      transparent 220px
+    ),
     radial-gradient(
-      ellipse 56% 42% at 88% 8%,
-      rgba(217, 119, 87, 0.05) 0%,
+      ellipse 64% 52% at 92% 4%,
+      rgba(217, 119, 87, 0.09) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 56% 48% at 14% 94%,
+      rgba(117, 115, 154, 0.06) 0%,
+      transparent 70%
+    ),
+    #f9f7f2;
+}
+
+.dark .auth-atelier .auth-main {
+  background:
+    linear-gradient(90deg, rgba(223, 131, 100, 0.045) 0%, transparent 180px),
+    radial-gradient(
+      ellipse 64% 52% at 92% 4%,
+      rgba(223, 131, 100, 0.085) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 56% 48% at 14% 94%,
+      rgba(156, 154, 194, 0.06) 0%,
       transparent 70%
     ),
     var(--auth-bg);
 }
 
 .auth-atelier .auth-topbar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 20px clamp(20px, 3vw, 36px) 0;
+  padding: clamp(32px, 3.6vw, 48px) clamp(32px, 4vw, 56px) 0;
   gap: 12px;
 }
 
 .auth-atelier .auth-topbar-brand {
   display: none;
+}
+
+.auth-atelier .auth-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auth-atelier .auth-utility-group {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 999px;
+  background: rgba(255, 253, 249, 0.82);
+  border: 1px solid var(--auth-rule);
+  box-shadow: var(--auth-shadow-xs);
+}
+
+.dark .auth-atelier .auth-utility-group {
+  background: rgba(33, 32, 28, 0.82);
+}
+
+.auth-atelier .auth-utility-group button {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--auth-body);
+}
+
+.auth-atelier .auth-utility-group button:hover {
+  background: var(--auth-surface);
+  color: var(--auth-ink);
+}
+
+.auth-atelier .auth-utility-group svg {
+  width: 14px;
+  height: 14px;
+}
+
+.auth-atelier .auth-utility-sep {
+  width: 1px;
+  height: 13px;
+  background: var(--auth-rule);
 }
 
 .auth-atelier .auth-back-link {
@@ -342,8 +418,10 @@ For commercial licensing, please contact support@quantumnous.com
   font-size: 13px;
   font-weight: 500;
   color: var(--auth-body);
-  background: rgba(255, 253, 249, 0.86);
+  background: rgba(255, 253, 249, 0.82);
   border: 1px solid var(--auth-rule);
+  box-shadow: var(--auth-shadow-xs);
+  white-space: nowrap;
   transition:
     color 0.18s ease,
     border-color 0.18s ease,
@@ -351,7 +429,7 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 .dark .auth-atelier .auth-back-link {
-  background: rgba(33, 32, 28, 0.86);
+  background: rgba(33, 32, 28, 0.82);
 }
 
 .auth-atelier .auth-back-link:hover {
@@ -361,25 +439,113 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 .auth-atelier .auth-stage {
+  position: relative;
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px clamp(16px, 3.2vw, 40px) 44px;
+  padding: clamp(24px, 3vw, 40px) clamp(20px, 3.6vw, 48px);
 }
 
 .auth-atelier .auth-card {
+  --card-py: clamp(28px, 3vw, 38px);
+  --card-px: clamp(24px, 3vw, 36px);
+  position: relative;
+  overflow: hidden;
   width: 100%;
-  max-width: 460px;
-  border-radius: 22px;
+  max-width: 452px;
+  border-radius: 20px;
   background: var(--auth-paper);
-  border: 1px solid var(--auth-rule);
+  border: 1px solid rgba(20, 20, 19, 0.085);
+  box-shadow:
+    0 20px 48px rgba(34, 24, 16, 0.06),
+    0 2px 6px rgba(34, 24, 16, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  padding: var(--card-py) var(--card-px);
+}
+
+.dark .auth-atelier .auth-card {
+  border-color: var(--auth-rule);
   box-shadow: var(--auth-shadow-card);
-  padding: clamp(26px, 3vw, 38px) clamp(22px, 3vw, 36px);
+}
+
+.auth-atelier .auth-card-head {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--auth-rule);
+}
+
+.auth-atelier .auth-card-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--auth-clay-dark);
+  margin-bottom: 10px;
+}
+
+.auth-atelier .auth-card-kicker i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--auth-clay);
+}
+
+.auth-atelier .auth-card-footer {
+  margin: 24px calc(-1 * var(--card-px)) calc(-1 * var(--card-py));
+  padding: 16px var(--card-px);
+  background: #f5f1e9;
+  border-top: 1px solid var(--auth-rule);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dark .auth-atelier .auth-card-footer {
+  background: rgba(250, 249, 245, 0.03);
+}
+
+.auth-atelier .auth-card-footer .auth-subtext {
+  font-size: 13.5px;
+  text-align: center;
+}
+
+.auth-atelier .auth-main-foot {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px 20px;
+  padding: 0 clamp(32px, 4vw, 56px) clamp(32px, 3.6vw, 48px);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--auth-muted);
+}
+
+.auth-atelier .auth-main-foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+.auth-atelier .auth-main-foot a {
+  transition: color 0.16s ease;
+}
+
+.auth-atelier .auth-main-foot a:hover {
+  color: var(--auth-clay-dark);
+}
+
+.auth-atelier .auth-foot-mobile-only {
+  display: none;
 }
 
 .auth-atelier .auth-heading {
-  font: 500 clamp(24px, 2.2vw, 28px)/1.28 var(--auth-serif);
+  font: 500 clamp(24px, 2.1vw, 28px)/1.28 var(--auth-serif);
   letter-spacing: -0.02em;
   color: var(--auth-ink);
 }
@@ -409,9 +575,9 @@ For commercial licensing, please contact support@quantumnous.com
 /* Harmonized form controls inside the warm paper card */
 .auth-atelier .auth-card [data-slot='input'],
 .auth-atelier .auth-card input:not([type='checkbox']):not([type='radio']) {
-  height: 42px;
+  height: 44px;
   border-radius: 11px;
-  background-color: var(--auth-bg);
+  background-color: #f8f5ef;
   border-color: var(--auth-rule-strong);
   color: var(--auth-ink);
   font-size: 14px;
@@ -419,6 +585,25 @@ For commercial licensing, please contact support@quantumnous.com
     border-color 0.18s ease,
     background-color 0.18s ease,
     box-shadow 0.18s ease;
+}
+
+.dark .auth-atelier .auth-card [data-slot='input'],
+.dark
+  .auth-atelier
+  .auth-card
+  input:not([type='checkbox']):not([type='radio']) {
+  background-color: var(--auth-bg);
+}
+
+.auth-atelier
+  .auth-card
+  [data-slot='input']:hover:not(:focus-visible):not(:disabled),
+.auth-atelier
+  .auth-card
+  input:not([type='checkbox']):not([type='radio']):hover:not(
+    :focus-visible
+  ):not(:disabled) {
+  border-color: rgba(182, 80, 50, 0.32);
 }
 
 .auth-atelier .auth-card [data-slot='input']:focus-visible,
@@ -439,11 +624,17 @@ For commercial licensing, please contact support@quantumnous.com
   font-weight: 500;
   letter-spacing: 0.015em;
   box-shadow: 0 2px 6px rgba(20, 20, 19, 0.14);
+  transition:
+    background-color 0.18s ease,
+    transform 0.18s ease,
+    box-shadow 0.18s ease;
 }
 
 .auth-atelier .auth-submit-btn:hover:not(:disabled) {
   background: #35322d;
   color: #fff;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(20, 20, 19, 0.15);
 }
 
 .dark .auth-atelier .auth-submit-btn {
@@ -454,6 +645,7 @@ For commercial licensing, please contact support@quantumnous.com
 .dark .auth-atelier .auth-submit-btn:hover:not(:disabled) {
   background: #ffffff;
   color: #141413;
+  transform: translateY(-1px);
 }
 
 .auth-atelier .auth-alt-btn {
@@ -567,13 +759,39 @@ For commercial licensing, please contact support@quantumnous.com
   }
 
   .auth-atelier .auth-stage {
-    padding: 20px 16px 36px;
+    padding: 20px 16px 28px;
+  }
+
+  .auth-atelier .auth-foot-mobile-only {
+    display: inline;
+  }
+
+  .auth-atelier .auth-main-foot {
+    justify-content: space-between;
+    padding: 0 20px 20px;
   }
 }
 
 @media (max-width: 480px) {
   .auth-atelier .auth-card {
+    --card-py: 24px;
+    --card-px: 18px;
     border-radius: 18px;
-    padding: 24px 18px;
+  }
+
+  .auth-atelier .auth-back-link span {
+    display: none;
+  }
+
+  .auth-atelier .auth-back-link {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-atelier .auth-submit-btn:hover:not(:disabled) {
+    transform: none;
   }
 }

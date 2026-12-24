@@ -317,3 +317,21 @@ it('reveals password strength details only after the user starts typing a passwo
   )
   expect(screen.getByRole('meter', { name: 'Password strength' })).toBeVisible()
 })
+
+it('renders right-pane utility controls, footer links, and card footer navigation', async () => {
+  await renderAuthPage(SignUp, {
+    register_enabled: true,
+    docs_link: 'https://docs.example.test',
+    user_agreement_enabled: true,
+    privacy_policy_enabled: true,
+  })
+
+  expect(screen.getByRole('button', { name: 'Change language' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Toggle theme' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Back to home' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Sign in' })).toBeVisible()
+
+  const docsLink = screen.getByRole('link', { name: 'Developer Docs' })
+  expect(docsLink).toHaveAttribute('href', 'https://docs.example.test')
+  expect(screen.getByRole('link', { name: 'About' })).toBeVisible()
+})

@@ -112,6 +112,7 @@ function getSystemSettingsNavGroups(
  */
 export const SYSTEM_SETTINGS_VIEW: SidebarView = {
   id: 'system-settings',
+  title: 'System Settings',
   pathPattern: /^\/system-settings(\/|$)/,
   parent: {
     to: '/dashboard/overview',

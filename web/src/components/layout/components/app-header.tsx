@@ -16,122 +16,117 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ConfigDrawer } from '@/components/config-drawer'
-import { LanguageSwitcher } from '@/components/language-switcher'
+import { Link } from '@tanstack/react-router'
+import { BookOpen } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+
+import { BrandMark } from '@/components/brand-mark'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
+import { Button } from '@/components/ui/button'
+import { SidebarTrigger } from '@/components/ui/sidebar'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
-import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+import { useStatus } from '@/hooks/use-status'
+import { useSystemConfig } from '@/hooks/use-system-config'
+import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
+import { formatQuota } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
 
-import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
 import { Header } from './header'
-import { SystemBrand } from './system-brand'
-import { TopNav } from './top-nav'
 
-/**
- * General application Header component
- * Integrates navigation bar, search, configuration and profile functions
- *
- * @example
- * // Basic usage
- * <AppHeader />
- *
- * @example
- * // Custom navigation links
- * <AppHeader navLinks={customLinks} />
- *
- * @example
- * // Hide navigation bar and search box
- * <AppHeader showTopNav={false} showSearch={false} />
- *
- * @example
- * // Fully customize left and right content
- * <AppHeader
- *   leftContent={<CustomLeft />}
- *   rightContent={<CustomRight />}
- * />
- */
+const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
+
 type AppHeaderProps = {
-  /**
-   * Custom navigation links, uses default global navigation or dynamically generated from backend if not provided
-   */
   navLinks?: TopNavLink[]
-  /**
-   * Whether to show top navigation bar
-   * @default true
-   */
   showTopNav?: boolean
-  /**
-   * Left content, overrides TopNav if provided
-   */
   leftContent?: React.ReactNode
-  /**
-   * Whether to show search box
-   * @default true
-   */
   showSearch?: boolean
-  /**
-   * Custom right content, overrides default right content if provided
-   */
   rightContent?: React.ReactNode
-  /**
-   * Whether to show notification button
-   * @default true
-   */
   showNotifications?: boolean
-  /**
-   * Whether to show config drawer
-   * @default true
-   */
   showConfigDrawer?: boolean
-  /**
-   * Whether to show profile dropdown
-   * @default true
-   */
   showProfileDropdown?: boolean
 }
 
 export function AppHeader({
-  navLinks = defaultTopNavLinks,
-  showTopNav = true,
   leftContent,
   showSearch = true,
   rightContent,
   showNotifications = true,
-  showConfigDrawer = true,
   showProfileDropdown = true,
 }: AppHeaderProps) {
-  // Prioritize dynamically generated links from backend
-  const dynamicLinks = useTopNavLinks()
-  const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
-
-  // Notifications hook
+  const { t } = useTranslation()
   const notifications = useNotifications()
+  const { systemName, logo } = useSystemConfig()
+  const { status } = useStatus()
+  const user = useAuthStore((state) => state.auth.user)
+  const isWalletVisible = useIsSidebarModuleVisible('/wallet')
+
+  const brandName =
+    systemName && systemName !== DEFAULT_SYSTEM_NAME
+      ? systemName
+      : t('PurplePolaris')
+  const remainQuota = Number(user?.quota ?? 0)
+  const docsUrl =
+    typeof status?.docs_link === 'string' && status.docs_link.trim() !== ''
+      ? status.docs_link.trim()
+      : DEFAULT_DOCS_URL
 
   return (
     <Header>
-      <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
-        <SystemBrand variant='inline' />
+      <div className='flex min-w-0 items-center gap-2'>
+        <SidebarTrigger
+          variant='ghost'
+          className='text-muted-foreground hover:text-foreground size-7 shrink-0 md:hidden'
+        />
+        <Link
+          to='/'
+          aria-label={t('{{brand}} Console', { brand: brandName })}
+          className='text-foreground inline-flex min-w-0 items-center gap-2.5 rounded-md py-0.5 transition-opacity hover:opacity-80'
+        >
+          <BrandMark
+            logo={logo}
+            size={28}
+            className='text-chart-1 size-7 shrink-0 rounded-md object-contain'
+            decorative
+          />
+          <span className='truncate py-0.5 font-serif text-[19px] leading-[1.35] font-medium tracking-[-0.02em] sm:text-[20px]'>
+            {t('{{brand}} Console', { brand: brandName })}
+          </span>
+        </Link>
         <SystemUpdateAction presentation='version' />
+        {leftContent ? (
+          <div className='ms-1 flex items-center'>{leftContent}</div>
+        ) : null}
       </div>
 
-      {leftContent ? (
-        <div className='ms-2 flex items-center'>{leftContent}</div>
-      ) : null}
+      <div className='flex items-center justify-center'>
+        {showSearch && (
+          <Search
+            placeholder={t('Search Console...')}
+            className='w-8 flex-none sm:w-52 md:w-[320px] lg:w-[400px] [&>span]:hidden sm:[&>span]:inline'
+          />
+        )}
+      </div>
 
       {rightContent ?? (
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
-          {showTopNav && (
-            <div className='me-1 hidden lg:block'>
-              <TopNav links={links} />
-            </div>
-          )}
-          {showSearch && (
-            <Search className='w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
-          )}
+        <div className='ms-auto flex shrink-0 items-center justify-end gap-1 sm:gap-2'>
+          <a
+            href={docsUrl}
+            target='_blank'
+            rel='noopener noreferrer'
+            className='text-foreground/85 hover:bg-accent hover:text-foreground hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium transition-colors lg:inline-flex'
+          >
+            <BookOpen
+              className='text-muted-foreground size-4 stroke-[1.6]'
+              aria-hidden='true'
+            />
+            <span>{t('Documentation')}</span>
+          </a>
+
           {showNotifications && (
             <NotificationPopover
               open={notifications.popoverOpen}
@@ -144,9 +139,31 @@ export function AppHeader({
               loading={notifications.loading}
             />
           )}
-          <LanguageSwitcher />
-          {showConfigDrawer && <ConfigDrawer />}
-          {showProfileDropdown && <ProfileDropdown />}
+
+          {isWalletVisible && user && (
+            <>
+              <Link
+                to='/wallet'
+                aria-label={t('Credit remaining')}
+                className='text-foreground/90 hover:text-foreground hidden px-1.5 font-mono text-[13px] font-medium tabular-nums transition-colors sm:inline-flex'
+              >
+                {formatQuota(remainQuota)}
+              </Link>
+              <Button
+                size='sm'
+                className='h-7.5 rounded-lg px-3 text-xs font-medium shadow-none'
+                render={<Link to='/wallet' />}
+              >
+                {t('Add funds')}
+              </Button>
+            </>
+          )}
+
+          {showProfileDropdown && (
+            <div className='md:hidden'>
+              <ProfileDropdown showThemeSettings />
+            </div>
+          )}
         </div>
       )}
     </Header>

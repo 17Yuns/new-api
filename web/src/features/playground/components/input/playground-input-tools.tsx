@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { GlobeIcon, PaperclipIcon, Trash2Icon } from 'lucide-react'
+import { GlobeIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -94,7 +94,7 @@ export function PlaygroundInputTools({
 
   return (
     <>
-      <PromptInputTools className='bg-background/70 border-border/60 rounded-lg border p-1 shadow-xs'>
+      <PromptInputTools className='gap-0.5'>
         <Tooltip>
           <DropdownMenu>
             <TooltipTrigger
@@ -103,13 +103,13 @@ export function PlaygroundInputTools({
                   render={
                     <PromptInputButton
                       aria-label={t('Attach')}
-                      className='text-muted-foreground hover:text-foreground hover:bg-muted/70 font-medium'
+                      className='text-muted-foreground hover:text-foreground hover:bg-accent/70 size-8 rounded-lg'
                       disabled={disabled}
                       variant='ghost'
                     />
                   }
                 >
-                  <PaperclipIcon size={16} />
+                  <PlusIcon size={17} strokeWidth={1.8} />
                 </DropdownMenuTrigger>
               }
             />
@@ -135,12 +135,12 @@ export function PlaygroundInputTools({
             render={
               <PromptInputButton
                 aria-label={t('Search')}
-                className='text-muted-foreground hover:text-foreground hover:bg-muted/70 font-medium'
+                className='text-muted-foreground hover:text-foreground hover:bg-accent/70 size-8 rounded-lg'
                 disabled={disabled}
                 onClick={handleSearchAction}
                 variant='ghost'
               >
-                <GlobeIcon size={16} />
+                <GlobeIcon size={16} strokeWidth={1.7} />
               </PromptInputButton>
             }
           />
@@ -157,24 +157,26 @@ export function PlaygroundInputTools({
           parameterEnabled={parameterEnabled}
         />
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <PromptInputButton
-                aria-label={t('Clear chat history')}
-                className='text-muted-foreground hover:text-destructive hover:bg-destructive/10 font-medium'
-                disabled={disabled || !hasMessages || !onClearMessages}
-                onClick={() => setClearConfirmOpen(true)}
-                variant='ghost'
-              >
-                <Trash2Icon size={16} />
-              </PromptInputButton>
-            }
-          />
-          <TooltipContent>
-            <p>{t('Clear chat history')}</p>
-          </TooltipContent>
-        </Tooltip>
+        {hasMessages && onClearMessages && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PromptInputButton
+                  aria-label={t('Clear chat history')}
+                  className='text-muted-foreground hover:text-destructive hover:bg-destructive/10 size-8 rounded-lg'
+                  disabled={disabled}
+                  onClick={() => setClearConfirmOpen(true)}
+                  variant='ghost'
+                >
+                  <Trash2Icon size={15} strokeWidth={1.7} />
+                </PromptInputButton>
+              }
+            />
+            <TooltipContent>
+              <p>{t('Clear chat history')}</p>
+            </TooltipContent>
+          </Tooltip>
+        )}
       </PromptInputTools>
 
       <ConfirmDialog

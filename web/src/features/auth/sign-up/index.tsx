@@ -32,19 +32,30 @@ export function SignUp() {
   return (
     <AuthLayout>
       <div className='w-full space-y-6'>
-        <div className='space-y-2'>
+        <div className='auth-card-head'>
+          <div className='auth-card-kicker'>
+            <i />
+            <span>{t('Get started')}</span>
+          </div>
           <h2 className='auth-heading'>{t('Create an account')}</h2>
+          <p className='auth-subtext mt-1.5'>
+            {t(
+              'Create an account to issue scoped keys and call models via one endpoint.'
+            )}
+          </p>
+        </div>
+
+        <SignUpForm />
+
+        <div className='auth-card-footer'>
           <p className='auth-subtext'>
             {t('Already have an account?')}{' '}
             <Link to='/sign-in' className='auth-inline-link'>
               {t('Sign in')}
             </Link>
           </p>
+          <TermsFooter variant='sign-up' status={status} />
         </div>
-
-        <SignUpForm />
-
-        <TermsFooter variant='sign-up' status={status} />
       </div>
     </AuthLayout>
   )

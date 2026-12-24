@@ -18,11 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { VChart } from '@visactor/react-vchart'
-import { Users, Loader2 } from 'lucide-react'
+import { Loader2, Users } from 'lucide-react'
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useTheme } from '@/context/theme-provider'
@@ -223,23 +222,26 @@ export function UserCharts(props: UserChartsProps) {
         )}
       </div>
 
-      <div className='grid gap-3'>
+      <div className='grid gap-4'>
         {USER_CHARTS.map((chart) => {
           const spec = chartData[chart.specKey]
 
           return (
             <div
               key={chart.value}
-              className='overflow-hidden rounded-lg border'
+              className='bg-card border-border overflow-hidden rounded-xl border'
             >
-              <div className='flex w-full items-center gap-2 border-b px-3 py-2 sm:px-5 sm:py-3'>
-                <IconBadge tone='info' size='sm'>
-                  <Users />
-                </IconBadge>
-                <div className='text-sm font-semibold'>{t(chart.labelKey)}</div>
+              <div className='border-border/70 flex w-full items-center gap-2 border-b px-4 py-3.5 sm:px-5 sm:py-4'>
+                <Users
+                  className='text-muted-foreground size-4 shrink-0 stroke-[1.6]'
+                  aria-hidden='true'
+                />
+                <h3 className='text-foreground text-[14px] font-medium'>
+                  {t(chart.labelKey)}
+                </h3>
               </div>
 
-              <div className='h-[300px] p-1.5 sm:h-96 sm:p-2'>
+              <div className='h-[300px] p-3 sm:h-96 sm:p-4'>
                 {isLoading ? (
                   <Skeleton className='h-full w-full' />
                 ) : (

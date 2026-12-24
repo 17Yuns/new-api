@@ -22,7 +22,10 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BrandMark } from '@/components/brand-mark'
+import { LanguageSwitcher } from '@/components/language-switcher'
+import { ThemeSwitch } from '@/components/theme-switch'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 import { getLobeIcon } from '@/lib/lobe-icon'
@@ -30,6 +33,7 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 import './styles/auth.css'
 
 const CURRENT_YEAR = new Date().getFullYear()
+const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
 
 const FEATURED_MODELS = [
   { id: 'claude', label: 'Claude', iconName: 'Claude.Color' },
@@ -45,11 +49,17 @@ type AuthLayoutProps = {
 export function AuthLayout(props: AuthLayoutProps) {
   const { t } = useTranslation()
   const { systemName, logo, loading } = useSystemConfig()
+  const { status } = useStatus()
 
   const brandName =
     systemName && systemName !== DEFAULT_SYSTEM_NAME
       ? systemName
-      : t('Purple Polaris')
+      : t('PurplePolaris')
+
+  const docsUrl =
+    typeof status?.docs_link === 'string' && status.docs_link.trim() !== ''
+      ? status.docs_link.trim()
+      : DEFAULT_DOCS_URL
 
   return (
     <div className='auth-atelier'>
@@ -154,7 +164,6 @@ export function AuthLayout(props: AuthLayoutProps) {
           <span>
             &copy; {CURRENT_YEAR} {brandName}
           </span>
-          <Link to='/pricing'>{t('Models & Pricing')}</Link>
         </div>
       </aside>
 
@@ -183,15 +192,50 @@ export function AuthLayout(props: AuthLayoutProps) {
             )}
           </Link>
 
-          <Link to='/' className='auth-back-link'>
-            <ArrowLeft className='size-3.5' aria-hidden='true' />
-            <span>{t('Back to home')}</span>
-          </Link>
+          <div className='auth-topbar-actions'>
+            <div className='auth-utility-group'>
+              <LanguageSwitcher />
+              <span className='auth-utility-sep' aria-hidden='true' />
+              <ThemeSwitch />
+            </div>
+
+            <Link
+              to='/'
+              className='auth-back-link'
+              aria-label={t('Back to home')}
+            >
+              <ArrowLeft className='size-3.5' aria-hidden='true' />
+              <span>{t('Back to home')}</span>
+            </Link>
+          </div>
         </div>
 
         <main className='auth-stage'>
           <div className='auth-card'>{props.children}</div>
         </main>
+
+        <footer className='auth-main-foot'>
+          <span className='auth-foot-mobile-only'>
+            &copy; {CURRENT_YEAR} {brandName}
+          </span>
+
+          <nav
+            className='auth-main-foot-links'
+            aria-label={t('Site navigation')}
+          >
+            <Link to='/pricing'>{t('Models & Pricing')}</Link>
+            <a href={docsUrl} target='_blank' rel='noopener noreferrer'>
+              {t('Developer Docs')}
+            </a>
+            <Link to='/about'>{t('About')}</Link>
+            {status?.user_agreement_enabled ? (
+              <Link to='/user-agreement'>{t('User Agreement')}</Link>
+            ) : null}
+            {status?.privacy_policy_enabled ? (
+              <Link to='/privacy-policy'>{t('Privacy Policy')}</Link>
+            ) : null}
+          </nav>
+        </footer>
       </div>
     </div>
   )

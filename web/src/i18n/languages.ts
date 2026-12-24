@@ -17,13 +17,48 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 export const INTERFACE_LANGUAGE_OPTIONS = [
-  { code: 'zhCN', label: '简体中文' },
-  { code: 'en', label: 'English' },
-  { code: 'fr', label: 'Français' },
-  { code: 'ru', label: 'Русский' },
-  { code: 'ja', label: '日本語' },
-  { code: 'vi', label: 'Tiếng Việt' },
-  { code: 'zhTW', label: '繁體中文' },
+  {
+    code: 'zhCN',
+    label: '简体中文',
+    nativeName: '中文（简体）',
+    englishName: 'Chinese (Simplified)',
+  },
+  {
+    code: 'zhTW',
+    label: '繁體中文',
+    nativeName: '中文（繁體）',
+    englishName: 'Chinese (Traditional)',
+  },
+  {
+    code: 'en',
+    label: 'English',
+    nativeName: 'English (United States)',
+    englishName: 'English (United States)',
+  },
+  {
+    code: 'fr',
+    label: 'Français',
+    nativeName: 'Français (France)',
+    englishName: 'French (France)',
+  },
+  {
+    code: 'ja',
+    label: '日本語',
+    nativeName: '日本語（日本）',
+    englishName: 'Japanese (Japan)',
+  },
+  {
+    code: 'ru',
+    label: 'Русский',
+    nativeName: 'Русский (Россия)',
+    englishName: 'Russian (Russia)',
+  },
+  {
+    code: 'vi',
+    label: 'Tiếng Việt',
+    nativeName: 'Tiếng Việt (Việt Nam)',
+    englishName: 'Vietnamese (Vietnam)',
+  },
 ] as const
 
 export type InterfaceLanguageCode =

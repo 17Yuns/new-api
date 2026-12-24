@@ -110,8 +110,8 @@ describe('Home page', () => {
       ).toBeInTheDocument()
     })
 
-    // Default brand name falls back to Purple Polaris when systemName is default
-    expect(screen.getAllByText('Purple Polaris').length).toBeGreaterThan(0)
+    // Default brand name falls back to PurplePolaris when systemName is default
+    expect(screen.getAllByText('PurplePolaris').length).toBeGreaterThan(0)
 
     // Unauthenticated header shows sign-in/sign-up capsule and closing CTA banner
     expect(screen.getByText('Sign in / Sign up')).toBeInTheDocument()
@@ -149,6 +149,26 @@ describe('Home page', () => {
     expect(screen.getByText('Gemini CLI')).toBeInTheDocument()
     expect(screen.getByText('DeepSeek Harness')).toBeInTheDocument()
     expect(screen.getByText('Open WebUI')).toBeInTheDocument()
+
+    // Grounded gateway capability metrics render without inflated SLA or zero-retention claims
+    const statsStrip = screen.getByLabelText('Gateway capability highlights')
+    expect(statsStrip).toHaveTextContent('40+')
+    expect(statsStrip).toHaveTextContent(
+      'Upstream providers and model ecosystems'
+    )
+    expect(statsStrip).toHaveTextContent(
+      'Native API protocols with official SDK support'
+    )
+    expect(statsStrip).toHaveTextContent('Unified API key and billing ledger')
+    expect(statsStrip).toHaveTextContent(
+      'Code rewrites — just change your Base URL'
+    )
+    expect(screen.getByText('Auto Failover')).toBeInTheDocument()
+    expect(screen.getByText('Weighted Routing')).toBeInTheDocument()
+    expect(screen.getByText('Scoped keys & quota controls')).toBeInTheDocument()
+    expect(screen.queryByText(/99\.9%/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/< 50ms/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Zero prompt retention')).not.toBeInTheDocument()
   })
 
   test('switches multi-model comparison scenarios and opens font license dialog', async () => {

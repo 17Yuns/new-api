@@ -96,9 +96,13 @@ export function ResetPasswordConfirm(props: ResetPasswordConfirmProps) {
   return (
     <AuthLayout>
       <div className='w-full space-y-6'>
-        <div className='space-y-2'>
+        <div className='auth-card-head'>
+          <div className='auth-card-kicker'>
+            <i />
+            <span>{t('Account recovery')}</span>
+          </div>
           <h2 className='auth-heading'>{t('Reset password')}</h2>
-          <p className='auth-subtext'>
+          <p className='auth-subtext mt-1.5'>
             {newPassword
               ? t('auth.resetPasswordConfirm.success')
               : t('auth.resetPasswordConfirm.description')}

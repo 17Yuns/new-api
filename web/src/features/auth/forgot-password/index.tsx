@@ -39,9 +39,13 @@ export function ForgotPassword() {
   return (
     <AuthLayout>
       <div className='w-full space-y-6'>
-        <div className='space-y-2.5'>
+        <div className='auth-card-head'>
+          <div className='auth-card-kicker'>
+            <i />
+            <span>{t('Account recovery')}</span>
+          </div>
           <h2 className='auth-heading'>{t('Forgot password')}</h2>
-          <p className='auth-subtext'>
+          <p className='auth-subtext mt-1.5'>
             {passwordLoginEnabled
               ? t(
                   'Enter your registered email and we will send you a link to reset your password.'
@@ -52,7 +56,7 @@ export function ForgotPassword() {
 
         {passwordLoginEnabled && <ForgotPasswordForm />}
 
-        <div className='border-border/60 border-t pt-4 text-sm'>
+        <div className='auth-card-footer'>
           <p className='auth-subtext'>
             {showSignUp && `${t("Don't have an account?")} `}
             <Link
