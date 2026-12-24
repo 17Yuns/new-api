@@ -31,11 +31,16 @@ import { Toaster } from '@/components/ui/sonner'
 import { api } from '@/lib/api'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
+import { AuthLayout } from '../auth-layout'
 import { ForgotPassword } from '../forgot-password'
+import { UserAuthForm } from '../sign-in/components/user-auth-form'
 import { SignUp } from '../sign-up'
 import type { SystemStatus } from '../types'
 
-async function renderAuthPage(page: typeof SignUp, status: SystemStatus) {
+async function renderAuthPage(
+  page: typeof SignUp | typeof ForgotPassword,
+  status: SystemStatus
+) {
   const client = new QueryClient()
   client.setQueryData(STATUS_QUERY_KEY, status)
   const router = createRouter({
@@ -227,3 +232,88 @@ it.each([
     )
   }
 )
+
+it('enforces legal consent across OAuth, WeChat, and Passkey login methods on sign-in', async () => {
+  const user = userEvent.setup()
+  const client = new QueryClient()
+  client.setQueryData(STATUS_QUERY_KEY, {
+    password_login_enabled: true,
+    github_oauth: true,
+    discord_oauth: true,
+    wechat_login: true,
+    passkey_login: true,
+    user_agreement_enabled: true,
+    privacy_policy_enabled: true,
+  })
+  const authRouter = createRouter({
+    routeTree: createRootRoute({
+      component: () => (
+        <AuthLayout>
+          <h2>Sign in</h2>
+          <UserAuthForm />
+        </AuthLayout>
+      ),
+    }),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={authRouter} />
+      <Toaster />
+    </QueryClientProvider>
+  )
+
+  await screen.findByRole('heading', { level: 2 })
+  const githubBtn = screen.getByRole('button', { name: /GitHub/ })
+  const wechatBtn = screen.getByRole('button', { name: /WeChat/ })
+  expect(githubBtn).toBeDisabled()
+  expect(wechatBtn).toBeDisabled()
+
+  await user.click(screen.getByRole('checkbox'))
+  expect(githubBtn).toBeEnabled()
+  expect(wechatBtn).toBeEnabled()
+})
+
+it('hides password fields when password login is disabled while keeping OAuth accessible', async () => {
+  const client = new QueryClient()
+  client.setQueryData(STATUS_QUERY_KEY, {
+    password_login_enabled: false,
+    github_oauth: true,
+    discord_oauth: true,
+    linuxdo_oauth: true,
+  })
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () => (
+        <AuthLayout>
+          <h2>Sign in</h2>
+          <UserAuthForm />
+        </AuthLayout>
+      ),
+    }),
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+
+  await screen.findByRole('heading', { level: 2 })
+  expect(screen.queryByLabelText('Username or Email')).toBeNull()
+  expect(screen.getByRole('button', { name: /GitHub/ })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /Discord/ })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /LinuxDO/ })).toBeEnabled()
+})
+
+it('reveals password strength details only after the user starts typing a password on sign-up', async () => {
+  const user = userEvent.setup()
+  await renderAuthPage(SignUp, { email_verification: false })
+
+  expect(screen.queryByRole('meter', { name: 'Password strength' })).toBeNull()
+  await user.type(
+    screen.getByPlaceholderText('Enter password (8–128 characters)'),
+    'Abc12345!'
+  )
+  expect(screen.getByRole('meter', { name: 'Password strength' })).toBeVisible()
+})

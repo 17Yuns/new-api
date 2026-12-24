@@ -67,7 +67,7 @@ export function SignUpForm({
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [verificationCode, setVerificationCode] = useState('')
-  const [agreedToLegal, setAgreedToLegal] = useState(false)
+  const [legalChecked, setLegalChecked] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
@@ -104,7 +104,7 @@ export function SignUpForm({
     name: 'confirmPassword',
   })
 
-  const emailValue = form.watch('email')
+  const emailValue = useWatch({ control: form.control, name: 'email' })
   const registrationEnabled =
     status?.register_enabled ?? status?.data?.register_enabled ?? true
   const passwordRegisterEnabled =
@@ -116,6 +116,7 @@ export function SignUpForm({
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
+  const agreedToLegal = !requiresLegalConsent || legalChecked
   const oauthRegisterEnabled =
     status?.oauth_register_enabled ??
     status?.data?.oauth_register_enabled ??
@@ -135,14 +136,6 @@ export function SignUpForm({
       ''
     )
   }, [status])
-
-  useEffect(() => {
-    if (requiresLegalConsent) {
-      setAgreedToLegal(false)
-    } else {
-      setAgreedToLegal(true)
-    }
-  }, [requiresLegalConsent])
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -265,7 +258,7 @@ export function SignUpForm({
       seconds: secondsLeft,
     })
   } else if (isSendingCode) {
-    verificationCodeAction = <Loader2 className='h-4 w-4 animate-spin' />
+    verificationCodeAction = <Loader2 className='size-4 animate-spin' />
   }
 
   let passwordFields: ReactNode
@@ -280,7 +273,11 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>{t('Username')}</FormLabel>
               <FormControl>
-                <Input placeholder={t('Enter your username')} {...field} />
+                <Input
+                  placeholder={t('Enter your username')}
+                  autoComplete='username'
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -301,10 +298,15 @@ export function SignUpForm({
                   {...field}
                 />
               </FormControl>
-              <PasswordStrength
-                id='sign-up-password-strength'
-                value={passwordValue}
-              />
+              {passwordValue ? (
+                <div className='auth-strength-box'>
+                  <PasswordStrength
+                    id='sign-up-password-strength'
+                    value={passwordValue}
+                    quietWhenEmpty
+                  />
+                </div>
+              ) : null}
               <FormMessage />
             </FormItem>
           )}
@@ -351,6 +353,7 @@ export function SignUpForm({
                     <Input
                       placeholder={t('name@example.com')}
                       type='email'
+                      autoComplete='email'
                       {...field}
                     />
                   </FormControl>
@@ -360,35 +363,43 @@ export function SignUpForm({
             />
 
             {/* Verification Code Field */}
-            <div className='flex items-end gap-2'>
-              <div className='flex-1'>
-                <Input
-                  placeholder={t('Verification code')}
-                  value={verificationCode}
-                  onChange={(e) => setVerificationCode(e.target.value)}
-                />
+            <div className='space-y-1.5'>
+              <Label htmlFor='signup-email-code'>
+                {t('Verification code')}
+              </Label>
+              <div className='flex items-center gap-2'>
+                <div className='flex-1'>
+                  <Input
+                    id='signup-email-code'
+                    placeholder={t('Verification code')}
+                    value={verificationCode}
+                    onChange={(e) => setVerificationCode(e.target.value)}
+                    autoComplete='one-time-code'
+                  />
+                </div>
+                <Button
+                  variant='outline'
+                  type='button'
+                  className='auth-alt-btn shrink-0 px-3.5'
+                  disabled={
+                    isLoading ||
+                    isSendingCode ||
+                    isActive ||
+                    !emailValue ||
+                    !turnstileReady
+                  }
+                  onClick={() => void sendCode(emailValue || '')}
+                >
+                  {verificationCodeAction}
+                </Button>
               </div>
-              <Button
-                variant='outline'
-                type='button'
-                disabled={
-                  isLoading ||
-                  isSendingCode ||
-                  isActive ||
-                  !emailValue ||
-                  !turnstileReady
-                }
-                onClick={() => void sendCode(emailValue || '')}
-              >
-                {verificationCodeAction}
-              </Button>
             </div>
           </>
         )}
 
         {/* Turnstile */}
         {isTurnstileEnabled && (
-          <div className='mt-2'>
+          <div className='auth-verify-box'>
             <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
           </div>
         )}
@@ -417,15 +428,14 @@ export function SignUpForm({
         <LegalConsent
           status={status}
           checked={agreedToLegal}
-          onCheckedChange={setAgreedToLegal}
-          className='mt-1'
+          onCheckedChange={setLegalChecked}
         />
 
         {/* Submit Button */}
         {passwordRegisterEnabled && (
           <Button
             type='submit'
-            className='mt-2 w-full justify-center gap-2'
+            className='auth-submit-btn mt-1 w-full justify-center gap-2'
             disabled={
               isLoading ||
               isSendingCode ||
@@ -433,8 +443,8 @@ export function SignUpForm({
               !turnstileReady
             }
           >
-            {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
-            {t('Create account')}
+            {isLoading ? <Loader2 className='size-4 animate-spin' /> : null}
+            <span>{t('Create account')}</span>
           </Button>
         )}
 
@@ -444,7 +454,8 @@ export function SignUpForm({
             disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
             onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
             isWeChatLoading={isWeChatSubmitting}
-            className='pt-2'
+            hideDivider={!passwordRegisterEnabled}
+            className='pt-1'
           />
         )}
       </form>
@@ -482,7 +493,7 @@ export function SignUpForm({
                 className='gap-2'
               >
                 {isWeChatSubmitting ? (
-                  <Loader2 className='h-4 w-4 animate-spin' />
+                  <Loader2 className='size-4 animate-spin' />
                 ) : null}
                 {t('Confirm')}
               </Button>
@@ -494,7 +505,7 @@ export function SignUpForm({
               <img
                 src={wechatQrCodeUrl}
                 alt={t('WeChat login QR code')}
-                className='h-40 w-40 rounded-md border object-contain'
+                className='h-40 w-40 rounded-xl border object-contain p-1.5'
               />
             </div>
           ) : (

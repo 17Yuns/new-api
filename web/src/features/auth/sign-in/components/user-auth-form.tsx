@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link } from '@tanstack/react-router'
-import { Loader2, LogIn, KeyRound } from 'lucide-react'
+import { KeyRound, Loader2, LogIn } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -47,8 +47,8 @@ import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { beginPasskeyLogin, finishPasskeyLogin } from '@/features/auth/passkey'
 import {
-  requestPasskeyAssertion,
   rememberPasskeyRPID,
+  requestPasskeyAssertion,
   type PasskeyDomains,
 } from '@/features/auth/passkey/assertion'
 import { PasskeyDomainSelector } from '@/features/auth/passkey/components/passkey-domain-selector'
@@ -68,7 +68,7 @@ export function UserAuthForm({
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
   const [wechatCode, setWeChatCode] = useState('')
-  const [agreedToLegal, setAgreedToLegal] = useState(false)
+  const [legalChecked, setLegalChecked] = useState(false)
   const [passkeySupported, setPasskeySupported] = useState(false)
   const [isPasskeyLoading, setIsPasskeyLoading] = useState(false)
   const [passkeyDomains, setPasskeyDomains] = useState<PasskeyDomains | null>(
@@ -105,6 +105,7 @@ export function UserAuthForm({
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
+  const agreedToLegal = !requiresLegalConsent || legalChecked
   const passkeyButtonDisabled =
     isPasskeyLoading ||
     !passkeySupported ||
@@ -120,14 +121,6 @@ export function UserAuthForm({
   )
   const hasAlternativeLogin =
     passkeyLoginEnabled || hasWeChatLogin || hasOAuthLogin
-
-  useEffect(() => {
-    if (requiresLegalConsent) {
-      setAgreedToLegal(false)
-    } else {
-      setAgreedToLegal(true)
-    }
-  }, [requiresLegalConsent])
 
   useEffect(() => {
     detectPasskeySupport()
@@ -292,23 +285,29 @@ export function UserAuthForm({
     }
   }
 
-  const alternativeLoginMethods = (
-    <>
+  const alternativeLoginSection = hasAlternativeLogin ? (
+    <div className='space-y-3 pt-1'>
+      {passwordLoginEnabled && (
+        <div className='auth-divider'>
+          <span>{t('Or continue with')}</span>
+        </div>
+      )}
+
       {passkeyLoginEnabled && (
-        <div className='mt-2 space-y-1'>
+        <div className='space-y-1.5'>
           <Button
             type='button'
             variant='outline'
             disabled={passkeyButtonDisabled}
             onClick={handlePasskeyLogin}
-            className='h-11 w-full justify-center gap-2 rounded-lg'
+            className='auth-alt-btn w-full justify-center gap-2'
           >
             {isPasskeyLoading ? (
-              <Loader2 className='h-4 w-4 animate-spin' />
+              <Loader2 className='size-4 animate-spin' />
             ) : (
-              <KeyRound className='h-4 w-4' />
+              <KeyRound className='size-4' />
             )}
-            {t('Sign in with Passkey')}
+            <span>{t('Sign in with Passkey')}</span>
           </Button>
           <PasskeyDomainSelector
             domains={passkeyDomains}
@@ -324,16 +323,16 @@ export function UserAuthForm({
         </div>
       )}
 
-      {/* OAuth Providers */}
       <OAuthProviders
         status={status}
         redirectTo={redirectTo}
         disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
         onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
         isWeChatLoading={isWeChatSubmitting}
+        hideDivider
       />
-    </>
-  )
+    </div>
+  ) : null
 
   return (
     <Form {...form}>
@@ -342,9 +341,7 @@ export function UserAuthForm({
         className={cn('grid gap-4', className)}
         {...props}
       >
-        {hasAlternativeLogin && alternativeLoginMethods}
-
-        {passwordLoginEnabled && (
+        {passwordLoginEnabled ? (
           <>
             {/* Username Field */}
             <FormField
@@ -356,6 +353,7 @@ export function UserAuthForm({
                   <FormControl>
                     <Input
                       placeholder={t('Enter your username or email')}
+                      autoComplete='username'
                       {...field}
                     />
                   </FormControl>
@@ -369,52 +367,64 @@ export function UserAuthForm({
               control={form.control}
               name='password'
               render={({ field }) => (
-                <FormItem className='relative'>
-                  <FormLabel>{t('Password')}</FormLabel>
+                <FormItem>
+                  <div className='flex items-center justify-between gap-2'>
+                    <FormLabel>{t('Password')}</FormLabel>
+                    <Link
+                      to='/forgot-password'
+                      className='text-muted-foreground hover:text-foreground text-xs font-medium transition-colors'
+                    >
+                      {t('Forgot password?')}
+                    </Link>
+                  </div>
                   <FormControl>
                     <PasswordInput
                       placeholder={t('Enter password')}
+                      autoComplete='current-password'
                       {...field}
                     />
                   </FormControl>
                   <FormMessage />
-                  <Link
-                    to='/forgot-password'
-                    className='text-muted-foreground absolute end-0 -top-0.5 z-10 text-sm font-medium hover:opacity-75'
-                  >
-                    {t('Forgot password?')}
-                  </Link>
                 </FormItem>
               )}
+            />
+
+            {/* Turnstile */}
+            {isTurnstileEnabled && (
+              <div className='auth-verify-box'>
+                <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
+              </div>
+            )}
+
+            <LegalConsent
+              status={status}
+              checked={agreedToLegal}
+              onCheckedChange={setLegalChecked}
             />
 
             {/* Submit Button */}
             <Button
               type='submit'
-              className='mt-2 w-full justify-center gap-2'
+              className='auth-submit-btn mt-1 w-full justify-center gap-2'
               disabled={isLoading}
             >
-              {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
-              {t('Sign in')}
+              {isLoading ? (
+                <Loader2 className='size-4 animate-spin' />
+              ) : (
+                <LogIn className='size-4' />
+              )}
+              <span>{t('Sign in')}</span>
             </Button>
-
-            {/* Turnstile */}
-            {isTurnstileEnabled && (
-              <div className='mt-2'>
-                <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
-              </div>
-            )}
           </>
+        ) : (
+          <LegalConsent
+            status={status}
+            checked={agreedToLegal}
+            onCheckedChange={setLegalChecked}
+          />
         )}
 
-        <LegalConsent
-          status={status}
-          checked={agreedToLegal}
-          onCheckedChange={setAgreedToLegal}
-          className='mt-1'
-        />
-
-        {!hasAlternativeLogin && alternativeLoginMethods}
+        {alternativeLoginSection}
       </form>
 
       {hasWeChatLogin && (
@@ -450,7 +460,7 @@ export function UserAuthForm({
                 className='gap-2'
               >
                 {isWeChatSubmitting ? (
-                  <Loader2 className='h-4 w-4 animate-spin' />
+                  <Loader2 className='size-4 animate-spin' />
                 ) : null}
                 {t('Confirm')}
               </Button>
@@ -462,7 +472,7 @@ export function UserAuthForm({
               <img
                 src={wechatQrCodeUrl}
                 alt={t('WeChat login QR code')}
-                className='h-40 w-40 rounded-md border object-contain'
+                className='h-40 w-40 rounded-xl border object-contain p-1.5'
               />
             </div>
           ) : (

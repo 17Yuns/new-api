@@ -39,6 +39,7 @@ type OAuthProvidersProps = {
   onWeChatLogin?: () => void
   isWeChatLoading?: boolean
   redirectTo?: string
+  hideDivider?: boolean
 }
 
 type ProviderButton = {
@@ -49,15 +50,11 @@ type ProviderButton = {
   disabled?: boolean
 }
 
-export function OAuthProviders({
-  status,
-  disabled = false,
-  className,
-  onWeChatLogin,
-  isWeChatLoading = false,
-  redirectTo,
-}: OAuthProvidersProps) {
+export function OAuthProviders(props: OAuthProvidersProps) {
   const { t } = useTranslation()
+  const status = props.status
+  const disabled = props.disabled ?? false
+  const isWeChatLoading = props.isWeChatLoading ?? false
   const {
     isLoading,
     githubButtonText,
@@ -68,16 +65,16 @@ export function OAuthProviders({
     handleLinuxDOLogin,
     handleTelegramLogin,
     handleCustomOAuthLogin,
-  } = useOAuthLogin(status, redirectTo)
+  } = useOAuthLogin(status, props.redirectTo)
 
   const providerButtons: ProviderButton[] = []
 
-  if (status?.wechat_login && onWeChatLogin) {
+  if (status?.wechat_login && props.onWeChatLogin) {
     providerButtons.push({
       key: 'wechat',
       label: t('Continue with WeChat'),
-      onClick: onWeChatLogin,
-      icon: <IconWeChat className='h-4 w-4' />,
+      onClick: props.onWeChatLogin,
+      icon: <IconWeChat className='size-4 shrink-0' />,
       disabled: isWeChatLoading,
     })
   }
@@ -87,7 +84,7 @@ export function OAuthProviders({
       key: 'github',
       label: githubButtonText || t('Continue with GitHub'),
       onClick: handleGitHubLogin,
-      icon: <IconGithub className='h-4 w-4' />,
+      icon: <IconGithub className='size-4 shrink-0' />,
       disabled: githubButtonDisabled,
     })
   }
@@ -97,7 +94,7 @@ export function OAuthProviders({
       key: 'discord',
       label: t('Continue with Discord'),
       onClick: handleDiscordLogin,
-      icon: <IconDiscord className='h-4 w-4' />,
+      icon: <IconDiscord className='size-4 shrink-0' />,
     })
   }
 
@@ -117,7 +114,7 @@ export function OAuthProviders({
       key: 'linuxdo',
       label: t('Continue with LinuxDO'),
       onClick: handleLinuxDOLogin,
-      icon: <IconLinuxDo className='h-4 w-4' />,
+      icon: <IconLinuxDo className='size-4 shrink-0' />,
     })
   }
 
@@ -126,7 +123,9 @@ export function OAuthProviders({
       key: 'telegram',
       label: t('Continue with Telegram'),
       onClick: handleTelegramLogin,
-      icon: <IconTelegram data-icon='inline-start' />,
+      icon: (
+        <IconTelegram className='size-4 shrink-0' data-icon='inline-start' />
+      ),
     })
   }
 
@@ -144,32 +143,40 @@ export function OAuthProviders({
 
   if (providerButtons.length === 0) return null
 
-  return (
-    <div className={cn('space-y-3', className)}>
-      <div className='relative'>
-        <div className='absolute inset-0 flex items-center'>
-          <span className='w-full border-t' />
-        </div>
-        <div className='relative flex justify-center text-xs uppercase'>
-          <span className='bg-background text-muted-foreground px-2'>
-            {t('Or continue with')}
-          </span>
-        </div>
-      </div>
+  const useTwoColumns = providerButtons.length >= 3
+  const hasOddLastItem = useTwoColumns && providerButtons.length % 2 === 1
 
-      <div className='flex flex-col gap-2'>
+  return (
+    <div className={cn('space-y-3', props.className)}>
+      {!props.hideDivider && (
+        <div className='auth-divider'>
+          <span>{t('Or continue with')}</span>
+        </div>
+      )}
+
+      <div
+        className={cn(
+          'grid gap-2.5',
+          useTwoColumns ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+        )}
+      >
         {providerButtons.map(
-          ({ key, label, onClick, icon, disabled: extraDisabled }) => (
+          ({ key, label, onClick, icon, disabled: extraDisabled }, idx) => (
             <Button
               key={key}
               variant='outline'
               type='button'
               disabled={disabled || isLoading || extraDisabled}
               onClick={onClick}
-              className='h-11 w-full justify-center gap-2 rounded-lg'
+              className={cn(
+                'auth-alt-btn w-full justify-center gap-2 px-3',
+                hasOddLastItem &&
+                  idx === providerButtons.length - 1 &&
+                  'sm:col-span-2'
+              )}
             >
               {icon}
-              {label}
+              <span className='truncate'>{label}</span>
             </Button>
           )
         )}

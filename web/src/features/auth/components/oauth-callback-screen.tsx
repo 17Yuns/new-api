@@ -20,7 +20,12 @@ import { Loader2, Send, Shield, UserRound, type LucideIcon } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconGithub, IconLinuxDo, IconWeChat } from '@/assets/brand-icons'
+import {
+  IconDiscord,
+  IconGithub,
+  IconLinuxDo,
+  IconWeChat,
+} from '@/assets/brand-icons'
 
 import { AuthLayout } from '../auth-layout'
 
@@ -41,6 +46,12 @@ const providerDictionary: Record<string, ProviderMeta> = {
       <IconGithub className={props.className} focusable='false' />
     ),
   },
+  discord: {
+    label: 'Discord',
+    Icon: (props: { className?: string }) => (
+      <IconDiscord className={props.className} focusable='false' />
+    ),
+  },
   oidc: { label: 'OIDC', Icon: Shield },
   linuxdo: {
     label: 'LinuxDO',
@@ -57,20 +68,17 @@ const providerDictionary: Record<string, ProviderMeta> = {
   },
 }
 
-export function OAuthCallbackScreen({
-  provider,
-  mode,
-}: OAuthCallbackScreenProps) {
+export function OAuthCallbackScreen(props: OAuthCallbackScreenProps) {
   const { t } = useTranslation()
   const { label, Icon } = useMemo(() => {
-    const normalized = provider?.toLowerCase() ?? ''
+    const normalized = props.provider?.toLowerCase() ?? ''
     return (
       providerDictionary[normalized] || {
         label: 'account',
         Icon: UserRound,
       }
     )
-  }, [provider])
+  }, [props.provider])
 
   const providerLabel = t(label)
   let headline = t('Signing you in with {{provider}}', {
@@ -80,7 +88,7 @@ export function OAuthCallbackScreen({
   let secondaryNote = t(
     "You'll be redirected automatically. You can return to the previous page if nothing happens after a few seconds."
   )
-  if (mode === 'bind') {
+  if (props.mode === 'bind') {
     headline = t('Binding your {{provider}} account', {
       provider: providerLabel,
     })
@@ -88,40 +96,38 @@ export function OAuthCallbackScreen({
       'Hang tight while we securely link this account to your profile.'
     )
   }
-  if (mode === 'verify') {
+  if (props.mode === 'verify') {
     headline = t('Verifying your {{provider}} account', {
       provider: providerLabel,
     })
     description = t('Confirming the account linked to your profile.')
   }
-  if (mode !== 'login') {
+  if (props.mode !== 'login') {
     secondaryNote = t('Return to the original window to continue.')
   }
 
   return (
     <AuthLayout>
-      <div className='w-full space-y-8'>
+      <div className='w-full space-y-6 py-2'>
         <div className='flex flex-col items-center space-y-4 text-center'>
-          <div className='bg-muted flex h-16 w-16 items-center justify-center rounded-2xl'>
-            <Icon className='h-8 w-8' />
+          <div className='auth-status-badge' aria-hidden='true'>
+            <Icon className='size-7' />
           </div>
           <div className='space-y-2'>
-            <h2 className='text-center text-2xl font-semibold tracking-tight'>
-              {headline}
-            </h2>
-            <p className='text-muted-foreground text-sm sm:text-base'>
-              {description}
-            </p>
+            <h2 className='auth-heading text-center'>{headline}</h2>
+            <p className='auth-subtext'>{description}</p>
           </div>
         </div>
 
-        <div className='space-y-4 text-center'>
+        <div className='auth-legal-box space-y-2 text-center'>
           <div className='flex items-center justify-center gap-2 text-sm font-medium'>
-            <Loader2 className='h-4 w-4 animate-spin' />
+            <Loader2 className='size-4 animate-spin' />
             <span>{t('Processing OAuth response...')}</span>
           </div>
-          <p className='text-muted-foreground text-sm'>{secondaryNote}</p>
-          <p className='text-muted-foreground text-xs'>
+          <p className='text-muted-foreground text-xs leading-5'>
+            {secondaryNote}
+          </p>
+          <p className='text-muted-foreground/80 text-xs leading-5'>
             {t(
               'This may take a few moments while we validate the request and update your session.'
             )}

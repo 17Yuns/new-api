@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
+import { ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { AuthLayout } from '../auth-layout'
@@ -26,27 +27,27 @@ export function Otp() {
   const { t } = useTranslation()
   return (
     <AuthLayout>
-      <div className='w-full space-y-8'>
+      <div className='w-full space-y-6'>
         <div className='space-y-3'>
-          <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
-            {t('Security verification')}
-          </h2>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <div className='auth-status-badge' aria-hidden='true'>
+            <ShieldCheck className='size-6' />
+          </div>
+          <h2 className='auth-heading'>{t('Security verification')}</h2>
+          <p className='auth-subtext'>
             {t('Verify your identity to finish signing in.')}
-          </p>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
-            {t('Session expired?')}{' '}
-            <Link
-              to='/sign-in'
-              className='hover:text-primary font-medium underline underline-offset-4'
-            >
-              {t('Re-login')}
-            </Link>
-            .
           </p>
         </div>
 
         <OtpForm />
+
+        <div className='border-border/60 border-t pt-4'>
+          <p className='auth-subtext'>
+            {t('Session expired?')}{' '}
+            <Link to='/sign-in' className='auth-inline-link'>
+              {t('Re-login')}
+            </Link>
+          </p>
+        </div>
       </div>
     </AuthLayout>
   )

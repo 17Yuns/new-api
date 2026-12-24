@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
-import { CheckIcon, CopyIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { CopyButton } from '@/components/copy-button'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -42,21 +42,19 @@ export type ResetPasswordSearchParams = {
 
 type ResetPasswordConfirmProps = ResetPasswordSearchParams
 
-export function ResetPasswordConfirm({
-  email,
-  token,
-}: ResetPasswordConfirmProps) {
+export function ResetPasswordConfirm(props: ResetPasswordConfirmProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [newPassword, setNewPassword] = useState('')
   const [loading, setLoading] = useState(false)
-  const [copied, setCopied] = useState(false)
   const {
     secondsLeft,
     isActive,
     start: startCountdown,
   } = useCountdown({ initialSeconds: 30 })
 
+  const email = props.email
+  const token = props.token
   const isValidResetLink = Boolean(email && token)
 
   async function handleSubmit() {
@@ -95,29 +93,12 @@ export function ResetPasswordConfirm({
     }
   }
 
-  async function handleCopy() {
-    if (!newPassword) return
-
-    const copySuccess = await copyToClipboard(newPassword)
-    if (copySuccess) {
-      setCopied(true)
-      toast.success(
-        t('Password copied to clipboard: {{password}}', {
-          password: newPassword,
-        })
-      )
-      setTimeout(() => setCopied(false), 2000)
-    }
-  }
-
   return (
     <AuthLayout>
-      <div className='w-full space-y-8'>
+      <div className='w-full space-y-6'>
         <div className='space-y-2'>
-          <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
-            {t('Reset password')}
-          </h2>
-          <p className='text-muted-foreground text-left text-sm sm:text-base'>
+          <h2 className='auth-heading'>{t('Reset password')}</h2>
+          <p className='auth-subtext'>
             {newPassword
               ? t('auth.resetPasswordConfirm.success')
               : t('auth.resetPasswordConfirm.description')}
@@ -147,25 +128,20 @@ export function ResetPasswordConfirm({
           {newPassword && (
             <div className='space-y-2'>
               <Label htmlFor='password'>{t('New password')}</Label>
-              <div className='flex gap-2'>
+              <div className='flex items-center gap-2'>
                 <Input
                   id='password'
                   value={newPassword}
                   disabled
                   className='font-mono'
                 />
-                <Button
-                  type='button'
-                  size='icon'
+                <CopyButton
+                  value={newPassword}
                   variant='outline'
-                  onClick={handleCopy}
-                >
-                  {copied ? (
-                    <CheckIcon className='h-4 w-4' />
-                  ) : (
-                    <CopyIcon className='h-4 w-4' />
-                  )}
-                </Button>
+                  size='icon'
+                  className='auth-alt-btn size-[42px]'
+                  aria-label={t('Copy new password')}
+                />
               </div>
               <p className='text-muted-foreground text-xs'>
                 {t('Password has been copied to clipboard')}
@@ -174,7 +150,8 @@ export function ResetPasswordConfirm({
           )}
 
           <Button
-            className='w-full'
+            type='button'
+            className='auth-submit-btn w-full'
             onClick={
               newPassword
                 ? () => navigate({ to: '/sign-in', replace: true })
@@ -197,8 +174,9 @@ export function ResetPasswordConfirm({
 
           {!newPassword && (
             <Button
-              variant='link'
-              className='w-full'
+              type='button'
+              variant='ghost'
+              className='text-muted-foreground hover:text-foreground w-full'
               onClick={() => navigate({ to: '/sign-in', replace: true })}
             >
               {t('Back to login')}

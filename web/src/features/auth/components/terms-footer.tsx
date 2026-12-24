@@ -28,50 +28,45 @@ interface TermsFooterProps {
   status?: SystemStatus | null
 }
 
-export function TermsFooter({
-  variant = 'sign-in',
-  className,
-  status,
-}: TermsFooterProps) {
+export function TermsFooter(props: TermsFooterProps) {
   const { t } = useTranslation()
+  const variant = props.variant ?? 'sign-in'
   const text =
     variant === 'sign-in'
       ? 'By clicking sign in, you agree to our'
       : 'By creating an account, you agree to our'
 
-  const hasUserAgreement = Boolean(status?.user_agreement_enabled)
-  const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
+  const hasUserAgreement = Boolean(props.status?.user_agreement_enabled)
+  const hasPrivacyPolicy = Boolean(props.status?.privacy_policy_enabled)
 
   if (!hasUserAgreement && !hasPrivacyPolicy) {
     return null
   }
 
-  const agreementLink = {
-    label: 'User Agreement',
-    href: '/user-agreement',
+  const activeLinks: Array<{ label: string; href: string }> = []
+  if (hasUserAgreement) {
+    activeLinks.push({ label: 'User Agreement', href: '/user-agreement' })
   }
-  const privacyLink = {
-    label: 'Privacy Policy',
-    href: '/privacy-policy',
+  if (hasPrivacyPolicy) {
+    activeLinks.push({ label: 'Privacy Policy', href: '/privacy-policy' })
   }
-
-  const activeLinks =
-    hasUserAgreement || hasPrivacyPolicy
-      ? ([
-          hasUserAgreement ? agreementLink : null,
-          hasPrivacyPolicy ? privacyLink : null,
-        ].filter(Boolean) as Array<{ label: string; href: string }>)
-      : [agreementLink, privacyLink]
 
   const [firstLink, secondLink] = activeLinks
 
   return (
-    <p className={cn('text-muted-foreground text-center text-xs', className)}>
+    <p
+      className={cn(
+        'text-muted-foreground text-center text-xs leading-5',
+        props.className
+      )}
+    >
       {t(text)}{' '}
       {firstLink && (
         <a
           href={firstLink.href}
-          className='hover:text-primary underline underline-offset-4'
+          target='_blank'
+          rel='noopener noreferrer'
+          className='auth-inline-link'
         >
           {t(firstLink.label)}
         </a>
@@ -82,7 +77,9 @@ export function TermsFooter({
           {t('and')}{' '}
           <a
             href={secondLink.href}
-            className='hover:text-primary underline underline-offset-4'
+            target='_blank'
+            rel='noopener noreferrer'
+            className='auth-inline-link'
           >
             {t(secondLink.label)}
           </a>
