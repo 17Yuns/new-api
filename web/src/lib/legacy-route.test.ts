@@ -36,7 +36,7 @@ describe('legacy frontend route migration', () => {
       '/console/user': '/users',
       '/console/personal': '/profile',
       '/console/log': '/usage-logs',
-      '/console/midjourney': '/usage-logs/drawing',
+      '/console/midjourney': '/usage-logs/task',
       '/console/task': '/usage-logs/task',
       '/console/chat/42': '/chat/42',
     }

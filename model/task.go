@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,8 +61,9 @@ type Task struct {
 	Group      string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
 	ChannelId  int                   `json:"channel_id" gorm:"index"`
 	Quota      int                   `json:"quota"`
-	Action     string                `json:"action" gorm:"type:varchar(40);index"` // 任务类型, song, lyrics, description-mode
-	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"` // 任务状态
+	Action     string                `json:"action" gorm:"type:varchar(40);index"`                // 任务类型, song, lyrics, description-mode
+	MediaType  string                `json:"media_type" gorm:"type:varchar(20);index;default:''"` // 媒体类型: image, video, audio, other
+	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"`                // 任务状态
 	FailReason string                `json:"fail_reason"`
 	SubmitTime int64                 `json:"submit_time" gorm:"index"`
 	StartTime  int64                 `json:"start_time" gorm:"index"`
@@ -137,6 +139,9 @@ type TaskPrivateData struct {
 	// ResultDiscarded marks an immediate result delivered inline by openai_image
 	// or a route with retainResult: false. Retrieval treats the task as missing.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
+	// Sync marks a synchronous media request (e.g. /v1/images/generations,
+	// /v1/audio/speech) recorded directly in its terminal state without polling.
+	Sync bool `json:"sync,omitempty"`
 	// CredentialAccount is the account of the plugin credential that
 	// submitted the task, which polls the task and fetches its content.
 	CredentialAccount string `json:"credential_account,omitempty"`
@@ -277,7 +282,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil {
+		!p.ResultDiscarded && !p.Sync && p.RequestPlugins == nil {
 		return nil, nil
 	}
 	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。
@@ -295,10 +300,64 @@ type SyncTaskQueryParams struct {
 	TaskID         string
 	UserID         string
 	Action         string
+	MediaType      string
 	Status         string
 	StartTimestamp int64
 	EndTimestamp   int64
 	UserIDs        []int
+}
+
+// EffectiveMediaType returns the stored media type when present, otherwise
+// derives it from the task's platform, action, and recorded request path.
+func (t *Task) EffectiveMediaType() string {
+	if t == nil {
+		return constant.TaskMediaTypeOther
+	}
+	if t.MediaType != "" {
+		return t.MediaType
+	}
+	requestPath := ""
+	if t.PrivateData.Execution != nil {
+		requestPath = t.PrivateData.Execution.RequestPath
+	}
+	return constant.ClassifyTaskMediaType(t.Platform, t.Action, requestPath)
+}
+
+// BackfillTaskMediaTypes populates tasks.media_type for existing rows created
+// before the column existed. Safe and idempotent across SQLite, MySQL, and PG.
+func BackfillTaskMediaTypes() error {
+	const batchSize = 500
+	var lastID int64
+	for {
+		var rows []*Task
+		err := DB.Select("id", "platform", "action", "media_type", "private_data").
+			Where("id > ? AND (media_type IS NULL OR media_type = '')", lastID).
+			Order("id asc").
+			Limit(batchSize).
+			Find(&rows).Error
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		byMediaType := make(map[string][]int64, 4)
+		for _, row := range rows {
+			lastID = row.ID
+			mt := row.EffectiveMediaType()
+			byMediaType[mt] = append(byMediaType[mt], row.ID)
+		}
+		for mt, ids := range byMediaType {
+			// UpdatedAt is also the completion time for old videos without FinishTime.
+			if err := DB.Model(&Task{}).Where("id IN ? AND (media_type IS NULL OR media_type = '')", ids).
+				UpdateColumn("media_type", mt).Error; err != nil {
+				return err
+			}
+		}
+		if len(rows) < batchSize {
+			return nil
+		}
+	}
 }
 
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
@@ -348,6 +407,18 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	return t
 }
 
+func filterTaskStatus(query *gorm.DB, status string) *gorm.DB {
+	switch status {
+	case "":
+		return query
+	case "QUEUED,SUBMITTED":
+		// The dashboard groups both states under Queued. Single values keep their exact match.
+		return query.Where("status IN ?", []TaskStatus{TaskStatusQueued, TaskStatusSubmitted})
+	default:
+		return query.Where("status = ?", status)
+	}
+}
+
 func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQueryParams) []*Task {
 	var tasks []*Task
 	var err error
@@ -361,9 +432,10 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
+	if queryParams.MediaType != "" {
+		query = query.Where("media_type = ?", queryParams.MediaType)
 	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.Platform != "" {
 		query = query.Where("platform = ?", queryParams.Platform)
 	}
@@ -412,9 +484,10 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
+	if queryParams.MediaType != "" {
+		query = query.Where("media_type = ?", queryParams.MediaType)
 	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.StartTimestamp != 0 {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
 	}
@@ -564,6 +637,9 @@ func (Task *Task) Insert() error {
 // (for example "data" when the submit route discards the upstream snapshot)
 // while the in-memory task keeps its values for presentation.
 func (Task *Task) InsertWithContext(ctx context.Context, omitColumns ...string) error {
+	if Task.MediaType == "" {
+		Task.MediaType = Task.EffectiveMediaType()
+	}
 	tx := DB.WithContext(ctx)
 	if len(omitColumns) > 0 {
 		tx = tx.Omit(omitColumns...)
@@ -677,9 +753,10 @@ func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
+	if queryParams.MediaType != "" {
+		query = query.Where("media_type = ?", queryParams.MediaType)
 	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.StartTimestamp != 0 {
 		query = query.Where("submit_time >= ?", queryParams.StartTimestamp)
 	}
@@ -700,9 +777,10 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
-	if queryParams.Status != "" {
-		query = query.Where("status = ?", queryParams.Status)
+	if queryParams.MediaType != "" {
+		query = query.Where("media_type = ?", queryParams.MediaType)
 	}
+	query = filterTaskStatus(query, queryParams.Status)
 	if queryParams.Platform != "" {
 		query = query.Where("platform = ?", queryParams.Platform)
 	}
@@ -714,6 +792,334 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	}
 	_ = query.Count(&total).Error
 	return total
+}
+
+// MediaTaskRecord wraps a single row from either the unified tasks table or
+// the legacy midjourneys table so dashboard media task lists can display and
+// paginate both sources together.
+type MediaTaskRecord struct {
+	Task       *Task
+	Midjourney *Midjourney
+}
+
+type mediaTaskIndexRow struct {
+	Source   int   `gorm:"column:source"`
+	RowID    int64 `gorm:"column:row_id"`
+	SortTime int64 `gorm:"column:sort_time"`
+}
+
+const (
+	mediaTaskSourceTask       = 0
+	mediaTaskSourceMidjourney = 1
+	unixMillisThreshold       = int64(100_000_000_000)
+)
+
+func MediaTaskGetAll(startIdx int, num int, queryParams SyncTaskQueryParams) ([]MediaTaskRecord, int64) {
+	return queryMediaTasks(nil, startIdx, num, queryParams)
+}
+
+func MediaTaskGetUser(userId int, startIdx int, num int, queryParams SyncTaskQueryParams) ([]MediaTaskRecord, int64) {
+	return queryMediaTasks(&userId, startIdx, num, queryParams)
+}
+
+func queryMediaTasks(userID *int, startIdx int, num int, queryParams SyncTaskQueryParams) ([]MediaTaskRecord, int64) {
+	var channelID *int
+	if userID == nil && strings.TrimSpace(queryParams.ChannelID) != "" {
+		parsed, err := strconv.Atoi(strings.TrimSpace(queryParams.ChannelID))
+		if err != nil {
+			return nil, 0
+		}
+		channelID = &parsed
+	}
+	var filterUserID *int
+	if userID == nil && strings.TrimSpace(queryParams.UserID) != "" {
+		parsed, err := strconv.Atoi(strings.TrimSpace(queryParams.UserID))
+		if err != nil {
+			return nil, 0
+		}
+		filterUserID = &parsed
+	}
+
+	includeMidjourney := shouldIncludeMidjourney(queryParams)
+	taskTable := DB.NamingStrategy.TableName("tasks")
+	mjTable := DB.NamingStrategy.TableName("midjourneys")
+	taskWhereSQL, taskArgs := buildMediaTaskWhere(userID, channelID, filterUserID, queryParams)
+
+	var taskTotal int64
+	if err := DB.Raw("SELECT COUNT(*) FROM "+taskTable+taskWhereSQL, taskArgs...).Scan(&taskTotal).Error; err != nil {
+		return nil, 0
+	}
+
+	var mjWhereSQL string
+	var mjArgs []any
+	var mjTotal int64
+	if includeMidjourney {
+		mjWhereSQL, mjArgs = buildMediaMidjourneyWhere(userID, channelID, filterUserID, queryParams)
+		if err := DB.Raw("SELECT COUNT(*) FROM "+mjTable+mjWhereSQL, mjArgs...).Scan(&mjTotal).Error; err != nil {
+			return nil, 0
+		}
+	}
+
+	total := taskTotal + mjTotal
+	if total == 0 || num <= 0 {
+		return nil, total
+	}
+	if startIdx < 0 {
+		startIdx = 0
+	}
+
+	taskSortExpr := "CASE WHEN submit_time > 0 THEN submit_time ELSE created_at END"
+	mjSortExpr := "CASE WHEN submit_time >= 100000000000 THEN submit_time / 1000 ELSE submit_time END"
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		mjSortExpr = "CASE WHEN submit_time >= 100000000000 THEN submit_time DIV 1000 ELSE submit_time END"
+	}
+
+	var indexRows []mediaTaskIndexRow
+	switch {
+	case !includeMidjourney || mjTotal == 0:
+		args := append(append([]any(nil), taskArgs...), num, startIdx)
+		sqlQuery := "SELECT 0 AS source, id AS row_id, " + taskSortExpr + " AS sort_time FROM " + taskTable + taskWhereSQL +
+			" ORDER BY sort_time DESC, id DESC LIMIT ? OFFSET ?"
+		if err := DB.Raw(sqlQuery, args...).Scan(&indexRows).Error; err != nil {
+			return nil, total
+		}
+	case taskTotal == 0:
+		args := append(append([]any(nil), mjArgs...), num, startIdx)
+		sqlQuery := "SELECT 1 AS source, id AS row_id, " + mjSortExpr + " AS sort_time FROM " + mjTable + mjWhereSQL +
+			" ORDER BY sort_time DESC, id DESC LIMIT ? OFFSET ?"
+		if err := DB.Raw(sqlQuery, args...).Scan(&indexRows).Error; err != nil {
+			return nil, total
+		}
+	default:
+		args := make([]any, 0, len(taskArgs)+len(mjArgs)+2)
+		args = append(args, taskArgs...)
+		args = append(args, mjArgs...)
+		args = append(args, num, startIdx)
+		sqlQuery := "SELECT source, row_id, sort_time FROM (" +
+			"SELECT 0 AS source, id AS row_id, " + taskSortExpr + " AS sort_time FROM " + taskTable + taskWhereSQL +
+			" UNION ALL " +
+			"SELECT 1 AS source, id AS row_id, " + mjSortExpr + " AS sort_time FROM " + mjTable + mjWhereSQL +
+			") AS unified ORDER BY sort_time DESC, source ASC, row_id DESC LIMIT ? OFFSET ?"
+		if err := DB.Raw(sqlQuery, args...).Scan(&indexRows).Error; err != nil {
+			return nil, total
+		}
+	}
+
+	if len(indexRows) == 0 {
+		return nil, total
+	}
+
+	taskIDs := make([]int64, 0, len(indexRows))
+	mjIDs := make([]int, 0, len(indexRows))
+	for _, row := range indexRows {
+		if row.Source == mediaTaskSourceMidjourney {
+			mjIDs = append(mjIDs, int(row.RowID))
+		} else {
+			taskIDs = append(taskIDs, row.RowID)
+		}
+	}
+
+	taskMap := make(map[int64]*Task, len(taskIDs))
+	if len(taskIDs) > 0 {
+		var tasks []*Task
+		taskQuery := DB.Where("id IN ?", taskIDs)
+		if userID != nil {
+			taskQuery = taskQuery.Omit("channel_id", "data")
+		} else {
+			taskQuery = taskQuery.Omit("data")
+		}
+		if err := taskQuery.Find(&tasks).Error; err == nil {
+			for _, item := range tasks {
+				taskMap[item.ID] = item
+			}
+		}
+	}
+
+	mjMap := make(map[int64]*Midjourney, len(mjIDs))
+	if len(mjIDs) > 0 {
+		var mjs []*Midjourney
+		mjQuery := DB.Where("id IN ?", mjIDs)
+		if userID != nil {
+			mjQuery = mjQuery.Omit("channel_id")
+		}
+		if err := mjQuery.Find(&mjs).Error; err == nil {
+			for _, item := range mjs {
+				mjMap[int64(item.Id)] = item
+			}
+		}
+	}
+
+	records := make([]MediaTaskRecord, 0, len(indexRows))
+	for _, row := range indexRows {
+		if row.Source == mediaTaskSourceMidjourney {
+			if mj, ok := mjMap[row.RowID]; ok {
+				records = append(records, MediaTaskRecord{Midjourney: mj})
+			}
+		} else {
+			if task, ok := taskMap[row.RowID]; ok {
+				records = append(records, MediaTaskRecord{Task: task})
+			}
+		}
+	}
+	return records, total
+}
+
+func shouldIncludeMidjourney(queryParams SyncTaskQueryParams) bool {
+	platform := strings.TrimSpace(string(queryParams.Platform))
+	if platform != "" && !strings.EqualFold(platform, string(constant.TaskPlatformMidjourney)) {
+		return false
+	}
+	if queryParams.MediaType != "" &&
+		queryParams.MediaType != constant.TaskMediaTypeImage &&
+		queryParams.MediaType != constant.TaskMediaTypeVideo {
+		return false
+	}
+	return true
+}
+
+func buildMediaTaskWhere(userID *int, channelID *int, filterUserID *int, queryParams SyncTaskQueryParams) (string, []any) {
+	clauses := make([]string, 0, 8)
+	args := make([]any, 0, 8)
+	if userID != nil {
+		clauses = append(clauses, "user_id = ?")
+		args = append(args, *userID)
+	} else {
+		if channelID != nil {
+			clauses = append(clauses, "channel_id = ?")
+			args = append(args, *channelID)
+		}
+		if filterUserID != nil {
+			clauses = append(clauses, "user_id = ?")
+			args = append(args, *filterUserID)
+		}
+		if len(queryParams.UserIDs) > 0 {
+			clauses = append(clauses, "user_id IN ("+sqlPlaceholders(len(queryParams.UserIDs))+")")
+			for _, id := range queryParams.UserIDs {
+				args = append(args, id)
+			}
+		}
+	}
+	if queryParams.Platform != "" {
+		clauses = append(clauses, "platform = ?")
+		args = append(args, queryParams.Platform)
+	}
+	if queryParams.TaskID != "" {
+		clauses = append(clauses, "task_id = ?")
+		args = append(args, queryParams.TaskID)
+	}
+	if queryParams.Action != "" {
+		clauses = append(clauses, "action = ?")
+		args = append(args, queryParams.Action)
+	}
+	if queryParams.MediaType != "" {
+		clauses = append(clauses, "media_type = ?")
+		args = append(args, queryParams.MediaType)
+	}
+	switch queryParams.Status {
+	case "":
+	case "QUEUED,SUBMITTED":
+		clauses = append(clauses, "status IN (?, ?)")
+		args = append(args, TaskStatusQueued, TaskStatusSubmitted)
+	default:
+		clauses = append(clauses, "status = ?")
+		args = append(args, queryParams.Status)
+	}
+	if queryParams.StartTimestamp != 0 {
+		clauses = append(clauses, "submit_time >= ?")
+		args = append(args, queryParams.StartTimestamp)
+	}
+	if queryParams.EndTimestamp != 0 {
+		clauses = append(clauses, "submit_time <= ?")
+		args = append(args, queryParams.EndTimestamp)
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func buildMediaMidjourneyWhere(userID *int, channelID *int, filterUserID *int, queryParams SyncTaskQueryParams) (string, []any) {
+	clauses := make([]string, 0, 8)
+	args := make([]any, 0, 8)
+	if userID != nil {
+		clauses = append(clauses, "user_id = ?")
+		args = append(args, *userID)
+	} else {
+		if channelID != nil {
+			clauses = append(clauses, "channel_id = ?")
+			args = append(args, *channelID)
+		}
+		if filterUserID != nil {
+			clauses = append(clauses, "user_id = ?")
+			args = append(args, *filterUserID)
+		}
+		if len(queryParams.UserIDs) > 0 {
+			clauses = append(clauses, "user_id IN ("+sqlPlaceholders(len(queryParams.UserIDs))+")")
+			for _, id := range queryParams.UserIDs {
+				args = append(args, id)
+			}
+		}
+	}
+	if queryParams.TaskID != "" {
+		clauses = append(clauses, "mj_id = ?")
+		args = append(args, queryParams.TaskID)
+	}
+	if queryParams.Action != "" {
+		clauses = append(clauses, "action = ?")
+		args = append(args, queryParams.Action)
+	}
+	switch queryParams.MediaType {
+	case constant.TaskMediaTypeVideo:
+		clauses = append(clauses, "UPPER(action) = ?")
+		args = append(args, constant.MjActionVideo)
+	case constant.TaskMediaTypeImage:
+		clauses = append(clauses, "(action IS NULL OR UPPER(action) <> ?)")
+		args = append(args, constant.MjActionVideo)
+	}
+	switch queryParams.Status {
+	case "":
+	case "QUEUED,SUBMITTED":
+		clauses = append(clauses, "status IN (?, ?)")
+		args = append(args, string(TaskStatusQueued), string(TaskStatusSubmitted))
+	default:
+		clauses = append(clauses, "status = ?")
+		args = append(args, queryParams.Status)
+	}
+	if queryParams.StartTimestamp != 0 {
+		startMs := queryParams.StartTimestamp
+		if startMs > 0 && startMs < unixMillisThreshold {
+			startMs *= 1000
+		}
+		clauses = append(clauses, "submit_time >= ?")
+		args = append(args, startMs)
+	}
+	if queryParams.EndTimestamp != 0 {
+		endMs := queryParams.EndTimestamp
+		if endMs > 0 && endMs < unixMillisThreshold {
+			endMs = endMs*1000 + 999
+		}
+		clauses = append(clauses, "submit_time <= ?")
+		args = append(args, endMs)
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func sqlPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(n*2 - 1)
+	for i := range n {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('?')
+	}
+	return b.String()
 }
 func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo := dto.NewOpenAIVideo()

@@ -54,6 +54,7 @@ import { Route as AuthenticatedSystemSettingsIndexRouteImport } from './routes/_
 import { Route as AuthenticatedTaskPluginsIndexRouteImport } from './routes/_authenticated/task-plugins/index'
 import { Route as AuthenticatedUsageLogsIndexRouteImport } from './routes/_authenticated/usage-logs/index'
 import { Route as AuthenticatedUsageLogsSectionRouteImport } from './routes/_authenticated/usage-logs/$section'
+import { Route as AuthenticatedUsageLogsApiAccessRouteImport } from './routes/_authenticated/usage-logs/api-access'
 import { Route as AuthenticatedUsageLogsAuditRouteImport } from './routes/_authenticated/usage-logs/audit'
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedWalletIndexRouteImport } from './routes/_authenticated/wallet/index'
@@ -317,6 +318,12 @@ const AuthenticatedUsageLogsSectionRoute =
     path: '/usage-logs/$section',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedUsageLogsApiAccessRoute =
+  AuthenticatedUsageLogsApiAccessRouteImport.update({
+    id: '/usage-logs/api-access',
+    path: '/usage-logs/api-access',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedUsageLogsAuditRoute =
   AuthenticatedUsageLogsAuditRouteImport.update({
     id: '/usage-logs/audit',
@@ -472,6 +479,7 @@ export interface FileRoutesByFullPath {
   '/keys/access': typeof AuthenticatedKeysAccessRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
+  '/usage-logs/api-access': typeof AuthenticatedUsageLogsApiAccessRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/channels/': typeof AuthenticatedChannelsIndexRoute
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
@@ -537,6 +545,7 @@ export interface FileRoutesByTo {
   '/keys/access': typeof AuthenticatedKeysAccessRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
+  '/usage-logs/api-access': typeof AuthenticatedUsageLogsApiAccessRoute
   '/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/channels': typeof AuthenticatedChannelsIndexRoute
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
@@ -606,6 +615,7 @@ export interface FileRoutesById {
   '/_authenticated/keys/access': typeof AuthenticatedKeysAccessRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
+  '/_authenticated/usage-logs/api-access': typeof AuthenticatedUsageLogsApiAccessRoute
   '/_authenticated/usage-logs/audit': typeof AuthenticatedUsageLogsAuditRoute
   '/_authenticated/channels/': typeof AuthenticatedChannelsIndexRoute
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
@@ -674,6 +684,7 @@ export interface FileRouteTypes {
     | '/keys/access'
     | '/models/$section'
     | '/usage-logs/$section'
+    | '/usage-logs/api-access'
     | '/usage-logs/audit'
     | '/channels/'
     | '/dashboard/'
@@ -739,6 +750,7 @@ export interface FileRouteTypes {
     | '/keys/access'
     | '/models/$section'
     | '/usage-logs/$section'
+    | '/usage-logs/api-access'
     | '/usage-logs/audit'
     | '/channels'
     | '/dashboard'
@@ -807,6 +819,7 @@ export interface FileRouteTypes {
     | '/_authenticated/keys/access'
     | '/_authenticated/models/$section'
     | '/_authenticated/usage-logs/$section'
+    | '/_authenticated/usage-logs/api-access'
     | '/_authenticated/usage-logs/audit'
     | '/_authenticated/channels/'
     | '/_authenticated/dashboard/'
@@ -1180,6 +1193,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedUsageLogsSectionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/usage-logs/api-access': {
+      id: '/_authenticated/usage-logs/api-access'
+      path: '/usage-logs/api-access'
+      fullPath: '/usage-logs/api-access'
+      preLoaderRoute: typeof AuthenticatedUsageLogsApiAccessRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/usage-logs/audit': {
       id: '/_authenticated/usage-logs/audit'
       path: '/usage-logs/audit'
@@ -1428,6 +1448,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedKeysAccessRoute: typeof AuthenticatedKeysAccessRoute
   AuthenticatedModelsSectionRoute: typeof AuthenticatedModelsSectionRoute
   AuthenticatedUsageLogsSectionRoute: typeof AuthenticatedUsageLogsSectionRoute
+  AuthenticatedUsageLogsApiAccessRoute: typeof AuthenticatedUsageLogsApiAccessRoute
   AuthenticatedUsageLogsAuditRoute: typeof AuthenticatedUsageLogsAuditRoute
   AuthenticatedChannelsIndexRoute: typeof AuthenticatedChannelsIndexRoute
   AuthenticatedDashboardIndexRoute: typeof AuthenticatedDashboardIndexRoute
@@ -1457,6 +1478,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedKeysAccessRoute: AuthenticatedKeysAccessRoute,
   AuthenticatedModelsSectionRoute: AuthenticatedModelsSectionRoute,
   AuthenticatedUsageLogsSectionRoute: AuthenticatedUsageLogsSectionRoute,
+  AuthenticatedUsageLogsApiAccessRoute: AuthenticatedUsageLogsApiAccessRoute,
   AuthenticatedUsageLogsAuditRoute: AuthenticatedUsageLogsAuditRoute,
   AuthenticatedChannelsIndexRoute: AuthenticatedChannelsIndexRoute,
   AuthenticatedDashboardIndexRoute: AuthenticatedDashboardIndexRoute,

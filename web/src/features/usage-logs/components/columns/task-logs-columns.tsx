@@ -35,6 +35,7 @@ import type { TaskLog } from '../../types'
 import { TaskDetailsDialog } from '../dialogs/task-details-dialog'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { TaskArtifactsCell } from '../task-artifacts'
+import { TaskMediaBadges } from '../task-media-badges'
 import { useUsageLogsContext } from '../usage-logs-provider'
 import {
   createDurationColumn,
@@ -49,6 +50,22 @@ function TaskDetailsCell(props: {
 }) {
   const { t } = useTranslation()
   const [dialogOpen, setDialogOpen] = useState(false)
+  const promptPreview = props.log.prompt || props.log.properties?.input || ''
+
+  let summaryLine: React.ReactNode = null
+  if (props.log.fail_reason) {
+    summaryLine = (
+      <span className='max-w-full truncate text-xs text-red-600 dark:text-red-400'>
+        {translateServerText(t, props.log.fail_reason)}
+      </span>
+    )
+  } else if (promptPreview) {
+    summaryLine = (
+      <span className='text-muted-foreground max-w-full truncate text-xs'>
+        {promptPreview}
+      </span>
+    )
+  }
 
   return (
     <>
@@ -66,11 +83,7 @@ function TaskDetailsCell(props: {
           />
           {t('View details')}
         </button>
-        {props.log.fail_reason ? (
-          <span className='max-w-full truncate text-xs text-red-600 dark:text-red-400'>
-            {translateServerText(t, props.log.fail_reason)}
-          </span>
-        ) : null}
+        {summaryLine}
       </div>
       <TaskDetailsDialog
         log={props.log}
@@ -200,6 +213,12 @@ export function useTaskLogsColumns(
 
     columns.push(
       {
+        accessorKey: 'media_type',
+        header: t('Media Type'),
+        cell: ({ row }) => <TaskMediaBadges log={row.original} />,
+        size: 130,
+      },
+      {
         accessorKey: 'task_id',
         header: t('Task ID'),
         cell: ({ row }) => {
@@ -255,7 +274,10 @@ export function useTaskLogsColumns(
         id: 'artifacts',
         header: t('Artifacts'),
         cell: ({ row }) => (
-          <TaskArtifactsCell key={row.original.task_id} log={row.original} />
+          <TaskArtifactsCell
+            key={`${row.original.source || 'task'}:${row.original.id}:${row.original.task_id}`}
+            log={row.original}
+          />
         ),
         size: 120,
         maxSize: 140,
@@ -265,7 +287,7 @@ export function useTaskLogsColumns(
         header: t('Details'),
         cell: ({ row }) => (
           <TaskDetailsCell
-            key={row.original.task_id}
+            key={`${row.original.source || 'task'}:${row.original.id}:${row.original.task_id}`}
             log={row.original}
             isAdmin={isAdmin}
             isRoot={isRoot}

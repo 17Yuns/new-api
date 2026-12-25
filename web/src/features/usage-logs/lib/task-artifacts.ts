@@ -36,8 +36,61 @@ export type TaskPreviewMode =
   | 'plugin'
   | 'legacy-suno'
   | 'legacy-video'
+  | 'legacy-mjproxy'
   | 'discarded'
   | 'none'
+
+export interface MjProxyMedia {
+  imageUrl?: string
+  videoUrls: string[]
+}
+
+export function getSafeMediaUrl(value?: string): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  for (const character of trimmed) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (codePoint <= 0x1f || codePoint === 0x7f || character === '\\') {
+      return undefined
+    }
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return undefined
+    return trimmed
+  }
+  try {
+    const url = new URL(trimmed)
+    if (
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.hostname.length === 0 ||
+      url.username ||
+      url.password
+    ) {
+      return undefined
+    }
+    return url.toString()
+  } catch {
+    return undefined
+  }
+}
+
+export function getMjProxyMedia(log: TaskLog): MjProxyMedia {
+  const imageUrl = getSafeMediaUrl(log.image_url)
+  const seen = new Set<string>()
+  const videoUrls: string[] = []
+  const candidates = [
+    ...(log.video_url ? [log.video_url] : []),
+    ...(Array.isArray(log.video_urls) ? log.video_urls : []),
+  ]
+  for (const candidate of candidates) {
+    const safeUrl = getSafeMediaUrl(candidate)
+    if (!safeUrl || seen.has(safeUrl)) continue
+    seen.add(safeUrl)
+    videoUrls.push(safeUrl)
+  }
+  return { imageUrl, videoUrls }
+}
 
 export class TaskArtifactApiError extends Error {
   constructor(
@@ -207,6 +260,7 @@ export function shouldLoadTaskArtifacts(
 ): boolean {
   return (
     dialogOpen &&
+    log.source !== 'mjproxy' &&
     log.status === TASK_STATUS.SUCCESS &&
     log.result_discarded !== true
   )
@@ -216,6 +270,12 @@ export function resolveTaskPreviewMode(
   log: TaskLog,
   hasProjectedArtifacts = false
 ): TaskPreviewMode {
+  if (log.source === 'mjproxy') {
+    const media = getMjProxyMedia(log)
+    return media.imageUrl || media.videoUrls.length > 0
+      ? 'legacy-mjproxy'
+      : 'none'
+  }
   if (log.status !== TASK_STATUS.SUCCESS) return 'none'
   // A synchronous result was returned inline and never persisted; there is
   // nothing to project, so the viewer explains that instead of opening.

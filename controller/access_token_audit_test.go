@@ -609,7 +609,7 @@ func TestAuditIsolationVisibilityAndFailureContracts(t *testing.T) {
 	response = auditRequest(router, "GET", "/api/audit?category=security", pat)
 	assert.Contains(t, response.Body.String(), "admin_info")
 	assert.NotContains(t, response.Body.String(), "root-only")
-	for _, query := range []string{"success=bad", "category=bad", "token_ref=secret", "start_timestamp=-1", "start_timestamp=2&end_timestamp=1", "p=-1", "page_size=-1"} {
+	for _, query := range []string{"success=bad", "category=bad", "exclude_auth_method=invalid", "token_ref=secret", "start_timestamp=-1", "start_timestamp=2&end_timestamp=1", "p=-1", "page_size=-1"} {
 		assert.Contains(t, auditRequest(router, "GET", "/api/audit/self?"+query, pat).Body.String(), `"success":false`)
 	}
 	require.NoError(t, model.LOG_DB.Callback().Query().Before("gorm:query").Register("audit:fail", func(tx *gorm.DB) {
@@ -834,6 +834,9 @@ func newAuditTestDatabase(t *testing.T, kind, dsn string) (*gorm.DB, string) {
 		path := t.TempDir() + "/audit.db"
 		db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
 		require.NoError(t, err)
+		pool, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 		return db, path
 	}
 	require.NotEmpty(t, dsn)
@@ -1076,6 +1079,9 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					}
 					for range 2 {
 						require.NoError(t, model.InitDB())
+						pool, err := model.DB.DB()
+						require.NoError(t, err)
+						t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 						require.NoError(t, model.InitLogDB())
 					}
 					if !upgrade {
@@ -1188,8 +1194,12 @@ func TestIndependentAuditLogStores(t *testing.T) {
 				}
 				t.Setenv("LOG_SQL_DSN", isolatedDSN)
 				t.Setenv("LOG_SQL_CLICKHOUSE_TTL_DAYS", "7")
-				require.NoError(t, model.InitLogDB())
-				require.NoError(t, model.InitLogDB())
+				for range 2 {
+					require.NoError(t, model.InitLogDB())
+					pool, err := model.LOG_DB.DB()
+					require.NoError(t, err)
+					t.Cleanup(func() { assert.NoError(t, pool.Close()) })
+				}
 				if upgrade {
 					var old model.Log
 					require.NoError(t, model.LOG_DB.Where("request_id = ?", "legacy-split-request").Take(&old).Error)

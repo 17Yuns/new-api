@@ -127,6 +127,18 @@ export const LOG_TYPE_FILTERS = [
   ),
 ] as const
 
+/**
+ * Model Call Logs only display API model invocation records (Consume, Error, Refund).
+ * Balance top-ups and system rewards live in Wallet -> Funding Flow, and
+ * login/management operations live in Console Audit.
+ */
+export const MODEL_LOG_TYPE_FILTERS = [
+  { label: 'All Types', value: LOG_TYPE_ALL_VALUE },
+  { label: 'Consume', value: String(LOG_TYPE_ENUM.CONSUME) },
+  { label: 'Error', value: String(LOG_TYPE_ENUM.ERROR) },
+  { label: 'Refund', value: String(LOG_TYPE_ENUM.REFUND) },
+] as const
+
 // ============================================================================
 // Drawing Logs (MjProxy) Constants
 // ============================================================================
@@ -191,13 +203,53 @@ export const TASK_ACTIONS = {
   MUSIC: 'MUSIC', // 生成音乐
   LYRICS: 'LYRICS', // 生成歌词
 
-  // Video generation (camelCase)
+  // Video generation (camelCase & canonical snake_case)
   GENERATE: 'generate', // 图生视频
   TEXT_GENERATE: 'textGenerate', // 文生视频
   FIRST_TAIL_GENERATE: 'firstTailGenerate', // 首尾生视频
   REFERENCE_GENERATE: 'referenceGenerate', // 参照生视频
   REMIX_GENERATE: 'remixGenerate', // 视频 Remix
+  IMAGE_TO_VIDEO: 'image_to_video',
+  TEXT_TO_VIDEO: 'text_to_video',
+  FIRST_TAIL_TO_VIDEO: 'first_tail_to_video',
+  REFERENCE_TO_VIDEO: 'reference_to_video',
+  REMIX: 'remix',
+  VIDEO_GENERATION: 'video_generation',
+  TEXT2VIDEO: 'text2video',
+
+  // Image & audio sync/async actions
+  IMAGE_GENERATION: 'image_generation',
+  IMAGE_EDIT: 'image_edit',
+  IMAGINE: 'IMAGINE',
+  AUDIO_SPEECH: 'audio_speech',
+  AUDIO_TRANSCRIPTION: 'audio_transcription',
+  AUDIO_TRANSLATION: 'audio_translation',
 } as const
+
+export const TASK_MEDIA_TYPES = {
+  IMAGE: 'image',
+  VIDEO: 'video',
+  AUDIO: 'audio',
+  OTHER: 'other',
+} as const
+
+export const TASK_MEDIA_TYPE_FILTERS = [
+  { value: 'all', label: 'All Media' },
+  { value: TASK_MEDIA_TYPES.IMAGE, label: 'Image' },
+  { value: TASK_MEDIA_TYPES.VIDEO, label: 'Video' },
+  { value: TASK_MEDIA_TYPES.AUDIO, label: 'Audio' },
+  { value: TASK_MEDIA_TYPES.OTHER, label: 'Other' },
+] as const
+
+export const TASK_STATUS_FILTERS = [
+  { value: 'all', label: 'All Statuses' },
+  { value: 'SUCCESS', label: 'Success' },
+  { value: 'IN_PROGRESS', label: 'In Progress' },
+  { value: 'QUEUED', label: 'Queued' },
+  { value: 'NOT_START', label: 'Not Started' },
+  { value: 'UNKNOWN', label: 'Unknown' },
+  { value: 'FAILURE', label: 'Failed' },
+] as const
 
 /**
  * Task status
@@ -300,8 +352,19 @@ export const TASK_ACTION_MAPPINGS: Record<string, StatusMapping> = {
   [TASK_ACTIONS.MUSIC]: { label: 'Generate Music', variant: 'neutral' },
   [TASK_ACTIONS.LYRICS]: { label: 'Generate Lyrics', variant: 'pink' },
   [TASK_ACTIONS.GENERATE]: { label: 'Image to Video', variant: 'blue' },
+  [TASK_ACTIONS.IMAGE_TO_VIDEO]: { label: 'Image to Video', variant: 'blue' },
   [TASK_ACTIONS.TEXT_GENERATE]: { label: 'Text to Video', variant: 'blue' },
+  [TASK_ACTIONS.TEXT_TO_VIDEO]: { label: 'Text to Video', variant: 'blue' },
+  [TASK_ACTIONS.TEXT2VIDEO]: { label: 'Text to Video', variant: 'blue' },
+  [TASK_ACTIONS.VIDEO_GENERATION]: {
+    label: 'Video Generation',
+    variant: 'blue',
+  },
   [TASK_ACTIONS.FIRST_TAIL_GENERATE]: {
+    label: 'First/Last Frame to Video',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.FIRST_TAIL_TO_VIDEO]: {
     label: 'First/Last Frame to Video',
     variant: 'blue',
   },
@@ -309,10 +372,50 @@ export const TASK_ACTION_MAPPINGS: Record<string, StatusMapping> = {
     label: 'Reference Video',
     variant: 'blue',
   },
+  [TASK_ACTIONS.REFERENCE_TO_VIDEO]: {
+    label: 'Reference Video',
+    variant: 'blue',
+  },
   [TASK_ACTIONS.REMIX_GENERATE]: {
     label: 'Video Remix',
     variant: 'blue',
   },
+  [TASK_ACTIONS.REMIX]: {
+    label: 'Video Remix',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.IMAGE_GENERATION]: {
+    label: 'Image Generation',
+    variant: 'violet',
+  },
+  [TASK_ACTIONS.IMAGE_EDIT]: {
+    label: 'Image Edit',
+    variant: 'violet',
+  },
+  ...MJ_TASK_TYPE_MAPPINGS,
+  [TASK_ACTIONS.IMAGINE]: {
+    label: 'Image Generation',
+    variant: 'violet',
+  },
+  [TASK_ACTIONS.AUDIO_SPEECH]: {
+    label: 'Text to Speech',
+    variant: 'teal',
+  },
+  [TASK_ACTIONS.AUDIO_TRANSCRIPTION]: {
+    label: 'Audio Transcription',
+    variant: 'teal',
+  },
+  [TASK_ACTIONS.AUDIO_TRANSLATION]: {
+    label: 'Audio Translation',
+    variant: 'teal',
+  },
+}
+
+export const TASK_MEDIA_TYPE_MAPPINGS: Record<string, StatusMapping> = {
+  [TASK_MEDIA_TYPES.IMAGE]: { label: 'Image', variant: 'violet' },
+  [TASK_MEDIA_TYPES.VIDEO]: { label: 'Video', variant: 'blue' },
+  [TASK_MEDIA_TYPES.AUDIO]: { label: 'Audio', variant: 'teal' },
+  [TASK_MEDIA_TYPES.OTHER]: { label: 'Other', variant: 'neutral' },
 }
 
 /**
@@ -326,6 +429,7 @@ export const TASK_STATUS_MAPPINGS: Record<string, StatusMapping> = {
   [TASK_STATUS.FAILURE]: { label: 'Failed', variant: 'red' },
   [TASK_STATUS.QUEUED]: { label: 'Queued', variant: 'orange' },
   [TASK_STATUS.UNKNOWN]: { label: 'Unknown', variant: 'neutral' },
+  [MJ_TASK_STATUS.MODAL]: { label: 'Waiting', variant: 'amber' },
 }
 
 /**
@@ -338,6 +442,7 @@ export const TASK_PLATFORM_MAPPINGS: Record<string, StatusMapping> = {
   [TASK_PLATFORMS.RUNWAY]: { label: 'runway', variant: 'violet' },
   [TASK_PLATFORMS.LUMA]: { label: 'luma', variant: 'orange' },
   [TASK_PLATFORMS.VIGGLE]: { label: 'viggle', variant: 'pink' },
+  mj: { label: 'mj', variant: 'violet' },
 }
 
 // ============================================================================

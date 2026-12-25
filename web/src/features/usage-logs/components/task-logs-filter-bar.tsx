@@ -18,10 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient, useIsFetching } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
-import { type Table } from '@tanstack/react-table'
-import { useState, useEffect, useCallback } from 'react'
+import type { Table } from '@tanstack/react-table'
+import { useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+
+import { TASK_MEDIA_TYPE_FILTERS, TASK_STATUS_FILTERS } from '../constants'
 import { buildSearchParams } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { DrawingLogFilters, LogCategory, TaskLogFilters } from '../types'
@@ -72,12 +82,7 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
   const { isAdminView: isAdmin } = useLogsViewScope()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
 
-  const [filters, setFilters] = useState<TaskLogsFilters>(() => {
-    const { start, end } = getDefaultTimeRange()
-    return { startTime: start, endTime: end }
-  })
-
-  useEffect(() => {
+  const searchState = useMemo(() => {
     const { start, end } = getDefaultTimeRange()
     const baseFilters = {
       startTime: searchParams.startTime
@@ -97,22 +102,57 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
         : {
             ...baseFilters,
             ...(searchParams.filter ? { taskId: searchParams.filter } : {}),
+            ...(searchParams.mediaType
+              ? { mediaType: searchParams.mediaType }
+              : {}),
+            ...(searchParams.status ? { status: searchParams.status } : {}),
           }
-
-    setFilters(next)
+    const sourceKey = [
+      props.logCategory,
+      searchParams.startTime,
+      searchParams.endTime,
+      searchParams.channel,
+      searchParams.filter,
+      searchParams.mediaType,
+      searchParams.status,
+    ]
+      .map((value) => String(value ?? ''))
+      .join('\u001f')
+    return { sourceKey, filters: next }
   }, [
     props.logCategory,
     searchParams.startTime,
     searchParams.endTime,
     searchParams.channel,
     searchParams.filter,
+    searchParams.mediaType,
+    searchParams.status,
   ])
+
+  const [draft, setDraft] = useState(() => searchState)
+  const filters =
+    draft.sourceKey === searchState.sourceKey
+      ? draft.filters
+      : searchState.filters
+
+  const updateFilters = useCallback(
+    (updater: (prev: TaskLogsFilters) => TaskLogsFilters) => {
+      setDraft((current) => {
+        const base =
+          current.sourceKey === searchState.sourceKey
+            ? current.filters
+            : searchState.filters
+        return { sourceKey: searchState.sourceKey, filters: updater(base) }
+      })
+    },
+    [searchState]
+  )
 
   const handleChange = useCallback(
     (field: keyof TaskLogsFilters, value: Date | string | undefined) => {
-      setFilters((prev) => ({ ...prev, [field]: value }))
+      updateFilters((prev) => ({ ...prev, [field]: value }))
     },
-    []
+    [updateFilters]
   )
 
   const handleApply = useCallback(() => {
@@ -131,7 +171,18 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
   const handleReset = useCallback(() => {
     const { start, end } = getDefaultTimeRange()
     const resetFilters: TaskLogsFilters = { startTime: start, endTime: end }
-    setFilters(resetFilters)
+    setDraft({
+      sourceKey: [
+        props.logCategory,
+        start.getTime(),
+        end.getTime(),
+        '',
+        '',
+        '',
+        '',
+      ].join('\u001f'),
+      filters: resetFilters,
+    })
 
     navigate({
       to: '/usage-logs/$section',
@@ -154,9 +205,29 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
 
   const handleFilterChange = useCallback(
     (value: string) => {
-      setFilters((prev) => setFilterValue(prev, props.logCategory, value))
+      updateFilters((prev) => setFilterValue(prev, props.logCategory, value))
     },
-    [props.logCategory]
+    [props.logCategory, updateFilters]
+  )
+
+  const taskFilters = filters as TaskLogFilters
+  const mediaTypeValue = taskFilters.mediaType || 'all'
+  const statusValue = taskFilters.status || 'all'
+  const mediaTypeItems = useMemo(
+    () =>
+      TASK_MEDIA_TYPE_FILTERS.map((item) => ({
+        value: item.value,
+        label: t(item.label),
+      })),
+    [t]
+  )
+  const statusItems = useMemo(
+    () =>
+      TASK_STATUS_FILTERS.map((item) => ({
+        value: item.value,
+        label: t(item.label),
+      })),
+    [t]
   )
 
   const filterValue = getFilterValue(filters, props.logCategory)
@@ -164,7 +235,11 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
     props.logCategory === 'drawing'
       ? t('Filter by MjProxy task ID')
       : t('Filter by task ID')
-  const hasAdditionalFilters = !!filterValue || !!filters.channel
+  const hasAdditionalFilters =
+    !!filterValue ||
+    !!filters.channel ||
+    (props.logCategory === 'task' &&
+      (!!taskFilters.mediaType || !!taskFilters.status))
   const dateRangeFilter = (
     <LogsFilterField wide>
       <CompactDateTimeRangePicker
@@ -177,6 +252,68 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
       />
     </LogsFilterField>
   )
+  const mediaTypeFilter =
+    props.logCategory === 'task' ? (
+      <LogsFilterField>
+        <Select
+          items={mediaTypeItems}
+          value={mediaTypeValue}
+          onValueChange={(value) => {
+            const nextMediaType = value && value !== 'all' ? value : undefined
+            updateFilters((prev) => ({ ...prev, mediaType: nextMediaType }))
+          }}
+        >
+          <SelectTrigger aria-label={t('Media Type')}>
+            <SelectValue className='min-w-0'>
+              <span className='truncate'>
+                {mediaTypeItems.find((item) => item.value === mediaTypeValue)
+                  ?.label ?? t('All Media')}
+              </span>
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent alignItemWithTrigger={false}>
+            <SelectGroup>
+              {TASK_MEDIA_TYPE_FILTERS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {t(item.label)}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </LogsFilterField>
+    ) : null
+  const statusFilter =
+    props.logCategory === 'task' ? (
+      <LogsFilterField>
+        <Select
+          items={statusItems}
+          value={statusValue}
+          onValueChange={(value) => {
+            const nextStatus = value && value !== 'all' ? value : undefined
+            updateFilters((prev) => ({ ...prev, status: nextStatus }))
+          }}
+        >
+          <SelectTrigger aria-label={t('Status')}>
+            <SelectValue className='min-w-0'>
+              <span className='truncate'>
+                {statusItems.find((item) => item.value === statusValue)
+                  ?.label ?? t('All Statuses')}
+              </span>
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent alignItemWithTrigger={false}>
+            <SelectGroup>
+              {TASK_STATUS_FILTERS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {t(item.label)}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </LogsFilterField>
+    ) : null
   const taskIdFilter = (
     <LogsFilterField>
       <LogsFilterInput
@@ -205,6 +342,8 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
       primaryFilters={
         <>
           {dateRangeFilter}
+          {mediaTypeFilter}
+          {statusFilter}
           {taskIdFilter}
           {channelFilter}
         </>
@@ -212,11 +351,20 @@ export function TaskLogsFilterBar<TData>(props: TaskLogsFilterBarProps<TData>) {
       mobilePinnedFilters={dateRangeFilter}
       mobileFilters={
         <>
+          {mediaTypeFilter}
+          {statusFilter}
           {taskIdFilter}
           {channelFilter}
         </>
       }
-      mobileFilterCount={[filterValue, filters.channel].filter(Boolean).length}
+      mobileFilterCount={
+        [
+          filterValue,
+          filters.channel,
+          props.logCategory === 'task' ? taskFilters.mediaType : undefined,
+          props.logCategory === 'task' ? taskFilters.status : undefined,
+        ].filter(Boolean).length
+      }
       hasActiveFilters={hasAdditionalFilters}
       onSearch={handleApply}
       searchLoading={fetchingLogs > 0}

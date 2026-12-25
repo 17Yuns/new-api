@@ -25,6 +25,7 @@ import {
   MJ_STATUS_MAPPINGS,
   MJ_SUBMIT_RESULT_MAPPINGS,
   TASK_ACTION_MAPPINGS,
+  TASK_MEDIA_TYPE_MAPPINGS,
   TASK_STATUS_MAPPINGS,
   TASK_PLATFORM_MAPPINGS,
 } from '../constants'
@@ -59,6 +60,11 @@ export const mjSubmitResultMapper = createStatusMapper(
  * Task action type mapper
  */
 export const taskActionMapper = createStatusMapper(TASK_ACTION_MAPPINGS)
+
+/**
+ * Task media type mapper
+ */
+export const taskMediaTypeMapper = createStatusMapper(TASK_MEDIA_TYPE_MAPPINGS)
 
 /**
  * Task status mapper

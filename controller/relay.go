@@ -168,6 +168,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if recovered != nil {
 			resultErr = types.NewError(fmt.Errorf("relay panic: %v", recovered), types.ErrorCodeBadResponse)
 		}
+		if relayFormat == types.RelayFormatOpenAIImage || relayFormat == types.RelayFormatOpenAIAudio {
+			service.RecordSyncMediaTask(c, resultErr)
+		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)
 		}

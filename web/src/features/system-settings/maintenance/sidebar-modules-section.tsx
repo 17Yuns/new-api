@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -107,20 +107,20 @@ export function SidebarModulesSection({
         description: t('Create, revoke, and audit API tokens.'),
       },
       log: {
-        title: t('Usage logs'),
+        title: t('Model Calls'),
         description: t('Detailed request logs for investigations.'),
       },
       audit: {
-        title: t('Audit Logs'),
+        title: `${t('Console Audit')} / ${t('API Access Logs')}`,
         description: t('Login, security and access records'),
       },
       midjourney: {
-        title: t('Drawing logs'),
+        title: t('MjProxy'),
         description: t('History of MjProxy-style image tasks.'),
       },
       task: {
-        title: t('Task logs'),
-        description: t('Background job tracker for queued work.'),
+        title: t('Media Tasks'),
+        description: t('System task records'),
       },
     },
     personal: {
@@ -169,6 +169,7 @@ export function SidebarModulesSection({
   const form = useForm<SidebarFormValues>({
     defaultValues: formDefaults,
   })
+  const modulesBySection = useWatch({ control: form.control })
 
   useEffect(() => {
     form.reset(formDefaults)
@@ -261,8 +262,7 @@ export function SidebarModulesSection({
                                 checked={Boolean(field.value)}
                                 onCheckedChange={field.onChange}
                                 disabled={
-                                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                                  !form.watch(`${sectionKey}.enabled` as any)
+                                  !modulesBySection[sectionKey]?.enabled
                                 }
                               />
                             </FormControl>

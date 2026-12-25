@@ -6,7 +6,9 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -43,6 +45,19 @@ func AudioHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
+
+	audioTaskAction := constant.TaskActionAudioSpeech
+	audioTaskInput := request.Input
+	switch info.RelayMode {
+	case relayconstant.RelayModeAudioTranscription:
+		audioTaskAction = constant.TaskActionAudioTranscription
+	case relayconstant.RelayModeAudioTranslation:
+		audioTaskAction = constant.TaskActionAudioTranslation
+	}
+	if audioTaskInput == "" {
+		audioTaskInput = common.GetContextKeyString(c, constant.ContextKeyAudioPrompt)
+	}
+	service.TrackSyncMediaTask(c, info, audioTaskAction, audioTaskInput)
 
 	resp, err := adaptor.DoRequest(c, info, ioReader)
 	if err != nil {

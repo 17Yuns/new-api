@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Combobox } from '@/components/ui/combobox'
@@ -55,6 +56,7 @@ export function AuditLogFilterBar(props: {
   filters: AuditFilters
   onChange: (patch: Partial<AuditFilters>) => void
   scope: 'all' | 'self'
+  mode?: 'console' | 'api_access'
   accessOnly?: boolean
   tokenScope: string
   defaultTokenScope: string
@@ -65,6 +67,8 @@ export function AuditLogFilterBar(props: {
   onReset: () => void
 }) {
   const { t } = useTranslation()
+  const isApiAccessPage = props.mode === 'api_access'
+  const isConsoleAuditPage = props.mode === 'console'
   const dateFilter = (
     <LogsFilterField wide>
       <CompactDateTimeRangePicker
@@ -89,6 +93,79 @@ export function AuditLogFilterBar(props: {
       />
     </LogsFilterField>
   )
+  const categoryOptions = [
+    { value: 'all', label: t('All categories') },
+    { value: 'login', label: t('Login') },
+    { value: 'security', label: t('Account security') },
+    { value: 'operation', label: t('Operation audit') },
+    ...(!isConsoleAuditPage
+      ? [{ value: 'access_token', label: t('Access Token') }]
+      : []),
+  ]
+  let secondaryFilter: ReactNode
+  if (props.accessOnly) {
+    secondaryFilter = (
+      <AuditFilterSelect
+        label={t('Token scope')}
+        value={props.tokenScope}
+        options={[
+          { value: 'all', label: t('All tokens') },
+          {
+            value: 'current',
+            label: t('Current token'),
+            disabled: !props.currentTokenRef,
+          },
+          {
+            value: 'historical',
+            label: t('Historical tokens'),
+            disabled: props.currentTokenRef === undefined,
+          },
+        ]}
+        onChange={props.onTokenScopeChange}
+      />
+    )
+  } else if (isApiAccessPage) {
+    secondaryFilter = (
+      <>
+        <AuditFilterSelect
+          label={t('Method')}
+          value={props.filters.method ?? 'all'}
+          options={[
+            { value: 'all', label: t('All methods') },
+            { value: 'GET', label: 'GET' },
+            { value: 'POST', label: 'POST' },
+            { value: 'PUT', label: 'PUT' },
+            { value: 'PATCH', label: 'PATCH' },
+            { value: 'DELETE', label: 'DELETE' },
+          ]}
+          onChange={(value) =>
+            props.onChange({ method: value === 'all' ? undefined : value })
+          }
+        />
+        <LogsFilterField>
+          <LogsFilterInput
+            aria-label={t('Route')}
+            placeholder={t('Filter by route...')}
+            value={props.filters.route ?? ''}
+            onChange={(event) =>
+              props.onChange({ route: event.target.value || undefined })
+            }
+          />
+        </LogsFilterField>
+      </>
+    )
+  } else {
+    secondaryFilter = (
+      <AuditFilterSelect
+        label={t('Category')}
+        value={props.filters.category ?? 'all'}
+        options={categoryOptions}
+        onChange={(value) =>
+          props.onChange({ category: value === 'all' ? undefined : value })
+        }
+      />
+    )
+  }
   const mainFilters = (
     <>
       <AuditFilterSelect
@@ -103,41 +180,7 @@ export function AuditLogFilterBar(props: {
           props.onChange({ success: value === 'all' ? undefined : value })
         }
       />
-      {props.accessOnly ? (
-        <AuditFilterSelect
-          label={t('Token scope')}
-          value={props.tokenScope}
-          options={[
-            { value: 'all', label: t('All tokens') },
-            {
-              value: 'current',
-              label: t('Current token'),
-              disabled: !props.currentTokenRef,
-            },
-            {
-              value: 'historical',
-              label: t('Historical tokens'),
-              disabled: props.currentTokenRef === undefined,
-            },
-          ]}
-          onChange={props.onTokenScopeChange}
-        />
-      ) : (
-        <AuditFilterSelect
-          label={t('Category')}
-          value={props.filters.category ?? 'all'}
-          options={[
-            { value: 'all', label: t('All categories') },
-            { value: 'login', label: t('Login') },
-            { value: 'security', label: t('Account security') },
-            { value: 'operation', label: t('Operation audit') },
-            { value: 'access_token', label: t('Access Token') },
-          ]}
-          onChange={(value) =>
-            props.onChange({ category: value === 'all' ? undefined : value })
-          }
-        />
-      )}
+      {secondaryFilter}
     </>
   )
   const advancedFilters =
@@ -193,6 +236,8 @@ export function AuditLogFilterBar(props: {
     [
       props.filters.success,
       props.filters.category,
+      props.filters.method,
+      props.filters.route,
       props.tokenScope !== props.defaultTokenScope,
     ].filter(Boolean).length
   const hasFilters =

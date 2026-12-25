@@ -190,6 +190,7 @@ export function buildApiParams(config: {
   const params: GetLogsParams = {
     p: page,
     page_size: pageSize,
+    scope: 'model',
     ...(searchParams.type ? { type: processType(searchParams.type) } : {}),
     ...(searchParams.model ? { model_name: String(searchParams.model) } : {}),
     ...(searchParams.token ? { token_name: String(searchParams.token) } : {}),
@@ -278,7 +279,20 @@ export async function fetchLogsByCategory(
       ? { mj_id: searchParams.filter as string | undefined }
       : {}),
     ...(logCategory === 'task'
-      ? { task_id: searchParams.filter as string | undefined }
+      ? {
+          task_id: searchParams.filter as string | undefined,
+          ...(searchParams.mediaType
+            ? { media_type: String(searchParams.mediaType) }
+            : {}),
+          ...(searchParams.status
+            ? {
+                status:
+                  searchParams.status === 'QUEUED'
+                    ? 'QUEUED,SUBMITTED'
+                    : String(searchParams.status),
+              }
+            : {}),
+        }
       : {}),
   }
 

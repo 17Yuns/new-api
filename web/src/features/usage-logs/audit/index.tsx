@@ -33,7 +33,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditLogViewer } from './components/audit-log-viewer'
 
-export function AuditLogs() {
+function AuditLogsWorkspace(props: { mode: 'console' | 'api_access' }) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const queryClient = useQueryClient()
@@ -87,9 +87,12 @@ export function AuditLogs() {
       // Keep the denied scope closed when refreshing capabilities fails.
     }
   }, [queryClient, userId])
+  const title =
+    props.mode === 'api_access' ? t('API Access Logs') : t('Console Audit')
+
   return (
     <SectionPageLayout fixedContent>
-      <SectionPageLayout.Title>{t('Audit Logs')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>{title}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
         {canReadAll && !accessRevoked && (
           <Tabs
@@ -114,8 +117,9 @@ export function AuditLogs() {
           )}
           <div className='min-h-0 flex-1'>
             <AuditLogViewer
-              key={`${userId}:${effectiveScope}`}
+              key={`${props.mode}:${userId}:${effectiveScope}`}
               scope={effectiveScope}
+              mode={props.mode}
               onAccessDenied={handleAccessDenied}
             />
           </div>
@@ -123,4 +127,12 @@ export function AuditLogs() {
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )
+}
+
+export function AuditLogs() {
+  return <AuditLogsWorkspace mode='console' />
+}
+
+export function AdminApiLogs() {
+  return <AuditLogsWorkspace mode='api_access' />
 }

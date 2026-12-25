@@ -33,6 +33,7 @@ import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 import { formatQuota } from '@/lib/format'
+import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TopNavLink } from '../types'
@@ -70,6 +71,9 @@ export function AppHeader({
       ? systemName
       : t('PurplePolaris')
   const remainQuota = Number(user?.quota ?? 0)
+  const headerModules = parseHeaderNavModulesFromStatus(
+    status as Record<string, unknown> | null
+  )
   const docsUrl =
     typeof status?.docs_link === 'string' && status.docs_link.trim() !== ''
       ? status.docs_link.trim()
@@ -114,18 +118,20 @@ export function AppHeader({
 
       {rightContent ?? (
         <div className='ms-auto flex shrink-0 items-center justify-end gap-1 sm:gap-2'>
-          <a
-            href={docsUrl}
-            target='_blank'
-            rel='noopener noreferrer'
-            className='text-foreground/85 hover:bg-accent hover:text-foreground hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium transition-colors lg:inline-flex'
-          >
-            <BookOpen
-              className='text-muted-foreground size-4 stroke-[1.6]'
-              aria-hidden='true'
-            />
-            <span>{t('Documentation')}</span>
-          </a>
+          {headerModules.docs !== false && (
+            <a
+              href={docsUrl}
+              target='_blank'
+              rel='noopener noreferrer'
+              className='text-foreground/85 hover:bg-accent hover:text-foreground hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium transition-colors lg:inline-flex'
+            >
+              <BookOpen
+                className='text-muted-foreground size-4 stroke-[1.6]'
+                aria-hidden='true'
+              />
+              <span>{t('Documentation')}</span>
+            </a>
+          )}
 
           {showNotifications && (
             <NotificationPopover

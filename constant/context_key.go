@@ -79,7 +79,9 @@ const (
 	ContextKeyResponseStreamStatus ContextKey = "response_stream_status"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.
-	ContextKeyConsumeLog ContextKey = "consume_log"
+	ContextKeyConsumeLog    ContextKey = "consume_log"
+	ContextKeyAudioPrompt   ContextKey = "audio_prompt"
+	ContextKeySyncMediaTask ContextKey = "sync_media_task"
 
 	// ContextKeyAuditLogged marks that the current request has already recorded
 	// a manage/operation audit log inside the handler. When set, the admin-audit

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -192,6 +193,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
 		return billingErr
 	}
+
+	imageTaskAction := constant.TaskActionImageGeneration
+	if info.RelayMode == relayconstant.RelayModeImagesEdits {
+		imageTaskAction = constant.TaskActionImageEdit
+	}
+	service.TrackSyncMediaTask(c, info, imageTaskAction, request.Prompt)
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 

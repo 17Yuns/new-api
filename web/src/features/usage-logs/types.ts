@@ -70,6 +70,8 @@ export interface DrawingLogFilters extends CommonFilters {
  */
 export interface TaskLogFilters extends CommonFilters {
   taskId?: string
+  mediaType?: string
+  status?: string
 }
 
 /**
@@ -411,6 +413,8 @@ export interface MidjourneyLog {
 // Task Logs Types
 // ============================================================================
 
+export type TaskMediaType = 'image' | 'video' | 'audio' | 'other'
+
 export interface TaskLog {
   id: number
   user_id: number
@@ -418,6 +422,8 @@ export interface TaskLog {
   platform: string // suno, kling, runway, etc.
   task_id: string
   action: string // MUSIC, LYRICS, GENERATE, TEXT_GENERATE, etc.
+  media_type?: TaskMediaType
+  sync?: boolean
   channel_id: number
   group: string
   quota: number
@@ -432,6 +438,14 @@ export interface TaskLog {
     upstream_model_name?: string
     origin_model_name?: string
   }
+  source?: 'mjproxy' | string
+  image_url?: string
+  video_url?: string
+  video_urls?: string[]
+  prompt?: string
+  prompt_en?: string
+  description?: string
+  submit_code?: number
   legacy_video_available?: boolean
   // A synchronous result returned inline and never persisted; artifact
   // retrieval is not offered for it.
@@ -520,6 +534,7 @@ export interface GetLogsParams {
   p?: number
   page_size?: number
   type?: number
+  scope?: 'model' | 'billing'
   username?: string
   token_name?: string
   model_name?: string
@@ -583,6 +598,8 @@ export interface GetTaskLogsParams {
   page_size?: number
   channel_id?: string
   task_id?: string
+  media_type?: string
+  status?: string
   start_timestamp?: number
   end_timestamp?: number
 }

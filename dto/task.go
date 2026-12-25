@@ -42,6 +42,8 @@ type TaskDto struct {
 	ChannelId            int    `json:"channel_id"`
 	Quota                int    `json:"quota"`
 	Action               string `json:"action"`
+	MediaType            string `json:"media_type,omitempty"`
+	Sync                 bool   `json:"sync,omitempty"`
 	Status               string `json:"status"`
 	FailReason           string `json:"fail_reason"`
 	ResultURL            string `json:"result_url,omitempty"` // 任务结果 URL（视频地址等）
@@ -56,6 +58,14 @@ type TaskDto struct {
 	Properties      any             `json:"properties"`
 	Username        string          `json:"username,omitempty"`
 	Data            json.RawMessage `json:"data"`
+	Source          string          `json:"source,omitempty"`
+	ImageURL        string          `json:"image_url,omitempty"`
+	VideoURL        string          `json:"video_url,omitempty"`
+	VideoURLs       []string        `json:"video_urls,omitempty"`
+	Prompt          string          `json:"prompt,omitempty"`
+	PromptEn        string          `json:"prompt_en,omitempty"`
+	Description     string          `json:"description,omitempty"`
+	SubmitCode      *int            `json:"submit_code,omitempty"`
 	AdminInfo       *TaskAdminInfo  `json:"admin_info,omitempty"`
 	RootInfo        *TaskRootInfo   `json:"root_info,omitempty"`
 }

@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { ANALYTICS_VIEW } from '../config/analytics.config'
 import { CONVERSATION_VIEW } from '../config/conversation.config'
 import { KEYS_VIEW } from '../config/keys.config'
+import { LOGS_VIEW } from '../config/logs.config'
 import { SYSTEM_SETTINGS_VIEW } from '../config/system-settings.config'
 import type { SidebarView } from '../types'
 
@@ -35,6 +36,7 @@ const SIDEBAR_VIEWS: readonly SidebarView[] = [
   ANALYTICS_VIEW,
   CONVERSATION_VIEW,
   KEYS_VIEW,
+  LOGS_VIEW,
   SYSTEM_SETTINGS_VIEW,
 ]
 

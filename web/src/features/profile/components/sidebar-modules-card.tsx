@@ -94,22 +94,22 @@ export function SidebarModulesCard() {
         },
         {
           key: 'log',
-          title: t('Usage Logs'),
+          title: t('Model Calls'),
           description: t('API usage records'),
         },
         {
           key: 'audit',
-          title: t('Audit Logs'),
+          title: `${t('Console Audit')} / ${t('API Access Logs')}`,
           description: t('Login, security and access records'),
         },
         {
           key: 'midjourney',
-          title: t('Drawing Logs'),
+          title: t('MjProxy'),
           description: t('Drawing task records'),
         },
         {
           key: 'task',
-          title: t('Task Logs'),
+          title: t('Media Tasks'),
           description: t('System task records'),
         },
       ],

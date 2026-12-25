@@ -66,12 +66,18 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function sidebarFor(admin?: object, user?: object, canConfigure = true) {
+function sidebarFor(
+  admin?: object,
+  user?: object,
+  canConfigure = true,
+  extraStatus?: Record<string, unknown>
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
     SidebarModulesAdmin: admin ? JSON.stringify(admin) : '',
+    ...extraStatus,
   })
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -141,38 +147,194 @@ describe('security sidebar visibility', () => {
   })
 })
 
-describe('audit log sidebar entry', () => {
-  it('admin settings default Audit Logs to visible and preserve its independent toggle when saved', () => {
+describe('logs drill-in sidebar view and audit visibility', () => {
+  function LogsSidebarProbe() {
+    const { view, navGroups } = useSidebarView()
+    const items = navGroups.flatMap((group) => group.items)
+    return (
+      <div>
+        <div data-testid='view-id'>{view?.id ?? 'root'}</div>
+        <div data-testid='view-title'>{view?.title ?? ''}</div>
+        <ul aria-label='Logs entries'>
+          {items.map((item) => (
+            <li key={item.title} data-url={item.url}>
+              {item.title}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+
+  async function renderLogsView(
+    path: string,
+    adminConfig?: object,
+    userConfig?: object
+  ) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    client.setQueryData(['status'], {
+      SidebarModulesAdmin: adminConfig ? JSON.stringify(adminConfig) : '',
+    })
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'alice',
+      role: 1,
+      permissions: { sidebar_settings: true },
+      sidebar_modules: userConfig ? JSON.stringify(userConfig) : '',
+    })
+    const router = createRouter({
+      routeTree: createRootRoute({ component: LogsSidebarProbe }),
+      history: createMemoryHistory({ initialEntries: [path] }),
+    })
+    await router.load()
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+  }
+
+  it('consolidates root General entries into four drill-in workspaces ending with Logs', () => {
+    const { result } = sidebarFor()
+    const general = result.current.find((group) => group.id === 'general')
+
+    expect(general?.items.map((item) => item.title)).toEqual([
+      'Messages',
+      'Analytics',
+      'Keys',
+      'Logs',
+    ])
+    expect(
+      general?.items.every((item) => 'drillIn' in item && item.drillIn === true)
+    ).toBe(true)
+  })
+
+  it('routes the root Logs entry to the first enabled log section and hides it when all four are disabled', () => {
+    const { result: drawingOnly } = sidebarFor({
+      console: {
+        enabled: true,
+        log: false,
+        task: false,
+        midjourney: true,
+        audit: false,
+      },
+    })
+    expect(
+      drawingOnly.current
+        .find((group) => group.id === 'general')
+        ?.items.find((item) => item.title === 'Logs')?.url
+    ).toBe('/usage-logs/task')
+
+    const { result: auditOnly } = sidebarFor({
+      console: {
+        enabled: true,
+        log: false,
+        task: false,
+        midjourney: false,
+        audit: true,
+      },
+    })
+    const logsItem = auditOnly.current
+      .find((group) => group.id === 'general')
+      ?.items.find((item) => item.title === 'Logs')
+    expect(logsItem).toMatchObject({
+      title: 'Logs',
+      url: '/usage-logs/audit',
+    })
+
+    const { result: allOff } = sidebarFor({
+      console: {
+        enabled: true,
+        log: false,
+        task: false,
+        midjourney: false,
+        audit: false,
+      },
+    })
+    expect(
+      allOff.current
+        .flatMap((group) => group.items)
+        .some((item) => item.title === 'Logs')
+    ).toBe(false)
+  })
+
+  it.each([
+    '/usage-logs/common',
+    '/usage-logs/task',
+    '/usage-logs/api-access',
+    '/usage-logs/audit',
+  ])(
+    'activates the Logs drill-in view on %s with Model Calls, Media Tasks, API Access Logs, and Console Audit entries',
+    async (path) => {
+      await renderLogsView(path)
+      expect(await screen.findByTestId('view-id')).toHaveTextContent('logs')
+      expect(screen.getByTestId('view-title')).toHaveTextContent('Logs')
+
+      const entries = [
+        ...screen
+          .getByRole('list', { name: 'Logs entries' })
+          .querySelectorAll('li'),
+      ]
+      expect(entries.map((el) => el.textContent)).toEqual([
+        'Model Calls',
+        'Media Tasks',
+        'API Access Logs',
+        'Console Audit',
+      ])
+      expect(entries.map((el) => el.getAttribute('data-url'))).toEqual([
+        '/usage-logs/common',
+        '/usage-logs/task',
+        '/usage-logs/api-access',
+        '/usage-logs/audit',
+      ])
+
+      const activeUrls = entries
+        .map((el) => ({
+          title: el.textContent ?? '',
+          url: el.getAttribute('data-url') ?? '',
+        }))
+        .filter((item) => checkIsActive(path, item))
+        .map((item) => item.url)
+      expect(activeUrls).toEqual([path])
+    }
+  )
+
+  it.each(['/usage-logs/drawing', '/playground'])(
+    'keeps the MjProxy-only shortcut routed to unified Media Tasks on %s',
+    async (path) => {
+      await renderLogsView(path, {
+        console: { enabled: true, log: true, task: false, midjourney: true },
+      })
+      expect(await screen.findByText('Model Calls')).toHaveAttribute(
+        'data-url',
+        '/usage-logs/common'
+      )
+      expect(screen.getByText('Media Tasks')).toHaveAttribute(
+        'data-url',
+        '/usage-logs/task'
+      )
+    }
+  )
+
+  it('admin settings default Console Audit and API Access Logs to visible and hide both when audit is disabled', async () => {
     const config = parseSidebarModulesAdmin(
       '{"console":{"enabled":true,"log":true}}'
     )
     expect(config.console.audit).toBe(true)
     config.console.audit = false
     const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
-    const { result } = sidebarFor(saved)
-    const titles = result.current
-      .flatMap((group) => group.items)
-      .map((item) => item.title)
-    expect(titles).not.toContain('Audit Logs')
-    expect(titles).toContain('Usage Logs')
-  })
 
-  it('legacy configurations show a separate Audit Logs link immediately after Usage Logs', () => {
-    const { result } = sidebarFor(
-      { console: { enabled: true, log: true } },
-      { console: { enabled: true, log: true } }
-    )
-    const items =
-      result.current.find((group) => group.id === 'general')?.items ?? []
-    const usageIndex = items.findIndex((item) => item.title === 'Usage Logs')
-    expect(items[usageIndex + 1]).toMatchObject({
-      title: 'Audit Logs',
-      url: '/usage-logs/audit',
-    })
-    const selected = items.filter((item) =>
-      checkIsActive('/usage-logs/audit', item)
-    )
-    expect(selected.map((item) => item.title)).toEqual(['Audit Logs'])
+    await renderLogsView('/usage-logs/common', saved)
+    const titles = [
+      ...screen
+        .getByRole('list', { name: 'Logs entries' })
+        .querySelectorAll('li'),
+    ].map((el) => el.textContent)
+    expect(titles).not.toContain('Console Audit')
+    expect(titles).not.toContain('API Access Logs')
+    expect(titles).toContain('Model Calls')
   })
 
   it.each([
@@ -181,24 +343,30 @@ describe('audit log sidebar entry', () => {
     [undefined, { console: { enabled: true, audit: false } }],
     [undefined, { console: { enabled: false } }],
   ])(
-    'admin and personal visibility rules can hide Audit Logs (%j, %j)',
-    (admin, user) => {
-      const { result } = sidebarFor(admin, user)
-      expect(
-        result.current
-          .flatMap((group) => group.items)
-          .some((item) => item.title === 'Audit Logs')
-      ).toBe(false)
+    'admin and personal visibility rules can hide Console Audit inside Logs view (%j, %j)',
+    async (admin, user) => {
+      await renderLogsView('/usage-logs/common', admin, user)
+      const titles = [
+        ...screen
+          .getByRole('list', { name: 'Logs entries' })
+          .querySelectorAll('li'),
+      ].map((el) => el.textContent)
+      expect(titles).not.toContain('Console Audit')
+      expect(titles).not.toContain('API Access Logs')
     }
   )
 
-  it('hiding Usage Logs does not hide the independently configured Audit Logs entry', () => {
-    const { result } = sidebarFor({ console: { enabled: true, log: false } })
-    const titles = result.current
-      .flatMap((group) => group.items)
-      .map((item) => item.title)
-    expect(titles).not.toContain('Usage Logs')
-    expect(titles).toContain('Audit Logs')
+  it('hiding Model Calls does not hide the independently configured Console Audit entry', async () => {
+    await renderLogsView('/usage-logs/audit', {
+      console: { enabled: true, log: false },
+    })
+    const titles = [
+      ...screen
+        .getByRole('list', { name: 'Logs entries' })
+        .querySelectorAll('li'),
+    ].map((el) => el.textContent)
+    expect(titles).not.toContain('Model Calls')
+    expect(titles).toContain('Console Audit')
   })
 })
 
@@ -400,5 +568,60 @@ describe('keys drill-in sidebar view', () => {
     expect(
       screen.getByRole('list', { name: 'Keys entries' }).querySelectorAll('li')
     ).toHaveLength(0)
+  })
+})
+
+describe('platform horizontal navigation entries in sidebar', () => {
+  it('exposes enabled HeaderNavModules links under Platform and omits Home, Console, and Developer Docs', () => {
+    const { result } = sidebarFor()
+    const platform = result.current.find((group) => group.id === 'platform')
+
+    expect(platform?.title).toBe('Platform')
+    expect(platform?.items).toEqual([
+      expect.objectContaining({ title: 'Model Square', url: '/pricing' }),
+      expect.objectContaining({ title: 'Rankings', url: '/rankings' }),
+      expect.objectContaining({ title: 'About', url: '/about' }),
+    ])
+    expect(platform?.items.some((item) => item.title === 'Home')).toBe(false)
+    expect(platform?.items.some((item) => item.title === 'Console')).toBe(false)
+    expect(
+      platform?.items.some((item) => item.title === 'Developer Docs')
+    ).toBe(false)
+  })
+
+  it('respects HeaderNavModules toggles for Platform sidebar links', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      HeaderNavModules: JSON.stringify({
+        home: true,
+        console: true,
+        pricing: { enabled: true, requireAuth: false },
+        rankings: { enabled: false, requireAuth: false },
+        docs: true,
+        about: true,
+      }),
+    })
+    const platform = result.current.find((group) => group.id === 'platform')
+
+    expect(platform?.items.map((item) => [item.title, item.url])).toEqual([
+      ['Model Square', '/pricing'],
+      ['About', '/about'],
+    ])
+  })
+
+  it('omits the Platform group completely when all sidebar-mapped horizontal nav modules are disabled', () => {
+    const { result } = sidebarFor(undefined, undefined, true, {
+      HeaderNavModules: JSON.stringify({
+        home: true,
+        console: true,
+        pricing: { enabled: false, requireAuth: false },
+        rankings: { enabled: false, requireAuth: false },
+        docs: true,
+        about: false,
+      }),
+    })
+
+    expect(
+      result.current.find((group) => group.id === 'platform')
+    ).toBeUndefined()
   })
 })

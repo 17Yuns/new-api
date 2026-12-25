@@ -41,7 +41,7 @@ import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { AuditLogs } from '..'
+import { AdminApiLogs, AuditLogs } from '..'
 import { AuditLogViewer } from '../components/audit-log-viewer'
 
 it.each([
@@ -809,4 +809,55 @@ it('mobile access history keeps pagination visible and puts result filters in a 
       Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
     }
   }
+})
+
+it('console audit excludes access_token records and admin API logs filters by method and route', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'alice',
+    role: 1,
+  })
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+
+  const { unmount } = render(
+    <QueryClientProvider client={client}>
+      <AuditLogs />
+    </QueryClientProvider>
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith('/api/audit/self', {
+      params: expect.objectContaining({
+        exclude_category: 'access_token',
+        exclude_auth_method: 'access_token',
+      }),
+    })
+  )
+  unmount()
+
+  render(
+    <QueryClientProvider client={client}>
+      <AdminApiLogs />
+    </QueryClientProvider>
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith('/api/audit/self', {
+      params: expect.objectContaining({ category: 'access_token' }),
+    })
+  )
+  fireEvent.change(screen.getByLabelText('Route'), {
+    target: { value: '/api/token' },
+  })
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith('/api/audit/self', {
+      params: expect.objectContaining({
+        category: 'access_token',
+        route: '/api/token',
+      }),
+    })
+  )
 })

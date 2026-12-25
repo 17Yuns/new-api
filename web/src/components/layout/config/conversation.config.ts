@@ -30,11 +30,11 @@ function getConversationNavGroups(t: TFunction): NavGroup[] {
           url: '/playground',
         },
         {
-          title: t('Usage Logs'),
+          title: t('Model Calls'),
           url: '/usage-logs/common',
         },
         {
-          title: t('Task Logs'),
+          title: t('Media Tasks'),
           url: '/usage-logs/task',
           activeUrls: ['/usage-logs/drawing'],
           configUrls: ['/usage-logs/drawing', '/usage-logs/task'],

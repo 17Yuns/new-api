@@ -706,6 +706,9 @@ func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testi
 	assert.Equal(t, chargedQuota, log.Quota)
 	assert.Equal(t, tokenID, log.TokenId)
 	assert.Equal(t, billingChannelID, log.ChannelId)
+	var fields map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+	assert.Equal(t, BillingSourceWallet, fields["billing_source"])
 
 	assert.True(t, RefundMidjourneyQuota(ctx, task, "duplicate poll"))
 	assert.Equal(t, int64(1), countLogs(t))
@@ -914,6 +917,9 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	assert.Equal(t, model.LogTypeRefund, log.Type)
 	assert.Equal(t, preConsumed, log.Quota)
 	assert.Equal(t, "test-model", log.ModelName)
+	var fields map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+	assert.Equal(t, BillingSourceWallet, fields["billing_source"])
 	assert.Zero(t, task.Quota)
 	assert.Zero(t, getTaskQuota(t, task.ID))
 }
@@ -952,6 +958,10 @@ func TestRefundTaskQuota_Subscription(t *testing.T) {
 	log := getLastLog(t)
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeRefund, log.Type)
+	var fields map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+	assert.Equal(t, BillingSourceSubscription, fields["billing_source"])
+	assert.Zero(t, getUserQuota(t, userID))
 	assert.Zero(t, getTaskQuota(t, task.ID))
 }
 

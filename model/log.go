@@ -91,6 +91,24 @@ const (
 	LogTypeLogin   = 7
 )
 
+const (
+	LogScopeModel   = "model"
+	LogScopeBilling = "billing"
+)
+
+// LogTypesForScope maps a logical log view scope to its allowed logs.type
+// values. Empty or unknown scopes return nil (no scope restriction).
+func LogTypesForScope(scope string) []int {
+	switch scope {
+	case LogScopeModel:
+		return []int{LogTypeConsume, LogTypeError, LogTypeRefund}
+	case LogScopeBilling:
+		return []int{LogTypeTopup, LogTypeSystem, LogTypeRefund}
+	default:
+		return nil
+	}
+}
+
 func ensureLogRequestId(log *Log) {
 	if log != nil && log.RequestId == "" {
 		log.RequestId = common.NewRequestId()
@@ -488,6 +506,8 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 // by user ID before applying these filters.
 type LogFilter struct {
 	Type              int
+	Types             []int
+	EmptyResult       bool
 	StartTimestamp    int64
 	EndTimestamp      int64
 	ModelName         string
@@ -501,8 +521,13 @@ type LogFilter struct {
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
+	if f.EmptyResult {
+		return tx.Where("1 = 0"), nil
+	}
 	if f.Type != LogTypeUnknown {
 		tx = tx.Where("logs.type = ?", f.Type)
+	} else if len(f.Types) > 0 {
+		tx = tx.Where("logs.type IN ?", f.Types)
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", f.ModelName); err != nil {
 		return nil, err

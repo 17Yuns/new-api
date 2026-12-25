@@ -19,6 +19,8 @@ import (
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
@@ -416,34 +418,56 @@ func taskArtifactClientHeaders(headers http.Header) map[string]string {
 
 func GetAllTask(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
+	mediaType := strings.TrimSpace(c.Query("media_type"))
+	if !constant.ValidTaskMediaType(mediaType) {
+		common.ApiErrorT(c, "Invalid media type filter")
+		return
+	}
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp, ChannelID: c.Query("channel_id")}
-	items := model.TaskGetAllTasks(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
-	pageInfo.SetTotal(int(model.TaskCountAllTasks(queryParams)))
-	pageInfo.SetItems(tasksToDto(items, true, c.GetInt("role")))
+	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), MediaType: mediaType, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp, ChannelID: c.Query("channel_id")}
+	items, total := model.MediaTaskGetAll(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(mediaTasksToDto(items, true, c.GetInt("role")))
 	common.ApiSuccess(c, pageInfo)
 }
 
 func GetUserTask(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
+	mediaType := strings.TrimSpace(c.Query("media_type"))
+	if !constant.ValidTaskMediaType(mediaType) {
+		common.ApiErrorT(c, "Invalid media type filter")
+		return
+	}
 	userID := c.GetInt("id")
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
-	items := model.TaskGetAllUserTask(userID, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
-	pageInfo.SetTotal(int(model.TaskCountAllUserTask(userID, queryParams)))
-	pageInfo.SetItems(tasksToDto(items, false, common.RoleCommonUser))
+	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), MediaType: mediaType, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
+	items, total := model.MediaTaskGetUser(userID, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(mediaTasksToDto(items, false, common.RoleCommonUser))
 	common.ApiSuccess(c, pageInfo)
 }
 
 func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskDto {
+	records := make([]model.MediaTaskRecord, len(tasks))
+	for i, task := range tasks {
+		records[i] = model.MediaTaskRecord{Task: task}
+	}
+	return mediaTasksToDto(records, fillUser, viewerRole)
+}
+
+func mediaTasksToDto(records []model.MediaTaskRecord, fillUser bool, viewerRole int) []*dto.TaskDto {
 	var userIDMap map[int]*model.UserBase
 	if fillUser {
 		userIDMap = make(map[int]*model.UserBase)
 		userIDs := types.NewSet[int]()
-		for _, task := range tasks {
-			userIDs.Add(task.UserId)
+		for _, record := range records {
+			if record.Task != nil {
+				userIDs.Add(record.Task.UserId)
+			} else if record.Midjourney != nil {
+				userIDs.Add(record.Midjourney.UserId)
+			}
 		}
 		for _, userID := range userIDs.Items() {
 			if cacheUser, err := model.GetUserCache(userID); err == nil {
@@ -451,65 +475,174 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 			}
 		}
 	}
-	result := make([]*dto.TaskDto, len(tasks))
-	for i, task := range tasks {
-		if fillUser {
-			if user, ok := userIDMap[task.UserId]; ok {
-				task.Username = user.Username
-			}
+	result := make([]*dto.TaskDto, 0, len(records))
+	for _, record := range records {
+		if record.Task != nil {
+			result = append(result, taskRecordToDto(record.Task, userIDMap, fillUser, viewerRole))
+		} else if record.Midjourney != nil {
+			result = append(result, midjourneyRecordToDto(record.Midjourney, userIDMap, fillUser, viewerRole))
 		}
-		item := relay.TaskModel2Dto(task)
-		item.LegacyVideoAvailable = legacyVideoAvailable(task)
-		item.ResultDiscarded = task.PrivateData.ResultDiscarded
-		if task.Status == model.TaskStatusSuccess {
-			item.ResultURL = ""
-			if task.HasLegacyResultURL() {
-				item.FailReason = ""
-			}
+	}
+	return result
+}
+
+func taskRecordToDto(task *model.Task, userIDMap map[int]*model.UserBase, fillUser bool, viewerRole int) *dto.TaskDto {
+	if fillUser {
+		if user, ok := userIDMap[task.UserId]; ok {
+			task.Username = user.Username
 		}
-		if viewerRole >= common.RoleAdminUser {
-			adminInfo := &dto.TaskAdminInfo{}
-			if execution := task.PrivateData.Execution; execution != nil {
-				adminInfo.RequestID = execution.RequestID
-				adminInfo.RequestPath = execution.RequestPath
-				if snapshot := execution.TaskPlugin; snapshot != nil {
-					adminInfo.TaskPlugin = &dto.TaskPluginInfo{
-						Key:     snapshot.Key,
-						Name:    snapshot.Name,
-						Version: snapshot.Version,
-					}
-					if snapshot.Author != nil {
-						adminInfo.TaskPlugin.Author = &dto.TaskPluginAuthorInfo{
-							Name: snapshot.Author.Name,
-							URL:  snapshot.Author.URL,
-						}
+	}
+	item := relay.TaskModel2Dto(task)
+	item.LegacyVideoAvailable = legacyVideoAvailable(task)
+	item.ResultDiscarded = task.PrivateData.ResultDiscarded
+	if task.Status == model.TaskStatusSuccess {
+		item.ResultURL = ""
+		if task.HasLegacyResultURL() {
+			item.FailReason = ""
+		}
+	}
+	if viewerRole >= common.RoleAdminUser {
+		adminInfo := &dto.TaskAdminInfo{}
+		if execution := task.PrivateData.Execution; execution != nil {
+			adminInfo.RequestID = execution.RequestID
+			adminInfo.RequestPath = execution.RequestPath
+			if snapshot := execution.TaskPlugin; snapshot != nil {
+				adminInfo.TaskPlugin = &dto.TaskPluginInfo{
+					Key:     snapshot.Key,
+					Name:    snapshot.Name,
+					Version: snapshot.Version,
+				}
+				if snapshot.Author != nil {
+					adminInfo.TaskPlugin.Author = &dto.TaskPluginAuthorInfo{
+						Name: snapshot.Author.Name,
+						URL:  snapshot.Author.URL,
 					}
 				}
 			}
-			if adminInfo.RequestID != "" || adminInfo.RequestPath != "" || adminInfo.TaskPlugin != nil {
-				item.AdminInfo = adminInfo
-			}
 		}
-		if viewerRole >= common.RoleRootUser {
-			rootInfo := &dto.TaskRootInfo{
-				UpstreamTaskID: task.PrivateData.UpstreamTaskID,
-				NodeName:       task.PrivateData.NodeName,
-			}
-			if execution := task.PrivateData.Execution; execution != nil {
-				if snapshot := execution.TaskPlugin; snapshot != nil {
-					rootInfo.TaskPlugin = &dto.TaskPluginRuntimeInfo{
-						Key:        snapshot.Key,
-						Version:    snapshot.Version,
-						APIVersion: snapshot.APIVersion,
-						Generation: snapshot.Generation,
-					}
+		if adminInfo.RequestID != "" || adminInfo.RequestPath != "" || adminInfo.TaskPlugin != nil {
+			item.AdminInfo = adminInfo
+		}
+	}
+	if viewerRole >= common.RoleRootUser {
+		rootInfo := &dto.TaskRootInfo{
+			UpstreamTaskID: task.PrivateData.UpstreamTaskID,
+			NodeName:       task.PrivateData.NodeName,
+		}
+		if execution := task.PrivateData.Execution; execution != nil {
+			if snapshot := execution.TaskPlugin; snapshot != nil {
+				rootInfo.TaskPlugin = &dto.TaskPluginRuntimeInfo{
+					Key:        snapshot.Key,
+					Version:    snapshot.Version,
+					APIVersion: snapshot.APIVersion,
+					Generation: snapshot.Generation,
 				}
 			}
-			if rootInfo.TaskPlugin != nil || rootInfo.UpstreamTaskID != "" || rootInfo.NodeName != "" {
-				item.RootInfo = rootInfo
-			}
 		}
-		result[i] = item
+		if rootInfo.TaskPlugin != nil || rootInfo.UpstreamTaskID != "" || rootInfo.NodeName != "" {
+			item.RootInfo = rootInfo
+		}
+	}
+	return item
+}
+
+func midjourneyRecordToDto(mj *model.Midjourney, userIDMap map[int]*model.UserBase, fillUser bool, viewerRole int) *dto.TaskDto {
+	submitSec := normalizeUnixSeconds(mj.SubmitTime)
+	startSec := normalizeUnixSeconds(mj.StartTime)
+	finishSec := normalizeUnixSeconds(mj.FinishTime)
+	updatedSec := finishSec
+	if updatedSec == 0 {
+		updatedSec = startSec
+	}
+	if updatedSec == 0 {
+		updatedSec = submitSec
+	}
+
+	imageURL := strings.TrimSpace(mj.ImageUrl)
+	if imageURL != "" && setting.MjForwardUrlEnabled && mj.MjId != "" {
+		imageURL = system_setting.ServerAddress + "/mj/image/" + mj.MjId
+	}
+
+	item := &dto.TaskDto{
+		ID:          int64(mj.Id),
+		CreatedAt:   submitSec,
+		UpdatedAt:   updatedSec,
+		TaskID:      mj.MjId,
+		Platform:    string(constant.TaskPlatformMidjourney),
+		UserId:      mj.UserId,
+		Quota:       mj.Quota,
+		Action:      mj.Action,
+		MediaType:   constant.ClassifyTaskMediaType(constant.TaskPlatformMidjourney, mj.Action, ""),
+		Status:      mj.Status,
+		FailReason:  common.PublicErrorText(mj.FailReason),
+		SubmitTime:  submitSec,
+		StartTime:   startSec,
+		FinishTime:  finishSec,
+		Progress:    mj.Progress,
+		Source:      "mjproxy",
+		ImageURL:    imageURL,
+		VideoURL:    strings.TrimSpace(mj.VideoUrl),
+		VideoURLs:   parseMidjourneyVideoURLs(mj.VideoUrls),
+		Prompt:      mj.Prompt,
+		PromptEn:    mj.PromptEn,
+		Description: common.PublicErrorText(mj.Description),
+	}
+	if fillUser {
+		if user, ok := userIDMap[mj.UserId]; ok {
+			item.Username = user.Username
+		}
+	}
+	if viewerRole >= common.RoleAdminUser {
+		item.ChannelId = mj.ChannelId
+		code := mj.Code
+		item.SubmitCode = &code
+	}
+	return item
+}
+
+func normalizeUnixSeconds(ts int64) int64 {
+	if ts >= 100_000_000_000 {
+		return ts / 1000
+	}
+	return ts
+}
+
+func parseMidjourneyVideoURLs(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var candidates []string
+	var objects []dto.ImgUrls
+	if err := common.UnmarshalJsonStr(trimmed, &objects); err == nil {
+		candidates = make([]string, 0, len(objects))
+		for _, item := range objects {
+			candidates = append(candidates, item.Url)
+		}
+	} else {
+		var plain []string
+		if err := common.UnmarshalJsonStr(trimmed, &plain); err == nil {
+			candidates = plain
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(candidates))
+	for _, value := range candidates {
+		cleaned := strings.TrimSpace(value)
+		if cleaned == "" {
+			continue
+		}
+		if _, ok := seen[cleaned]; ok {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		result = append(result, cleaned)
+	}
+	if len(result) == 0 {
+		return nil
 	}
 	return result
 }

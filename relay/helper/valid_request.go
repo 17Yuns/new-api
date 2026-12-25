@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -61,9 +62,21 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 }
 
 func GetAndValidAudioRequest(c *gin.Context, relayMode int) (*dto.AudioRequest, error) {
+	// Capture the multipart prompt during validation, before an adaptor replaces
+	// the boundary. Keep it separate from the input used for token counting.
 	audioRequest := &dto.AudioRequest{}
-	err := common.UnmarshalBodyReusableNoCopy(c, audioRequest)
-	if err != nil {
+	if common.LogConsumeEnabled && relayMode != relayconstant.RelayModeAudioSpeech && c.ContentType() == gin.MIMEMultipartPOSTForm {
+		parsed := struct {
+			*dto.AudioRequest
+			Prompt any `json:"prompt"`
+		}{AudioRequest: audioRequest}
+		if err := common.UnmarshalBodyReusableNoCopy(c, &parsed); err != nil {
+			return nil, err
+		}
+		if prompt, ok := parsed.Prompt.(string); ok && prompt != "" {
+			common.SetContextKey(c, constant.ContextKeyAudioPrompt, prompt)
+		}
+	} else if err := common.UnmarshalBodyReusableNoCopy(c, audioRequest); err != nil {
 		return nil, err
 	}
 	switch relayMode {

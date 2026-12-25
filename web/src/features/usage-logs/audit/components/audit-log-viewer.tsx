@@ -35,6 +35,7 @@ const EMPTY_LOGS: AuditLog[] = []
 
 export function AuditLogViewer(props: {
   scope: 'all' | 'self'
+  mode?: 'console' | 'api_access'
   accessOnly?: boolean
   currentTokenRef?: string
   // The token scope the viewer opens with and returns to on reset.
@@ -46,8 +47,16 @@ export function AuditLogViewer(props: {
   const [filters, setFilters] = useState<AuditFilters>({ p: 1, page_size: 20 })
   const defaultTokenScope = props.defaultTokenScope ?? 'all'
   const [tokenScope, setTokenScope] = useState<string>(defaultTokenScope)
-  const params = { ...filters }
-  if (props.accessOnly) params.category = 'access_token'
+  const isApiAccessPage = props.mode === 'api_access'
+  const isConsoleAuditPage = props.mode === 'console'
+  const isAccessCategory = Boolean(props.accessOnly || isApiAccessPage)
+  const params: AuditFilters = { ...filters }
+  if (isAccessCategory) {
+    params.category = 'access_token'
+  } else if (isConsoleAuditPage) {
+    params.exclude_category = 'access_token'
+    params.exclude_auth_method = 'access_token'
+  }
   if (tokenScope === 'current') params.token_ref = props.currentTokenRef
   if (tokenScope === 'historical') {
     params.exclude_token_ref = props.currentTokenRef
@@ -61,7 +70,7 @@ export function AuditLogViewer(props: {
     filters.end_timestamp !== undefined &&
     filters.start_timestamp > filters.end_timestamp
   const query = useQuery({
-    queryKey: ['audit', userId, props.scope, params],
+    queryKey: ['audit', userId, props.scope, props.mode ?? 'default', params],
     queryFn: async () =>
       requireServerSuccess(await getAuditLogs(props.scope, params)),
     enabled: canQuery && !invalidRange,
@@ -75,7 +84,10 @@ export function AuditLogViewer(props: {
   useEffect(() => {
     if (accessDenied) void onAccessDenied?.()
   }, [accessDenied, onAccessDenied])
-  const columns = useAuditLogColumns(props.accessOnly)
+  const columns = useAuditLogColumns(
+    isAccessCategory,
+    isApiAccessPage && props.scope === 'all'
+  )
   const { table } = useDataTable({
     columns,
     data:
@@ -118,7 +130,7 @@ export function AuditLogViewer(props: {
         emptyTitle={
           query.isError ? t('Failed to load audit records') : t('No records')
         }
-        hideMobile={props.accessOnly}
+        hideMobile={Boolean(props.accessOnly)}
         paginationInFooter={!props.accessOnly}
         className='h-auto min-h-0 flex-1'
         applyHeaderSize
@@ -131,6 +143,7 @@ export function AuditLogViewer(props: {
               filters={filters}
               onChange={update}
               scope={props.scope}
+              mode={props.mode}
               accessOnly={props.accessOnly}
               tokenScope={tokenScope}
               defaultTokenScope={defaultTokenScope}

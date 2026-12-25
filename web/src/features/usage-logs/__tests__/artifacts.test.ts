@@ -21,6 +21,8 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 
 import {
+  getMjProxyMedia,
+  getSafeMediaUrl,
   getSafePluginAuthorUrl,
   parseLegacyAudioClips,
   parseTaskArtifactsResponse,
@@ -422,5 +424,64 @@ describe('legacy Suno audio clips', () => {
       parseTaskArtifactsResponse({ success: true, data: { artifacts: [] } }),
       { artifacts: [] }
     )
+  })
+})
+
+describe('merged MjProxy media preview', () => {
+  test('validates safe HTTP(S) and same-origin relative media URLs while blocking unsafe schemes', () => {
+    assert.equal(getSafeMediaUrl('/mj/image/123'), '/mj/image/123')
+    assert.equal(
+      getSafeMediaUrl('https://cdn.example.com/a.png'),
+      'https://cdn.example.com/a.png'
+    )
+    assert.equal(getSafeMediaUrl('//evil.example/a.png'), undefined)
+    assert.equal(getSafeMediaUrl('javascript:alert(1)'), undefined)
+    assert.equal(getSafeMediaUrl('data:image/png;base64,abc'), undefined)
+    assert.equal(
+      getSafeMediaUrl('https://user:pass@cdn.example.com/a.png'),
+      undefined
+    )
+  })
+
+  test('uses legacy-mjproxy preview without calling task artifacts API', () => {
+    const mjImage = taskFixture({
+      platform: 'mj',
+      source: 'mjproxy',
+      action: 'IMAGINE',
+      admin_info: undefined,
+      image_url: '/mj/image/mj-1',
+    })
+    assert.equal(resolveTaskPreviewMode(mjImage), 'legacy-mjproxy')
+    assert.equal(shouldLoadTaskArtifacts(mjImage, true), false)
+
+    const mjVideo = taskFixture({
+      platform: 'mj',
+      source: 'mjproxy',
+      action: 'VIDEO',
+      admin_info: undefined,
+      video_url: 'https://cdn.example.com/clip-1.mp4',
+      video_urls: [
+        'https://cdn.example.com/clip-1.mp4',
+        'https://cdn.example.com/clip-2.mp4',
+        'javascript:alert(1)',
+      ],
+    })
+    assert.deepEqual(getMjProxyMedia(mjVideo), {
+      imageUrl: undefined,
+      videoUrls: [
+        'https://cdn.example.com/clip-1.mp4',
+        'https://cdn.example.com/clip-2.mp4',
+      ],
+    })
+    assert.equal(resolveTaskPreviewMode(mjVideo), 'legacy-mjproxy')
+
+    const mjNoMedia = taskFixture({
+      platform: 'mj',
+      source: 'mjproxy',
+      admin_info: undefined,
+      image_url: '',
+      video_url: '',
+    })
+    assert.equal(resolveTaskPreviewMode(mjNoMedia), 'none')
   })
 })

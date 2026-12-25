@@ -66,11 +66,13 @@ import { cn } from '@/lib/utils'
 
 import { getTaskArtifacts } from '../api'
 import {
+  getMjProxyMedia,
   resolveTaskPreviewMode,
   shouldLoadTaskArtifacts,
 } from '../lib/task-artifacts'
 import type { TaskArtifact, TaskArtifactType, TaskLog } from '../types'
 import { AudioPreviewDialog } from './dialogs/audio-preview-dialog'
+import { ImageDialog } from './dialogs/image-dialog'
 
 function artifactIcon(type: TaskArtifactType) {
   switch (type) {
@@ -397,11 +399,119 @@ function LegacyTaskArtifacts(props: { legacyContentUrl?: string }) {
   return <EmptyTaskArtifacts />
 }
 
+function LegacyMjProxyArtifacts(props: { log: TaskLog }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const { imageUrl, videoUrls } = getMjProxyMedia(props.log)
+
+  if (videoUrls.length === 0 && imageUrl) {
+    return (
+      <>
+        <Button
+          type='button'
+          variant='outline'
+          size='xs'
+          onClick={() => setOpen(true)}
+        >
+          <HugeiconsIcon
+            icon={Image01Icon}
+            strokeWidth={2}
+            data-icon='inline-start'
+          />
+          {t('Preview')}
+        </Button>
+        <ImageDialog
+          imageUrl={imageUrl}
+          taskId={props.log.task_id}
+          open={open}
+          onOpenChange={setOpen}
+        />
+      </>
+    )
+  }
+
+  return (
+    <>
+      <Button
+        type='button'
+        variant='outline'
+        size='xs'
+        onClick={() => setOpen(true)}
+      >
+        <HugeiconsIcon
+          icon={Video01Icon}
+          strokeWidth={2}
+          data-icon='inline-start'
+        />
+        {t('Preview')}
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        title={t('Preview')}
+        description={
+          props.log.task_id
+            ? `${t('Task ID:')} ${props.log.task_id}`
+            : undefined
+        }
+        contentClassName='sm:max-w-3xl'
+        contentHeight='auto'
+        bodyClassName='pr-2 sm:pr-4'
+      >
+        <div className='space-y-4'>
+          {videoUrls.map((url, index) => (
+            <div key={url} className='space-y-2'>
+              <LegacyVideoMedia contentUrl={url} />
+              <div className='flex items-center justify-end'>
+                <Button
+                  variant='outline'
+                  size='sm'
+                  nativeButton={false}
+                  render={
+                    <a
+                      href={url}
+                      download={
+                        props.log.task_id
+                          ? `${props.log.task_id}-${index + 1}`
+                          : true
+                      }
+                      target='_blank'
+                      rel='noopener noreferrer'
+                    />
+                  }
+                >
+                  <HugeiconsIcon
+                    icon={Download01Icon}
+                    strokeWidth={2}
+                    data-icon='inline-start'
+                  />
+                  {t('Download')}
+                </Button>
+              </div>
+            </div>
+          ))}
+          {imageUrl ? (
+            <img
+              src={imageUrl}
+              alt={t('Generated image')}
+              loading='lazy'
+              className='max-h-[50vh] w-full rounded-md object-contain'
+            />
+          ) : null}
+        </div>
+      </Dialog>
+    </>
+  )
+}
+
 export function TaskArtifactsCell(props: { log: TaskLog }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const previewMode = resolveTaskPreviewMode(props.log)
 
+  if (previewMode === 'legacy-mjproxy') {
+    return <LegacyMjProxyArtifacts log={props.log} />
+  }
   if (previewMode === 'discarded') {
     return (
       <TooltipProvider>

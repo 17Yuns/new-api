@@ -2,7 +2,9 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -28,6 +30,13 @@ func logFilterFromQuery(c *gin.Context, admin bool) model.LogFilter {
 		Group:             c.Query("group"),
 		RequestId:         c.Query("request_id"),
 		UpstreamRequestId: c.Query("upstream_request_id"),
+	}
+	if allowedTypes := model.LogTypesForScope(strings.TrimSpace(c.Query("scope"))); len(allowedTypes) > 0 {
+		if filter.Type == model.LogTypeUnknown {
+			filter.Types = allowedTypes
+		} else if !slices.Contains(allowedTypes, filter.Type) {
+			filter.EmptyResult = true
+		}
 	}
 	if admin {
 		filter.Username = c.Query("username")

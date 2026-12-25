@@ -46,16 +46,20 @@ type AuditLog struct {
 }
 
 type AuditLogFilter struct {
-	SelfView        bool // Server-selected metadata projection, independent of the viewer's actual role.
-	UserId          int
-	Username        string
-	Category        string
-	TokenRef        string
-	ExcludeTokenRef string
-	RequestId       string
-	StartTimestamp  int64
-	EndTimestamp    int64
-	Success         *bool
+	SelfView          bool // Server-selected metadata projection, independent of the viewer's actual role.
+	UserId            int
+	Username          string
+	Category          string
+	ExcludeCategory   string
+	ExcludeAuthMethod string
+	Method            string
+	Route             string
+	TokenRef          string
+	ExcludeTokenRef   string
+	RequestId         string
+	StartTimestamp    int64
+	EndTimestamp      int64
+	Success           *bool
 }
 
 func AccessTokenFingerprint(token string) string {
@@ -157,6 +161,29 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 	}
 	if filter.Category != "" {
 		query = query.Where("category = ?", filter.Category)
+	}
+	if filter.ExcludeCategory != "" {
+		query = query.Where("category <> ?", filter.ExcludeCategory)
+	}
+	if filter.ExcludeAuthMethod != "" {
+		// Keep legacy events whose authentication method was not recorded.
+		query = query.Where("(auth_method IS NULL OR auth_method <> ?)", filter.ExcludeAuthMethod)
+	}
+	if filter.Method != "" {
+		query = query.Where("method = ?", strings.ToUpper(filter.Method))
+	}
+	if filter.Route != "" {
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			pattern := strings.ReplaceAll(filter.Route, `\`, `\\`)
+			pattern = strings.ReplaceAll(pattern, "%", `\%`)
+			pattern = strings.ReplaceAll(pattern, "_", `\_`)
+			query = query.Where("route LIKE ?", "%"+pattern+"%")
+		} else {
+			pattern := strings.ReplaceAll(filter.Route, "!", "!!")
+			pattern = strings.ReplaceAll(pattern, "%", "!%")
+			pattern = strings.ReplaceAll(pattern, "_", "!_")
+			query = query.Where("route LIKE ? ESCAPE '!'", "%"+pattern+"%")
+		}
 	}
 	if filter.TokenRef != "" {
 		query = query.Where("token_ref = ?", filter.TokenRef)
@@ -264,6 +291,15 @@ func MigrateAuditLogs() error {
 
 func ValidAuditCategory(category string) bool {
 	return category == "" || category == AuditCategoryLogin || category == AuditCategorySecurity || category == AuditCategoryOperation || category == AuditCategoryAccessToken
+}
+
+func ValidAuditMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "", "GET", "POST", "PUT", "PATCH", "DELETE":
+		return true
+	default:
+		return false
+	}
 }
 
 func ValidTokenFingerprint(value string) bool {

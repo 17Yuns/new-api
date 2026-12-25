@@ -20,6 +20,7 @@ import { Shield01Icon, Wrench01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Label } from '@/components/ui/label'
@@ -27,10 +28,15 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
-import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
+import {
+  mjSubmitResultMapper,
+  taskActionMapper,
+  taskStatusMapper,
+} from '../../lib/mappers'
 import { resolveTaskDetailAccess } from '../../lib/task-details'
 import type { TaskLog } from '../../types'
 import { PluginAuthorLink } from '../plugin-author-link'
+import { TaskMediaBadges } from '../task-media-badges'
 
 function DetailRow(props: {
   label: React.ReactNode
@@ -88,6 +94,8 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
   const plugin = access.plugin
   const runtime = access.runtime
   const properties = props.log.properties
+  const promptText = props.log.prompt || properties?.input || ''
+  const promptEnText = props.log.prompt_en || ''
 
   return (
     <Dialog
@@ -118,6 +126,10 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
         <DetailSection label={t('Basic Information')}>
           <DetailRow label={t('Task ID')} value={props.log.task_id} mono />
           <DetailRow label={t('Platform')} value={props.log.platform} mono />
+          <DetailRow
+            label={t('Media Type')}
+            value={<TaskMediaBadges log={props.log} />}
+          />
           <DetailRow
             label={t('Action')}
             value={t(taskActionMapper.getLabel(props.log.action))}
@@ -156,6 +168,12 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
               mono
             />
           ) : null}
+          {props.log.description ? (
+            <DetailRow
+              label={t('Description')}
+              value={translateServerText(t, props.log.description)}
+            />
+          ) : null}
           {props.log.fail_reason ? (
             <DetailRow
               label={t('Fail Reason')}
@@ -163,6 +181,47 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
             />
           ) : null}
         </DetailSection>
+
+        {promptText || promptEnText ? (
+          <DetailSection label={t('Prompt')}>
+            {promptText ? (
+              <div className='space-y-1'>
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Prompt')}
+                  </span>
+                  <CopyButton
+                    value={promptText}
+                    size='sm'
+                    className='size-6 p-0'
+                    iconClassName='size-3.5'
+                  />
+                </div>
+                <p className='text-xs leading-relaxed break-words whitespace-pre-wrap'>
+                  {promptText}
+                </p>
+              </div>
+            ) : null}
+            {promptEnText && promptEnText !== promptText ? (
+              <div className='space-y-1 border-t pt-2'>
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Prompt (EN)')}
+                  </span>
+                  <CopyButton
+                    value={promptEnText}
+                    size='sm'
+                    className='size-6 p-0'
+                    iconClassName='size-3.5'
+                  />
+                </div>
+                <p className='text-xs leading-relaxed break-words whitespace-pre-wrap'>
+                  {promptEnText}
+                </p>
+              </div>
+            ) : null}
+          </DetailSection>
+        ) : null}
 
         {props.isAdmin ? (
           <DetailSection
@@ -190,6 +249,25 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
               value={formatLogQuota(props.log.quota)}
               mono
             />
+            {props.log.source === 'mjproxy' && props.log.submit_code != null ? (
+              <DetailRow
+                label={t('Submit Result')}
+                value={
+                  <StatusBadge
+                    label={t(
+                      mjSubmitResultMapper.getLabel(
+                        String(props.log.submit_code)
+                      )
+                    )}
+                    variant={mjSubmitResultMapper.getVariant(
+                      String(props.log.submit_code)
+                    )}
+                    size='sm'
+                    copyable={false}
+                  />
+                }
+              />
+            ) : null}
             {props.log.admin_info?.request_id ? (
               <DetailRow
                 label={t('Request ID')}

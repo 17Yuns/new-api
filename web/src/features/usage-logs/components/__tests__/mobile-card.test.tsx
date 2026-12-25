@@ -28,10 +28,54 @@ import { expect, it, vi } from 'vitest'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
+import { useTaskLogsColumns } from '../columns/task-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
 import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
 
 const longName = 'enterprise-production-failover-2026-without-any-short-alias'
+function TaskFixture() {
+  const columns = useTaskLogsColumns(false, false)
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const table = useReactTable({
+    columns,
+    data: [
+      {
+        id: 1,
+        user_id: 7,
+        task_id: 'task-sync',
+        platform: 'openai',
+        action: 'audio_speech',
+        submit_time: 100,
+        group: 'default',
+        channel_id: 0,
+        quota: 10,
+        media_type: 'audio',
+        sync: true,
+        result_discarded: true,
+        status: 'SUCCESS',
+      },
+    ],
+    getCoreRowModel: getCoreRowModel(),
+  })
+  return <UsageLogsMobileList table={table} logCategory='task' />
+}
+
+it('shows media type and synchronous delivery on the task card and in details', async () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <UsageLogsProvider>
+        <TaskFixture />
+      </UsageLogsProvider>
+    </QueryClientProvider>
+  )
+  expect(screen.getByText('Audio')).toBeVisible()
+  expect(screen.getByText('Sync')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'View details' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Audio')).toBeVisible()
+  expect(dialog.getByText('Sync')).toBeVisible()
+})
+
 const log = usageLogSchema.parse({
   id: 1,
   user_id: 2,
@@ -63,6 +107,7 @@ function Fixture(props: {
 }) {
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: props.logs ?? [log],
     columns,

@@ -704,6 +704,8 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		ChannelId:  task.ChannelId,
 		Quota:      task.Quota,
 		Action:     constant.NormalizeTaskAction(task.Action),
+		MediaType:  task.EffectiveMediaType(),
+		Sync:       task.PrivateData.Sync || task.PrivateData.ResultDiscarded,
 		Status:     string(task.Status),
 		FailReason: task.PublicFailReason(),
 		ResultURL:  task.GetResultURL(),

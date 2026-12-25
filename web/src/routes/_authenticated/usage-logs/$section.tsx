@@ -21,23 +21,51 @@ import z from 'zod'
 
 import { UsageLogs } from '@/features/usage-logs'
 import {
+  MODEL_LOG_TYPE_FILTERS,
+  TASK_STATUS_FILTERS,
+} from '@/features/usage-logs/constants'
+import {
   isUsageLogsSectionId,
   USAGE_LOGS_DEFAULT_SECTION,
 } from '@/features/usage-logs/section-registry'
 
-const logTypeValues = ['0', '1', '2', '3', '4', '5', '6', '7'] as const
 const logTypeSearchSchema = z
-  .preprocess((value) => {
-    if (value == null || value === '') return undefined
-    return Array.isArray(value) ? value : [value]
-  }, z.array(z.enum(logTypeValues)).optional())
+  .preprocess(
+    (value) => {
+      if (value == null || value === '') return undefined
+      return Array.isArray(value) ? value : [value]
+    },
+    z
+      .array(
+        z.coerce
+          .string()
+          .refine((value) =>
+            MODEL_LOG_TYPE_FILTERS.some((option) => option.value === value)
+          )
+      )
+      .max(1)
+      .optional()
+  )
   .catch([])
+
+const mediaTypeValues = ['image', 'video', 'audio', 'other'] as const
 
 const usageLogsSearchSchema = z.object({
   page: z.number().optional().catch(1),
   pageSize: z.number().optional().catch(undefined),
   type: logTypeSearchSchema.optional(),
   filter: z.string().optional().catch(''),
+  mediaType: z.enum(mediaTypeValues).optional().catch(undefined),
+  status: z
+    .string()
+    .transform((value) => (value === 'SUBMITTED' ? 'QUEUED' : value))
+    .refine(
+      (value) =>
+        value !== 'all' &&
+        TASK_STATUS_FILTERS.some((option) => option.value === value)
+    )
+    .optional()
+    .catch(undefined),
   model: z.string().optional().catch(''),
   token: z.string().optional().catch(''),
   channel: z.string().optional().catch(''),
@@ -55,6 +83,15 @@ export const Route = createFileRoute('/_authenticated/usage-logs/$section')({
       throw redirect({
         to: '/usage-logs/$section',
         params: { section: USAGE_LOGS_DEFAULT_SECTION },
+      })
+    }
+    // Legacy MjProxy records are merged into the unified Media Tasks endpoint.
+    if (params.section === 'drawing') {
+      throw redirect({
+        to: '/usage-logs/$section',
+        params: { section: 'task' },
+        search: { ...search, type: undefined },
+        replace: true,
       })
     }
     // type 仅 common 使用，非 common 时清掉 URL 里的 type
