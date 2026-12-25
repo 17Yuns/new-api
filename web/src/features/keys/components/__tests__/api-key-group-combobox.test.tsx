@@ -221,4 +221,44 @@ describe('API key group combobox Auto effect', () => {
     expect(within(autoOption).getByText('Auto')).toBeInTheDocument()
     setReducedMotion(false)
   })
+
+  test('renders configured group model logos in both the trigger and dropdown options', () => {
+    const logoOptions = [
+      {
+        value: 'claude-direct',
+        label: 'claude-direct',
+        desc: 'Anthropic direct route',
+        ratio: 1,
+        icon: 'Claude.Color',
+      },
+      {
+        value: 'openai',
+        label: 'openai',
+        desc: 'OpenAI models',
+        ratio: 1,
+        icon: 'OpenAI.Color',
+      },
+    ]
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ApiKeyGroupCombobox
+          options={logoOptions}
+          value='claude-direct'
+          onValueChange={() => {}}
+        />
+      </I18nextProvider>
+    )
+
+    const trigger = getTrigger()
+    expect(
+      trigger.querySelector('[data-slot="group-option-logo"]')
+    ).not.toBeNull()
+
+    fireEvent.click(trigger)
+    const openaiOption = getCommandItem('OpenAI models')
+    expect(
+      openaiOption.querySelector('[data-slot="group-option-logo"]')
+    ).not.toBeNull()
+  })
 })

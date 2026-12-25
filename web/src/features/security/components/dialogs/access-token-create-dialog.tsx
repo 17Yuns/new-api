@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { DateTimePicker } from '@/components/datetime-picker'
@@ -47,6 +47,16 @@ import {
   type AccessTokenFormValues,
 } from '../../lib/access-token-schema'
 
+function buildAccessTokenInput(
+  values: AccessTokenFormValues
+): AccessTokenInput {
+  return {
+    name: values.name.trim(),
+    scopes: permissionMatrixToScopes(values.permissions),
+    expires_at: resolveAccessTokenExpiry(values, Date.now()),
+  }
+}
+
 type AccessTokenCreateDialogProps = {
   open: boolean
   // Hides the dialog while security verification is showing, keeping the form.
@@ -63,7 +73,7 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
     resolver: zodResolver(accessTokenFormSchema),
     defaultValues: defaultAccessTokenFormValues,
   })
-  const expiry = form.watch('expiry')
+  const expiry = useWatch({ control: form.control, name: 'expiry' })
   const groups = accessTokenPermissionGroups(props.catalog)
 
   const close = () => {
@@ -72,11 +82,7 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
     props.onOpenChange(false)
   }
   const submit = async (values: AccessTokenFormValues) => {
-    const created = await props.onCreate({
-      name: values.name.trim(),
-      scopes: permissionMatrixToScopes(values.permissions),
-      expires_at: resolveAccessTokenExpiry(values, Date.now()),
-    })
+    const created = await props.onCreate(buildAccessTokenInput(values))
     if (!created) return
     form.reset(defaultAccessTokenFormValues)
     props.onOpenChange(false)
@@ -89,7 +95,10 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
         if (!open) close()
       }}
       title={t('Create access token')}
-      contentClassName='sm:max-w-2xl'
+      contentClassName='max-h-[88vh] gap-4 p-5 sm:max-w-[640px] sm:p-6'
+      headerClassName='gap-1.5 pb-0'
+      titleClassName='font-sans text-[17px] font-semibold tracking-tight'
+      footerClassName='border-border/60 bg-muted/20 -mx-5 -mb-5 border-t px-5 py-3.5 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-3.5'
       contentHeight='auto'
       footer={
         <>
@@ -98,6 +107,7 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
             variant='outline'
             disabled={props.pending}
             onClick={close}
+            className='h-9 px-4 text-[13px]'
           >
             {t('Cancel')}
           </Button>
@@ -105,6 +115,7 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
             type='submit'
             form='access-token-create-form'
             disabled={props.pending}
+            className='h-9 px-4 text-[13px]'
           >
             {t('Create access token')}
           </Button>
@@ -114,17 +125,23 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
       <Form {...form}>
         <form
           id='access-token-create-form'
-          className='space-y-5 py-2'
+          className='space-y-4'
           onSubmit={form.handleSubmit(submit)}
         >
           <FormField
             control={form.control}
             name='name'
             render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Token name')}</FormLabel>
+              <FormItem className='gap-1.5'>
+                <FormLabel className='text-[13px] font-medium'>
+                  {t('Token name')}
+                </FormLabel>
                 <FormControl>
-                  <Input {...field} autoComplete='off' />
+                  <Input
+                    {...field}
+                    autoComplete='off'
+                    className='h-10 rounded-lg text-[13.5px] shadow-none'
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -134,8 +151,10 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
             control={form.control}
             name='expiry'
             render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Expiration')}</FormLabel>
+              <FormItem className='gap-1.5'>
+                <FormLabel className='text-[13px] font-medium'>
+                  {t('Expiration')}
+                </FormLabel>
                 <ToggleGroup
                   value={[field.value]}
                   onValueChange={(values) => {
@@ -151,14 +170,14 @@ export function AccessTokenCreateDialog(props: AccessTokenCreateDialogProps) {
                     <ToggleGroupItem
                       key={option.value}
                       value={option.value}
-                      className='w-full'
+                      className='h-8 w-full rounded-lg text-xs'
                     >
                       {t(option.labelKey)}
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>
                 {expiry === 'never' && (
-                  <p className='text-warning text-xs'>
+                  <p className='rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-3 py-2 text-xs text-amber-800 dark:text-amber-300'>
                     {t(
                       'A token that never expires stays valid until you revoke it. Set an expiration date when possible.'
                     )}

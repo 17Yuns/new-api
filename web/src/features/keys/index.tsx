@@ -19,7 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { AccessTokensCard } from '@/features/security/components/access-tokens-card'
 
+import { ApiEndpointsPanel } from './components/api-endpoints-panel'
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
 import { ApiKeysProvider } from './components/api-keys-provider'
@@ -29,17 +31,29 @@ export function ApiKeys() {
   const { t } = useTranslation()
   return (
     <ApiKeysProvider>
-      <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>{t('API Keys')}</SectionPageLayout.Title>
+      <SectionPageLayout>
+        <SectionPageLayout.Title>{t('Model API Keys')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <ApiKeysPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <ApiKeysTable />
+          <div className='space-y-4 pb-6'>
+            <p className='text-muted-foreground text-[13.5px] leading-relaxed'>
+              {t(
+                'Create and manage API keys for calling AI models. Each key can have its own spend limit, group routing, and model allowlist.'
+              )}
+            </p>
+            <ApiEndpointsPanel />
+            <ApiKeysTable />
+          </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
       <ApiKeysDialogs />
     </ApiKeysProvider>
   )
+}
+
+export function AccessKeys() {
+  return <AccessTokensCard variant='page' />
 }

@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { getRouteApi } from '@tanstack/react-router'
 import { Eye, EyeOff } from 'lucide-react'
 import { useState, useCallback, useMemo, lazy, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,16 +32,22 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { ROLE } from '@/lib/roles'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import {
+  computeTimeRange,
+  getRollingDateRange,
+  type TimeGranularity,
+} from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { getFlowQuotaDates, getUserQuotaDates } from './api'
 import { ModelsChartPreferences } from './components/models/models-chart-preferences'
 import { ModelsFilter } from './components/models/models-filter-dialog'
 import { OverviewDashboard } from './components/overview/overview-dashboard'
 import { DEFAULT_TIME_GRANULARITY, TIME_RANGE_PRESETS } from './constants'
 import {
   buildDefaultDashboardFilters,
+  buildQueryParams,
   getDefaultDays,
   getSavedChartPreferences,
   getSavedGranularity,
@@ -49,55 +56,42 @@ import {
 import {
   type DashboardSectionId,
   DASHBOARD_DEFAULT_SECTION,
-  DASHBOARD_SECTION_IDS,
 } from './section-registry'
 import type {
   DashboardChartPreferences,
   DashboardFilters,
-  QuotaDataItem,
   UserChartsFilters,
 } from './types'
 
 const route = getRouteApi('/_authenticated/dashboard/$section')
 
-const HERO_STAT_FALLBACK_KEYS = ['quota', 'count', 'tokens'] as const
-const DETAIL_STAT_FALLBACK_KEYS = [
-  'cache-read',
-  'cache-creation',
-  'average-rpm',
-  'average-tpm',
-] as const
-const PERFORMANCE_METRIC_FALLBACK_KEYS = [
-  'success-rate',
-  'average-latency',
-  'throughput',
-] as const
-const PERFORMANCE_MODEL_FALLBACK_KEYS = [
-  'primary-model',
-  'secondary-model',
-] as const
-
-const LazyLogStatCards = lazy(() =>
-  import('./components/models/log-stat-cards').then((m) => ({
-    default: m.LogStatCards,
+const LazyAnalyticsOverviewView = lazy(() =>
+  import('./components/analytics/analytics-overview-view').then((m) => ({
+    default: m.AnalyticsOverviewView,
   }))
 )
 
-const LazyModelCharts = lazy(() =>
-  import('./components/models/model-charts').then((m) => ({
-    default: m.ModelCharts,
+const LazyModelDetailsView = lazy(() =>
+  import('./components/analytics/model-details-view').then((m) => ({
+    default: m.ModelDetailsView,
   }))
 )
 
-const LazyConsumptionDistributionChart = lazy(() =>
-  import('./components/models/consumption-distribution-chart').then((m) => ({
-    default: m.ConsumptionDistributionChart,
+const LazyKeysAnalyticsView = lazy(() =>
+  import('./components/analytics/keys-analytics-view').then((m) => ({
+    default: m.KeysAnalyticsView,
   }))
 )
 
-const LazyPerformanceOverview = lazy(() =>
-  import('./components/models/performance-overview').then((m) => ({
-    default: m.PerformanceOverview,
+const LazyCachingAnalyticsView = lazy(() =>
+  import('./components/analytics/caching-analytics-view').then((m) => ({
+    default: m.CachingAnalyticsView,
+  }))
+)
+
+const LazyPerformanceAnalyticsView = lazy(() =>
+  import('./components/analytics/performance-analytics-view').then((m) => ({
+    default: m.PerformanceAnalyticsView,
   }))
 )
 
@@ -127,93 +121,61 @@ function detectQuickRangeDays(filters: DashboardFilters): number | null {
   return TIME_RANGE_PRESETS.some((preset) => preset.days === days) ? days : null
 }
 
-function LogStatCardsFallback() {
+function AnalyticsViewFallback() {
   return (
-    <div className='space-y-3'>
-      <div className='grid gap-3.5 md:grid-cols-3'>
-        {HERO_STAT_FALLBACK_KEYS.map((key) => (
+    <div className='space-y-4'>
+      <div className='grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4'>
+        {['a', 'b', 'c', 'd'].map((key) => (
           <div
             key={key}
-            className='bg-card border-border rounded-xl border p-5'
+            className='bg-card border-border rounded-xl border px-5 py-4'
           >
             <Skeleton className='h-3.5 w-20' />
-            <Skeleton className='mt-3 h-8 w-28' />
-            <Skeleton className='mt-2.5 h-3.5 w-32' />
+            <Skeleton className='mt-2.5 h-7 w-24' />
+            <Skeleton className='mt-2 h-3.5 w-32' />
           </div>
         ))}
       </div>
-      <div className='bg-card border-border divide-border grid grid-cols-2 divide-y rounded-xl border lg:grid-cols-4 lg:divide-x lg:divide-y-0'>
-        {DETAIL_STAT_FALLBACK_KEYS.map((key) => (
-          <div key={key} className='px-5 py-3.5'>
-            <Skeleton className='h-3.5 w-20' />
-            <Skeleton className='mt-2 h-6 w-20' />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function ModelChartsFallback() {
-  return (
-    <div className='bg-card border-border overflow-hidden rounded-xl border'>
-      <div className='border-border/70 flex items-center justify-between border-b px-5 py-4'>
-        <Skeleton className='h-5 w-36' />
-        <Skeleton className='h-8 w-56 rounded-lg' />
-      </div>
-      <div className='h-96 p-4'>
-        <Skeleton className='h-full w-full rounded-lg' />
-      </div>
-    </div>
-  )
-}
-
-function PerformanceOverviewFallback() {
-  return (
-    <div className='bg-card border-border overflow-hidden rounded-xl border'>
-      <div className='flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-3.5'>
-        <Skeleton className='h-4 w-24' />
-        {PERFORMANCE_METRIC_FALLBACK_KEYS.map((key) => (
-          <div key={key} className='flex items-center gap-1.5'>
-            <Skeleton className='h-3 w-14' />
-            <Skeleton className='h-4 w-16' />
-          </div>
-        ))}
-        <div className='ms-auto flex items-center gap-2'>
-          {PERFORMANCE_MODEL_FALLBACK_KEYS.map((key) => (
-            <Skeleton key={key} className='h-6 w-28 rounded-lg' />
-          ))}
-        </div>
+      <div className='bg-card border-border overflow-hidden rounded-xl border p-5'>
+        <Skeleton className='h-80 w-full rounded-lg' />
       </div>
     </div>
   )
 }
 
 const SECTION_META: Record<DashboardSectionId, { titleKey: string }> = {
-  overview: {
-    titleKey: 'Overview',
-  },
-  models: {
-    titleKey: 'Model Call Analytics',
-  },
-  flow: {
-    titleKey: 'Flow',
-  },
-  users: {
-    titleKey: 'User Analytics',
-  },
+  overview: { titleKey: 'Overview' },
+  models: { titleKey: 'Overview' },
+  'model-details': { titleKey: 'Models' },
+  keys: { titleKey: 'Keys & Groups' },
+  caching: { titleKey: 'Caching' },
+  flow: { titleKey: 'Flow' },
+  performance: { titleKey: 'Performance' },
+  users: { titleKey: 'Users' },
 }
+
+const QUOTA_DATA_SECTIONS = new Set<DashboardSectionId>([
+  'models',
+  'model-details',
+  'caching',
+])
+const FLOW_SUMMARY_SECTIONS = new Set<DashboardSectionId>(['models', 'keys'])
+const SHARED_FILTER_SECTIONS = new Set<DashboardSectionId>([
+  'models',
+  'model-details',
+  'keys',
+  'caching',
+  'flow',
+])
 
 export function Dashboard() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const params = route.useParams()
   const userRole = useAuthStore((state) => state.auth.user?.role)
+  const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
   const activeSection = (params.section ??
     DASHBOARD_DEFAULT_SECTION) as DashboardSectionId
 
-  const [modelData, setModelData] = useState<QuotaDataItem[]>([])
-  const [dataLoading, setDataLoading] = useState(false)
   const [chartPreferences, setChartPreferences] =
     useState<DashboardChartPreferences>(() => getSavedChartPreferences())
   const [modelFilters, setModelFilters] = useState<DashboardFilters>(() =>
@@ -249,14 +211,6 @@ export function Dashboard() {
     }))
   }, [])
 
-  const handleDataUpdate = useCallback(
-    (data: QuotaDataItem[], loading: boolean) => {
-      setModelData(data)
-      setDataLoading(loading)
-    },
-    []
-  )
-
   const handleChartPreferencesChange = useCallback(
     (preferences: DashboardChartPreferences) => {
       setChartPreferences(preferences)
@@ -266,23 +220,78 @@ export function Dashboard() {
     []
   )
 
-  const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
-  const visibleSections = useMemo(
+  const timeRange = useMemo(
     () =>
-      DASHBOARD_SECTION_IDS.filter(
-        (section) => section !== 'overview' && (section !== 'users' || isAdmin)
+      computeTimeRange(
+        getDefaultDays(modelFilters.time_granularity),
+        modelFilters.start_timestamp,
+        modelFilters.end_timestamp
       ),
-    [isAdmin]
+    [
+      modelFilters.end_timestamp,
+      modelFilters.start_timestamp,
+      modelFilters.time_granularity,
+    ]
   )
-  const handleSectionChange = useCallback(
-    (section: string) => {
-      void navigate({
-        to: '/dashboard/$section',
-        params: { section: section as DashboardSectionId },
-      })
+
+  const rangeDays = Math.max(
+    1,
+    (timeRange.end_timestamp - timeRange.start_timestamp) / 86_400
+  )
+
+  const queryParams = useMemo(
+    () => buildQueryParams(timeRange, modelFilters),
+    [timeRange, modelFilters]
+  )
+
+  const previousQueryParams = useMemo(() => {
+    const span = Math.max(
+      3600,
+      timeRange.end_timestamp - timeRange.start_timestamp
+    )
+    return buildQueryParams(
+      {
+        start_timestamp: timeRange.start_timestamp - span,
+        end_timestamp: timeRange.start_timestamp,
+      },
+      modelFilters
+    )
+  }, [timeRange, modelFilters])
+
+  const quotaQuery = useQuery({
+    queryKey: ['dashboard', 'analytics-quota', queryParams, isAdmin],
+    queryFn: async () => {
+      const res = await getUserQuotaDates(queryParams, isAdmin)
+      return res?.data ?? []
     },
-    [navigate]
-  )
+    enabled: QUOTA_DATA_SECTIONS.has(activeSection),
+    staleTime: 60_000,
+  })
+
+  const previousQuotaQuery = useQuery({
+    queryKey: [
+      'dashboard',
+      'analytics-quota-prev',
+      previousQueryParams,
+      isAdmin,
+    ],
+    queryFn: async () => {
+      const res = await getUserQuotaDates(previousQueryParams, isAdmin)
+      return res?.data ?? []
+    },
+    enabled: activeSection === 'models',
+    staleTime: 60_000,
+  })
+
+  const flowSummaryQuery = useQuery({
+    queryKey: ['dashboard', 'analytics-flow-summary', queryParams, isAdmin],
+    queryFn: async () => {
+      const res = await getFlowQuotaDates(queryParams, isAdmin)
+      return res?.data ?? []
+    },
+    enabled: FLOW_SUMMARY_SECTIONS.has(activeSection),
+    staleTime: 60_000,
+  })
 
   const activeQuickRangeDays = useMemo(
     () => detectQuickRangeDays(modelFilters),
@@ -319,180 +328,157 @@ export function Dashboard() {
     </div>
   )
 
-  const showSectionTabs =
-    activeSection !== 'overview' && visibleSections.length > 1
-  const modelActions =
-    activeSection === 'models' ? (
+  let sectionActions: React.ReactNode = null
+  if (SHARED_FILTER_SECTIONS.has(activeSection)) {
+    sectionActions = (
       <>
         {quickRangeControl}
+        {activeSection === 'flow' && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant='outline'
+                  size='icon-sm'
+                  onClick={() => setFlowSensitiveVisible((prev) => !prev)}
+                  aria-label={
+                    flowSensitiveVisible
+                      ? t('Hide sensitive data')
+                      : t('Show sensitive data')
+                  }
+                  className='text-muted-foreground hover:text-foreground size-8 rounded-lg shadow-none'
+                />
+              }
+            >
+              {flowSensitiveVisible ? (
+                <Eye className='size-4' />
+              ) : (
+                <EyeOff className='size-4' />
+              )}
+            </TooltipTrigger>
+            <TooltipContent>
+              {flowSensitiveVisible
+                ? t('Hide sensitive data')
+                : t('Show sensitive data')}
+            </TooltipContent>
+          </Tooltip>
+        )}
         <ModelsFilter
           preferences={chartPreferences}
           currentFilters={modelFilters}
           onFilterChange={handleFilterChange}
           onReset={handleResetFilters}
           hasActiveIndicator={hasCustomFilter}
+          titleKey={activeSection === 'flow' ? 'Flow Filters' : undefined}
+          descriptionKey={
+            activeSection === 'flow'
+              ? 'Filter the traffic flow view by time range and user.'
+              : undefined
+          }
         />
-        <ModelsChartPreferences
-          preferences={chartPreferences}
-          onPreferencesChange={handleChartPreferencesChange}
-        />
+        {(activeSection === 'models' || activeSection === 'model-details') && (
+          <ModelsChartPreferences
+            preferences={chartPreferences}
+            onPreferencesChange={handleChartPreferencesChange}
+          />
+        )}
       </>
-    ) : null
-  const flowActions =
-    activeSection === 'flow' ? (
-      <>
-        {quickRangeControl}
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant='outline'
-                size='icon-sm'
-                onClick={() => setFlowSensitiveVisible((prev) => !prev)}
-                aria-label={
-                  flowSensitiveVisible
-                    ? t('Hide sensitive data')
-                    : t('Show sensitive data')
-                }
-                className='text-muted-foreground hover:text-foreground size-8 rounded-lg shadow-none'
-              />
-            }
-          >
-            {flowSensitiveVisible ? (
-              <Eye className='size-4' />
-            ) : (
-              <EyeOff className='size-4' />
-            )}
-          </TooltipTrigger>
-          <TooltipContent>
-            {flowSensitiveVisible
-              ? t('Hide sensitive data')
-              : t('Show sensitive data')}
-          </TooltipContent>
-        </Tooltip>
-        <ModelsFilter
-          preferences={chartPreferences}
-          currentFilters={modelFilters}
-          onFilterChange={handleFilterChange}
-          onReset={handleResetFilters}
-          hasActiveIndicator={hasCustomFilter}
-          titleKey='Flow Filters'
-          descriptionKey='Filter the traffic flow view by time range and user.'
-        />
-      </>
-    ) : null
-  const sectionActions = modelActions ?? flowActions
+    )
+  }
 
   if (activeSection === 'overview') {
     return <OverviewDashboard />
   }
 
+  const meta = SECTION_META[activeSection] ?? SECTION_META.models
+  const timeGranularity =
+    modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
+
   return (
     <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Analytics')}</SectionPageLayout.Title>
+      <SectionPageLayout.Title>{t(meta.titleKey)}</SectionPageLayout.Title>
       {sectionActions != null && (
         <SectionPageLayout.Actions>{sectionActions}</SectionPageLayout.Actions>
       )}
       <SectionPageLayout.Content>
-        <div className='space-y-5 pb-6'>
-          <div className='space-y-4'>
-            <p className='text-muted-foreground -mt-1 text-[13.5px]'>
-              {t(
-                'Track token spend, model calls, cache hits, and traffic flow.'
-              )}
-            </p>
-
-            {showSectionTabs && (
-              <div
-                role='tablist'
-                aria-label={t('Analytics')}
-                className='border-border flex items-center gap-6 overflow-x-auto border-b'
-              >
-                {visibleSections.map((section) => {
-                  const isActive = activeSection === section
-                  return (
-                    <button
-                      key={section}
-                      type='button'
-                      role='tab'
-                      aria-selected={isActive}
-                      onClick={() => handleSectionChange(section)}
-                      className={cn(
-                        'relative -mb-px shrink-0 border-b-2 pb-2.5 text-[13.5px] transition-colors outline-none',
-                        isActive
-                          ? 'border-foreground text-foreground font-medium'
-                          : 'text-muted-foreground hover:text-foreground border-transparent font-normal'
-                      )}
-                    >
-                      {t(SECTION_META[section].titleKey)}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
+        <div className='pb-6'>
           {activeSection === 'models' && (
-            <div className='space-y-4'>
-              <FadeIn>
-                <Suspense fallback={<LogStatCardsFallback />}>
-                  <LazyLogStatCards
-                    filters={modelFilters}
-                    onDataUpdate={handleDataUpdate}
-                  />
-                </Suspense>
-              </FadeIn>
-              {isAdmin && (
-                <FadeIn delay={0.04}>
-                  <Suspense fallback={<PerformanceOverviewFallback />}>
-                    <LazyPerformanceOverview />
-                  </Suspense>
-                </FadeIn>
-              )}
-              <FadeIn delay={0.08}>
-                <Suspense fallback={<ModelChartsFallback />}>
-                  <LazyConsumptionDistributionChart
-                    data={modelData}
-                    loading={dataLoading}
-                    defaultChartType={
-                      chartPreferences.consumptionDistributionChart
-                    }
-                    timeGranularity={
-                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
-                    }
-                  />
-                </Suspense>
-              </FadeIn>
-              <FadeIn delay={0.12}>
-                <Suspense fallback={<ModelChartsFallback />}>
-                  <LazyModelCharts
-                    data={modelData}
-                    loading={dataLoading}
-                    defaultChartTab={chartPreferences.modelAnalyticsChart}
-                    timeGranularity={
-                      modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
-                    }
-                  />
-                </Suspense>
-              </FadeIn>
-            </div>
-          )}
-          {activeSection === 'users' && (
             <FadeIn>
-              <Suspense fallback={<ModelChartsFallback />}>
-                <LazyUserCharts
-                  filters={userChartsFilters}
-                  onFiltersChange={setUserChartsFilters}
+              <Suspense fallback={<AnalyticsViewFallback />}>
+                <LazyAnalyticsOverviewView
+                  data={quotaQuery.data ?? []}
+                  previousData={previousQuotaQuery.data ?? []}
+                  flowData={flowSummaryQuery.data ?? []}
+                  loading={quotaQuery.isLoading}
+                  flowLoading={flowSummaryQuery.isLoading}
+                  timeGranularity={timeGranularity}
+                  rangeDays={rangeDays}
                 />
               </Suspense>
             </FadeIn>
           )}
+
+          {activeSection === 'model-details' && (
+            <FadeIn>
+              <Suspense fallback={<AnalyticsViewFallback />}>
+                <LazyModelDetailsView
+                  data={quotaQuery.data ?? []}
+                  loading={quotaQuery.isLoading}
+                  timeGranularity={timeGranularity}
+                  defaultChartTab={chartPreferences.modelAnalyticsChart}
+                />
+              </Suspense>
+            </FadeIn>
+          )}
+
+          {activeSection === 'keys' && (
+            <FadeIn>
+              <Suspense fallback={<AnalyticsViewFallback />}>
+                <LazyKeysAnalyticsView
+                  flowData={flowSummaryQuery.data ?? []}
+                  loading={flowSummaryQuery.isLoading}
+                />
+              </Suspense>
+            </FadeIn>
+          )}
+
+          {activeSection === 'caching' && (
+            <FadeIn>
+              <Suspense fallback={<AnalyticsViewFallback />}>
+                <LazyCachingAnalyticsView
+                  data={quotaQuery.data ?? []}
+                  loading={quotaQuery.isLoading}
+                  timeGranularity={timeGranularity}
+                />
+              </Suspense>
+            </FadeIn>
+          )}
+
           {activeSection === 'flow' && (
             <FadeIn>
-              <Suspense fallback={<ModelChartsFallback />}>
+              <Suspense fallback={<AnalyticsViewFallback />}>
                 <LazyFlowCharts
                   filters={modelFilters}
                   sensitiveVisible={flowSensitiveVisible}
+                />
+              </Suspense>
+            </FadeIn>
+          )}
+
+          {activeSection === 'performance' && (
+            <FadeIn>
+              <Suspense fallback={<AnalyticsViewFallback />}>
+                <LazyPerformanceAnalyticsView />
+              </Suspense>
+            </FadeIn>
+          )}
+
+          {activeSection === 'users' && (
+            <FadeIn>
+              <Suspense fallback={<AnalyticsViewFallback />}>
+                <LazyUserCharts
+                  filters={userChartsFilters}
+                  onFiltersChange={setUserChartsFilters}
                 />
               </Suspense>
             </FadeIn>

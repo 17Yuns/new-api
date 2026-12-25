@@ -86,7 +86,7 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(): Promise<void> {
+async function renderCreateDrawer(models: string[] = []): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -98,7 +98,7 @@ async function renderCreateDrawer(): Promise<void> {
   )
   queryClient.setQueryData(
     ['user-models'],
-    { success: true, data: [] },
+    { success: true, data: models },
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
@@ -422,5 +422,41 @@ describe('API keys mutate drawer user quota query switch', () => {
     fireEvent.click(findButton('Save changes', true))
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.allow_user_quota_query).toBe(false)
+  })
+
+  test('renders as a centered modal dialog instead of a side sheet', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer()
+
+    const dialog = screen.getByRole('dialog', { name: 'Create API Key' })
+    expect(dialog).toHaveAttribute('data-slot', 'dialog-content')
+    expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull()
+  })
+
+  test('renders model brand logos in the Model Limits dropdown options', async () => {
+    installApiFixtures([])
+    const baseGet = apiClient.get
+    apiClient.get = async (url) => {
+      if (url === '/api/user/models') {
+        return {
+          data: { success: true, data: ['claude-sonnet-4-6', 'gpt-5.4'] },
+        }
+      }
+      return baseGet(url)
+    }
+    await renderCreateDrawer(['claude-sonnet-4-6', 'gpt-5.4'])
+
+    fireEvent.click(findButton('Advanced Settings', true))
+    const input = await screen.findByPlaceholderText(
+      'Select models (empty for allow all)'
+    )
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const option = await screen.findByText('claude-sonnet-4-6')
+    expect(
+      option
+        .closest('[data-slot="combobox-item"]')
+        ?.querySelector('[data-slot="model-logo"]')
+    ).not.toBeNull()
   })
 })

@@ -63,7 +63,7 @@ type DataTableFacetedFilterProps<TData, TValue> = {
   translateOptionLabels?: boolean
 }
 
-function DataTableFacetedFilterInner<TData, TValue>(
+export function DataTableFacetedFilter<TData, TValue>(
   props: DataTableFacetedFilterProps<TData, TValue>
 ) {
   const { t } = useTranslation()
@@ -73,6 +73,20 @@ function DataTableFacetedFilterInner<TData, TValue>(
   const clearLabel = t('Clear filters')
   const getOptionLabel = (label: string) =>
     props.translateOptionLabels === false ? label : t(label)
+
+  const getFacetCount = (optionValue: string): number | undefined => {
+    if (!facets) return undefined
+    const direct = facets.get(optionValue)
+    if (typeof direct === 'number') return direct
+    if (optionValue !== '') {
+      const numeric = Number(optionValue)
+      if (Number.isFinite(numeric)) {
+        const fromNumber = facets.get(numeric)
+        if (typeof fromNumber === 'number') return fromNumber
+      }
+    }
+    return undefined
+  }
 
   const handleOptionSelect = (optionValue: string) => {
     const nextSelectedValues = getNextSelectedValues(
@@ -141,7 +155,8 @@ function DataTableFacetedFilterInner<TData, TValue>(
                   option={option}
                   label={getOptionLabel(option.label)}
                   isSelected={selectedValues.has(option.value)}
-                  facetCount={facets?.get(option.value)}
+                  singleSelect={props.singleSelect ?? false}
+                  facetCount={getFacetCount(option.value)}
                   onSelect={handleOptionSelect}
                 />
               ))}
@@ -154,7 +169,7 @@ function DataTableFacetedFilterInner<TData, TValue>(
                     value={`clear-filters|${clearLabel}`}
                     keywords={[clearLabel]}
                     onSelect={() => props.column?.setFilterValue(undefined)}
-                    className='justify-center text-center'
+                    className='justify-center text-center [&>svg:last-child]:hidden'
                   >
                     {clearLabel}
                   </CommandItem>
@@ -168,14 +183,11 @@ function DataTableFacetedFilterInner<TData, TValue>(
   )
 }
 
-export const DataTableFacetedFilter = React.memo(
-  DataTableFacetedFilterInner
-) as typeof DataTableFacetedFilterInner
-
 type FacetedFilterOptionItemProps = {
   option: FacetedFilterOption
   label: string
   isSelected: boolean
+  singleSelect: boolean
   facetCount?: number
   onSelect: (optionValue: string) => void
 }
@@ -220,17 +232,33 @@ function FacetedFilterOptionItem(props: FacetedFilterOptionItemProps) {
       value={`${itemId}|${props.label}`}
       keywords={[props.label]}
       onSelect={() => props.onSelect(props.option.value)}
+      className='[&>svg:last-child]:hidden'
     >
-      <div
-        className={cn(
-          'border-primary flex size-4 items-center justify-center rounded-sm border',
-          props.isSelected
-            ? 'bg-primary text-primary-foreground'
-            : 'opacity-50 [&_svg]:invisible'
-        )}
-      >
-        <CheckIcon className={cn('text-background h-4 w-4')} />
-      </div>
+      {props.singleSelect ? (
+        <div
+          className={cn(
+            'flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+            props.isSelected
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-muted-foreground/45 bg-transparent'
+          )}
+        >
+          {props.isSelected && (
+            <span className='bg-primary-foreground size-1.5 rounded-full' />
+          )}
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+            props.isSelected
+              ? 'border-primary bg-primary text-primary-foreground'
+              : 'border-muted-foreground/45 bg-transparent [&_svg]:invisible'
+          )}
+        >
+          <CheckIcon className='text-primary-foreground size-3 stroke-[2.5]' />
+        </div>
+      )}
       {iconElement}
       <span className='min-w-0 flex-1 truncate' title={props.label}>
         {props.label}

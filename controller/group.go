@@ -31,20 +31,29 @@ func GetUserGroups(c *gin.Context) {
 		userGroup, _ = model.GetUserGroup(userId, false)
 	}
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
-	for groupName, _ := range ratio_setting.GetGroupRatioCopy() {
+	groupIcons := setting.GetGroupIconsCopy()
+	for groupName := range ratio_setting.GetGroupRatioCopy() {
 		// UserUsableGroups contains the groups that the user can use
 		if desc, ok := userUsableGroups[groupName]; ok {
-			usableGroups[groupName] = map[string]any{
+			entry := map[string]any{
 				"ratio": service.GetUserGroupRatio(userGroup, groupName),
 				"desc":  desc,
 			}
+			if icon := groupIcons[groupName]; icon != "" {
+				entry["icon"] = icon
+			}
+			usableGroups[groupName] = entry
 		}
 	}
 	if _, ok := userUsableGroups["auto"]; ok {
-		usableGroups["auto"] = map[string]any{
+		entry := map[string]any{
 			"ratio": "auto",
 			"desc":  setting.GetUsableGroupDescription("auto"),
 		}
+		if icon := groupIcons["auto"]; icon != "" {
+			entry["icon"] = icon
+		}
+		usableGroups["auto"] = entry
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

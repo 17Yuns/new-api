@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Check, ChevronsUpDown } from 'lucide-react'
+import { ChevronsUpDown } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -35,6 +35,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { useMediaQuery } from '@/hooks'
+import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
 import {
@@ -48,6 +49,7 @@ export type ApiKeyGroupOption = {
   label: string
   desc?: string
   ratio?: number | string
+  icon?: string
 }
 
 type ApiKeyGroupComboboxProps = {
@@ -82,6 +84,7 @@ export function ApiKeyGroupCombobox({
         option.value.toLowerCase().includes(search) ||
         option.label.toLowerCase().includes(search) ||
         option.desc?.toLowerCase().includes(search) ||
+        option.icon?.toLowerCase().includes(search) ||
         ratioText.includes(search)
       )
     })
@@ -105,7 +108,7 @@ export function ApiKeyGroupCombobox({
             data-auto-group-effect={isAutoSelected ? 'trigger' : undefined}
             disabled={disabled}
             className={cn(
-              'border-input bg-muted/40 hover:bg-muted/55 hover:text-foreground active:bg-background data-popup-open:border-ring data-popup-open:bg-background data-popup-open:ring-ring/20 relative h-auto min-h-14 w-full justify-between gap-2 rounded-lg px-3 py-2 text-start shadow-none transition-[background-color,border-color,box-shadow] duration-150 data-popup-open:ring-[3px] sm:min-h-20 sm:gap-3 sm:px-4 sm:py-3',
+              'border-input bg-background hover:bg-muted/35 hover:text-foreground data-popup-open:border-ring data-popup-open:ring-ring/20 relative h-10 w-full justify-between gap-2 rounded-lg px-3 py-0 text-start font-normal shadow-none transition-[background-color,border-color,box-shadow] duration-150 data-popup-open:ring-[3px]',
               isAutoSelected &&
                 cn(
                   AUTO_GROUP_FRAME_CLASS_NAME,
@@ -118,18 +121,36 @@ export function ApiKeyGroupCombobox({
         {isAutoSelected && (
           <AutoGroupFlowBorder shouldReduceMotion={shouldReduceMotion} />
         )}
-        <span className='flex min-w-0 flex-1 items-center justify-between gap-2 sm:gap-3'>
-          <span className='min-w-0'>
-            <span className='block truncate font-medium'>
-              {selectedOption?.label || placeholder || t('Select a group')}
-            </span>
-            {selectedOption?.desc && (
-              <span className='text-muted-foreground block truncate text-[11px] sm:text-xs'>
-                {selectedOption.desc}
+        <span className='flex min-w-0 flex-1 items-center justify-between gap-2'>
+          {selectedOption ? (
+            <span className='flex min-w-0 items-center gap-2.5'>
+              {selectedOption.icon && (
+                <span
+                  data-slot='group-option-logo'
+                  aria-hidden='true'
+                  className='inline-flex size-5 shrink-0 items-center justify-center [&_svg]:size-5!'
+                >
+                  {getLobeIcon(selectedOption.icon, 20)}
+                </span>
+              )}
+              <span className='flex min-w-0 items-baseline gap-2'>
+                <span className='text-foreground shrink-0 text-[13.5px] font-medium'>
+                  {selectedOption.label}
+                </span>
+                {selectedOption.desc &&
+                  selectedOption.desc !== selectedOption.label && (
+                    <span className='text-muted-foreground truncate text-xs'>
+                      {selectedOption.desc}
+                    </span>
+                  )}
               </span>
-            )}
-          </span>
-          <span className='hidden sm:block'>
+            </span>
+          ) : (
+            <span className='text-muted-foreground truncate text-[13.5px]'>
+              {placeholder || t('Select a group')}
+            </span>
+          )}
+          <span className='shrink-0'>
             <GroupRatioBadge
               ratio={selectedOption?.ratio}
               isAuto={isAutoSelected}
@@ -139,7 +160,7 @@ export function ApiKeyGroupCombobox({
         </span>
         <ChevronsUpDown
           aria-hidden='true'
-          className='size-4 shrink-0 opacity-50'
+          className='text-muted-foreground/70 size-3.5 shrink-0'
         />
       </PopoverTrigger>
       <PopoverContent
@@ -154,20 +175,24 @@ export function ApiKeyGroupCombobox({
             value={searchValue}
             onValueChange={setSearchValue}
           />
-          <CommandList className='max-h-[360px]'>
+          <CommandList className='max-h-[320px] p-1'>
             <CommandEmpty>{t('No group found.')}</CommandEmpty>
-            <CommandGroup>
+            <CommandGroup className='p-0'>
               {filteredOptions.map((option) => {
                 const isAutoOption = option.value === 'auto'
+                const showDesc = Boolean(
+                  option.desc && option.desc !== option.label
+                )
 
                 return (
                   <CommandItem
                     key={option.value}
                     value={option.value}
+                    data-checked={value === option.value ? 'true' : undefined}
                     data-auto-group-effect={isAutoOption ? 'option' : undefined}
                     onSelect={() => handleSelect(option.value)}
                     className={cn(
-                      'data-[selected=true]:bg-muted items-start gap-3 rounded-lg px-3 py-3 transition-colors',
+                      'data-[selected=true]:bg-muted/75 flex items-center gap-3 rounded-lg px-2 py-2 transition-colors',
                       isAutoOption &&
                         cn(
                           AUTO_GROUP_FRAME_CLASS_NAME,
@@ -180,18 +205,20 @@ export function ApiKeyGroupCombobox({
                         shouldReduceMotion={shouldReduceMotion}
                       />
                     )}
-                    <Check
-                      aria-hidden='true'
-                      className={cn(
-                        'mt-0.5 size-4',
-                        value === option.value ? 'opacity-100' : 'opacity-0'
-                      )}
-                    />
+                    {option.icon && (
+                      <span
+                        data-slot='group-option-logo'
+                        aria-hidden='true'
+                        className='inline-flex size-6 shrink-0 items-center justify-center [&_svg]:size-6!'
+                      >
+                        {getLobeIcon(option.icon, 24)}
+                      </span>
+                    )}
                     <span className='min-w-0 flex-1'>
-                      <span className='block truncate font-medium'>
+                      <span className='text-foreground block truncate text-[13.5px] font-medium'>
                         {option.label}
                       </span>
-                      {option.desc && (
+                      {showDesc && (
                         <span className='text-muted-foreground block truncate text-xs'>
                           {option.desc}
                         </span>

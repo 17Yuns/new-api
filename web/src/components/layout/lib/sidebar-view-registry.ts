@@ -16,7 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ANALYTICS_VIEW } from '../config/analytics.config'
 import { CONVERSATION_VIEW } from '../config/conversation.config'
+import { KEYS_VIEW } from '../config/keys.config'
 import { SYSTEM_SETTINGS_VIEW } from '../config/system-settings.config'
 import type { SidebarView } from '../types'
 
@@ -30,7 +32,9 @@ import type { SidebarView } from '../types'
  * Match priority is array order; the first matching `pathPattern` wins.
  */
 const SIDEBAR_VIEWS: readonly SidebarView[] = [
+  ANALYTICS_VIEW,
   CONVERSATION_VIEW,
+  KEYS_VIEW,
   SYSTEM_SETTINGS_VIEW,
 ]
 

@@ -95,7 +95,7 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
 }
 
 describe('security sidebar visibility', () => {
-  it('old configurations show Security & Access immediately after Profile and keep API Keys', () => {
+  it('old configurations show Security & Access immediately after Profile and keep Keys', () => {
     const { result } = sidebarFor(
       { personal: { enabled: true, personal: true, topup: true } },
       { personal: { enabled: true, personal: true } }
@@ -108,7 +108,7 @@ describe('security sidebar visibility', () => {
     expect(
       result.current
         .flatMap((group) => group.items)
-        .some((item) => item.title === 'API Keys')
+        .some((item) => item.title === 'Keys')
     ).toBe(true)
   })
   it.each([
@@ -318,5 +318,87 @@ describe('model pricing badge', () => {
     ).toBeInTheDocument()
     expect(get).not.toHaveBeenCalledWith('/api/option/model_pricing/issues')
     expect(badgedEntries()).toHaveLength(0)
+  })
+})
+
+describe('keys drill-in sidebar view', () => {
+  function KeysSidebarProbe() {
+    const { view, navGroups } = useSidebarView()
+    const items = navGroups.flatMap((group) => group.items)
+    return (
+      <div>
+        <div data-testid='view-id'>{view?.id ?? 'root'}</div>
+        <div data-testid='view-title'>{view?.title ?? ''}</div>
+        <ul aria-label='Keys entries'>
+          {items.map((item) => (
+            <li key={item.title} data-url={item.url}>
+              {item.title}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+
+  async function renderKeysView(path: string, adminConfig?: object) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    client.setQueryData(['status'], {
+      SidebarModulesAdmin: adminConfig ? JSON.stringify(adminConfig) : '',
+    })
+    useAuthStore.getState().auth.setUser({ id: 1, username: 'alice', role: 1 })
+    const router = createRouter({
+      routeTree: createRootRoute({ component: KeysSidebarProbe }),
+      history: createMemoryHistory({ initialEntries: [path] }),
+    })
+    await router.load()
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    )
+  }
+
+  it.each(['/keys', '/keys/access'])(
+    'activates the Keys drill-in view on %s with Model API Keys and Admin Keys entries',
+    async (path) => {
+      await renderKeysView(path)
+      expect(await screen.findByTestId('view-id')).toHaveTextContent('keys')
+      expect(screen.getByTestId('view-title')).toHaveTextContent('Keys')
+
+      const entries = [
+        ...screen
+          .getByRole('list', { name: 'Keys entries' })
+          .querySelectorAll('li'),
+      ]
+      expect(entries.map((el) => el.textContent)).toEqual([
+        'Model API Keys',
+        'Admin Keys',
+      ])
+      expect(entries.map((el) => el.getAttribute('data-url'))).toEqual([
+        '/keys',
+        '/keys/access',
+      ])
+
+      const activeUrls = entries
+        .map((el) => ({
+          title: el.textContent ?? '',
+          url: el.getAttribute('data-url') ?? '',
+        }))
+        .filter((item) => checkIsActive(path, item))
+        .map((item) => item.url)
+      expect(activeUrls).toEqual([path])
+    }
+  )
+
+  it('hides both Keys entries when console.token is disabled by admin', async () => {
+    await renderKeysView('/keys/access', {
+      console: { enabled: true, token: false },
+    })
+    expect(await screen.findByTestId('view-id')).toHaveTextContent('keys')
+    expect(
+      screen.getByRole('list', { name: 'Keys entries' }).querySelectorAll('li')
+    ).toHaveLength(0)
   })
 })

@@ -80,13 +80,27 @@ export function useSidebarView(): ResolvedSidebarView {
       })
   }, [configFilteredRoot, userRole])
 
+  const resolvedViewGroups = useMemo<NavGroup[]>(() => {
+    if (!view) return []
+    const role = userRole ?? ROLE.GUEST
+    const source = view.filterBySidebarConfig
+      ? configFilteredView
+      : viewRawGroups
+    return source
+      .map((group) => {
+        const items = group.items.filter(
+          (item) => item.requiredRole === undefined || role >= item.requiredRole
+        )
+        return items.length === group.items.length ? group : { ...group, items }
+      })
+      .filter((group) => group.items.length > 0)
+  }, [view, userRole, configFilteredView, viewRawGroups])
+
   if (view) {
     return {
       key: view.id,
       view,
-      navGroups: view.filterBySidebarConfig
-        ? configFilteredView
-        : viewRawGroups,
+      navGroups: resolvedViewGroups,
     }
   }
 

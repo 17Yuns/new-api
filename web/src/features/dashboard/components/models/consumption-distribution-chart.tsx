@@ -195,7 +195,9 @@ export function ConsumptionDistributionChart(
         </div>
       </div>
 
-      <div className='h-[300px] p-3 sm:h-96 sm:p-4'>{chartBody}</div>
+      <div className='h-[300px] px-3 pt-2 pb-3 sm:h-[340px] sm:px-4 sm:pb-4'>
+        {chartBody}
+      </div>
     </div>
   )
 }

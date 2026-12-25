@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   AlertTriangle,
   ChevronDown,
+  ImagePlus,
   Search,
   X,
   Info,
@@ -26,14 +27,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
-import {
-  useState,
-  useMemo,
-  useEffect,
-  useCallback,
-  memo,
-  type ReactNode,
-} from 'react'
+import { useState, useMemo, useCallback, memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
@@ -70,6 +64,11 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import { Separator } from '@/components/ui/separator'
 import {
   Sheet,
@@ -81,6 +80,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getLobeIcon, getLobeIconNames } from '@/lib/lobe-icon'
+import { cn } from '@/lib/utils'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
@@ -98,6 +99,7 @@ type GroupRatioVisualEditorProps = {
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
+  groupIcons?: string
   groupGroupRatio: string
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
@@ -108,11 +110,27 @@ type GroupRatioVisualEditorProps = {
 type GroupPricingRow = {
   _id: string
   name: string
+  icon: string
   ratio: string
   topupRatio: string
   selectable: boolean
   description: string
 }
+
+const POPULAR_GROUP_ICONS = [
+  { id: 'Claude.Color', label: 'Claude' },
+  { id: 'OpenAI.Color', label: 'OpenAI' },
+  { id: 'Gemini.Color', label: 'Gemini' },
+  { id: 'DeepSeek.Color', label: 'DeepSeek' },
+  { id: 'Qwen.Color', label: 'Qwen' },
+  { id: 'Grok.Color', label: 'Grok' },
+  { id: 'Meta.Color', label: 'Meta' },
+  { id: 'Mistral.Color', label: 'Mistral' },
+  { id: 'Zhipu.Color', label: 'Zhipu' },
+  { id: 'Moonshot.Color', label: 'Kimi' },
+  { id: 'Doubao.Color', label: 'Doubao' },
+  { id: 'Minimax.Color', label: 'MiniMax' },
+] as const
 
 type RegistryEntry = {
   name: string
@@ -159,11 +177,13 @@ function parseNestedRatioMap(
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  groupIcons: string
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const topupMap = parseRatioMap(topupGroupRatio)
+  const iconMap = parseUsableMap(groupIcons)
   const names = new Set([
     ...Object.keys(ratioMap),
     ...Object.keys(usableMap),
@@ -173,6 +193,7 @@ function buildGroupPricingRows(
   return [...names].map((name) => ({
     _id: createGroupPricingId(),
     name,
+    icon: String(iconMap[name] ?? ''),
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
     selectable: Object.hasOwn(usableMap, name),
@@ -184,6 +205,7 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   const groupRatio: Record<string, number> = {}
   const userUsableGroups: Record<string, string> = {}
   const topupGroupRatio: Record<string, number> = {}
+  const groupIcons: Record<string, string> = {}
 
   for (const row of rows) {
     const name = row.name.trim()
@@ -196,12 +218,17 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
     if (topup !== '' && Number.isFinite(Number(topup))) {
       topupGroupRatio[name] = Number(topup)
     }
+    const icon = row.icon.trim()
+    if (icon !== '') {
+      groupIcons[name] = icon
+    }
   }
 
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
     TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
+    GroupIcons: JSON.stringify(groupIcons, null, 2),
   }
 }
 
@@ -211,19 +238,151 @@ function groupPricingSignature(rows: GroupPricingRow[]): string {
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
     topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
+    groupIcons: parseUsableMap(serialized.GroupIcons),
   })
 }
 
 function sourceGroupPricingSignature(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  groupIcons: string
 ): string {
   return JSON.stringify({
     groupRatio: parseRatioMap(groupRatio),
     userUsableGroups: parseUsableMap(userUsableGroups),
     topupGroupRatio: parseRatioMap(topupGroupRatio),
+    groupIcons: parseUsableMap(groupIcons),
   })
+}
+
+function GroupIconPicker(props: {
+  groupName: string
+  value: string
+  onChange: (icon: string) => void
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const allIconOptions = useMemo(() => {
+    if (!open) return []
+    return getLobeIconNames().map((name) => ({
+      value: name,
+      label: name,
+      icon: getLobeIcon(name, 16),
+    }))
+  }, [open])
+
+  const displayName = props.value ? props.value.split('.')[0] : ''
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            aria-label={`${t('Model logo')}: ${props.groupName || t('Group name')}`}
+            className='h-9 w-full justify-between gap-1.5 rounded-md px-2 font-normal shadow-none'
+          />
+        }
+      >
+        <span className='flex min-w-0 items-center gap-1.5'>
+          {props.value ? (
+            <>
+              <span
+                className='flex size-4 shrink-0 items-center justify-center'
+                aria-hidden='true'
+              >
+                {getLobeIcon(props.value, 16)}
+              </span>
+              <span className='truncate text-xs font-medium'>
+                {displayName}
+              </span>
+            </>
+          ) : (
+            <>
+              <ImagePlus
+                className='text-muted-foreground/70 size-3.5 shrink-0'
+                aria-hidden='true'
+              />
+              <span className='text-muted-foreground truncate text-xs'>
+                {t('Select logo')}
+              </span>
+            </>
+          )}
+        </span>
+        <ChevronDown
+          className='text-muted-foreground/60 size-3 shrink-0'
+          aria-hidden='true'
+        />
+      </PopoverTrigger>
+      <PopoverContent align='start' className='w-80 space-y-3 p-3'>
+        <div className='flex items-center justify-between gap-2'>
+          <span className='text-foreground text-xs font-medium'>
+            {t('Model logo')}
+          </span>
+          {props.value && (
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              className='h-6 px-2 text-xs'
+              onClick={() => {
+                props.onChange('')
+                setOpen(false)
+              }}
+            >
+              {t('Clear')}
+            </Button>
+          )}
+        </div>
+
+        <div className='grid grid-cols-4 gap-1.5'>
+          {POPULAR_GROUP_ICONS.map((preset) => {
+            const active = props.value === preset.id
+            return (
+              <button
+                key={preset.id}
+                type='button'
+                onClick={() => {
+                  props.onChange(preset.id)
+                  setOpen(false)
+                }}
+                className={cn(
+                  'flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-[11px] transition-colors',
+                  active
+                    ? 'border-foreground/35 bg-accent text-foreground font-medium'
+                    : 'border-border/60 bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                )}
+              >
+                <span
+                  className='flex size-5 items-center justify-center'
+                  aria-hidden='true'
+                >
+                  {getLobeIcon(preset.id, 18)}
+                </span>
+                <span className='max-w-full truncate'>{preset.label}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        <Combobox
+          options={allIconOptions}
+          value={props.value}
+          onValueChange={(next) => {
+            props.onChange(next ?? '')
+            setOpen(false)
+          }}
+          allowCustomValue
+          searchPlaceholder={t('Search icons or enter an icon key')}
+          emptyText={t('No matching icons')}
+          className='w-full'
+        />
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 function UnknownGroupBadge() {
@@ -273,6 +432,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   groupRatio,
   topupGroupRatio,
   userUsableGroups,
+  groupIcons = '{}',
   groupGroupRatio,
   autoGroups,
   maxTokenAutoGroupsField,
@@ -370,6 +530,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
           topupGroupRatio={topupGroupRatio}
+          groupIcons={groupIcons}
           onChange={onChange}
           onShowDetail={setDetailGroup}
         />
@@ -475,6 +636,7 @@ type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
   topupGroupRatio: string
+  groupIcons: string
   onChange: (field: string, value: string) => void
   onShowDetail: (name: string) => void
 }
@@ -483,32 +645,41 @@ function GroupPricingTable({
   groupRatio,
   userUsableGroups,
   topupGroupRatio,
+  groupIcons,
   onChange,
   onShowDetail,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
-  )
-
-  useEffect(() => {
-    const incomingSignature = sourceGroupPricingSignature(
+    buildGroupPricingRows(
       groupRatio,
       userUsableGroups,
-      topupGroupRatio
+      topupGroupRatio,
+      groupIcons
     )
-    setRows((currentRows) => {
-      if (groupPricingSignature(currentRows) === incomingSignature) {
-        return currentRows
-      }
-      return buildGroupPricingRows(
-        groupRatio,
-        userUsableGroups,
-        topupGroupRatio
+  )
+
+  const incomingSignature = sourceGroupPricingSignature(
+    groupRatio,
+    userUsableGroups,
+    topupGroupRatio,
+    groupIcons
+  )
+  const [prevSignature, setPrevSignature] = useState(incomingSignature)
+  if (prevSignature !== incomingSignature) {
+    setPrevSignature(incomingSignature)
+    if (groupPricingSignature(rows) !== incomingSignature) {
+      setRows(
+        buildGroupPricingRows(
+          groupRatio,
+          userUsableGroups,
+          topupGroupRatio,
+          groupIcons
+        )
       )
-    })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+    }
+  }
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
@@ -517,6 +688,7 @@ function GroupPricingTable({
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
       onChange('TopupGroupRatio', serialized.TopupGroupRatio)
+      onChange('GroupIcons', serialized.GroupIcons)
     },
     [onChange]
   )
@@ -547,6 +719,7 @@ function GroupPricingTable({
       {
         _id: createGroupPricingId(),
         name,
+        icon: '',
         ratio: '1',
         topupRatio: '',
         selectable: true,
@@ -626,7 +799,7 @@ function GroupPricingTable({
             )}
           </InputGroup>
           <StaticDataTable
-            tableClassName='min-w-[760px]'
+            tableClassName='min-w-[880px]'
             tableProps={{ 'aria-label': t('Pricing groups') }}
             data={visibleRows}
             getRowKey={(row) => row._id}
@@ -665,6 +838,18 @@ function GroupPricingTable({
                       updateRow(row._id, 'name', event.target.value)
                     }
                     aria-invalid={duplicateNames.includes(row.name.trim())}
+                  />
+                ),
+              },
+              {
+                id: 'icon',
+                header: t('Model logo'),
+                className: 'w-36',
+                cell: (row) => (
+                  <GroupIconPicker
+                    groupName={row.name}
+                    value={row.icon}
+                    onChange={(icon) => updateRow(row._id, 'icon', icon)}
                   />
                 ),
               },
@@ -1157,19 +1342,21 @@ function GroupOverrideDialog({
   baseRatioByName,
 }: GroupOverrideDialogProps) {
   const { t } = useTranslation()
-  const [targetGroup, setTargetGroup] = useState<string | null>(null)
-  const [ratio, setRatio] = useState('')
-
-  useEffect(() => {
-    if (!open) {
-      setTargetGroup(null)
-      setRatio('')
-      return
-    }
-
-    setTargetGroup(editData?.targetGroup ?? null)
-    setRatio(editData ? String(editData.ratio) : '')
-  }, [editData, open])
+  const [targetGroup, setTargetGroup] = useState<string | null>(
+    open ? (editData?.targetGroup ?? null) : null
+  )
+  const [ratio, setRatio] = useState(
+    open && editData ? String(editData.ratio) : ''
+  )
+  const dialogSyncKey = open
+    ? `${editData?.targetGroup ?? ''}:${editData?.ratio ?? ''}`
+    : 'closed'
+  const [prevDialogSyncKey, setPrevDialogSyncKey] = useState(dialogSyncKey)
+  if (prevDialogSyncKey !== dialogSyncKey) {
+    setPrevDialogSyncKey(dialogSyncKey)
+    setTargetGroup(open ? (editData?.targetGroup ?? null) : null)
+    setRatio(open && editData ? String(editData.ratio) : '')
+  }
 
   const baseRatio = targetGroup ? baseRatioByName.get(targetGroup) : undefined
 

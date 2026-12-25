@@ -76,13 +76,23 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           {
             title: t('Analytics'),
             url: '/dashboard/models',
-            activeUrls: ['/dashboard/flow', '/dashboard/users'],
+            activeUrls: [
+              '/dashboard/model-details',
+              '/dashboard/keys',
+              '/dashboard/caching',
+              '/dashboard/flow',
+              '/dashboard/performance',
+              '/dashboard/users',
+            ],
             icon: LineChart,
+            drillIn: true,
           },
           {
-            title: t('API Keys'),
+            title: t('Keys'),
             url: '/keys',
+            activeUrls: ['/keys/access'],
             icon: Key,
+            drillIn: true,
           },
           {
             title: t('Usage Logs'),

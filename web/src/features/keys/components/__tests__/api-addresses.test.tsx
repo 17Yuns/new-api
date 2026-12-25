@@ -17,21 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  within,
-  waitFor,
-} from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { STATUS_QUERY_KEY, type StatusData } from '@/lib/status-query'
 
-import { ApiKeysPrimaryButtons } from '../api-keys-primary-buttons'
-import { ApiKeysProvider } from '../api-keys-provider'
+import { ApiEndpointsPanel } from '../api-endpoints-panel'
 
 let client: QueryClient
 
@@ -52,14 +44,12 @@ function renderAddresses(status: StatusData) {
   client.setQueryData(STATUS_QUERY_KEY, status)
   return render(
     <QueryClientProvider client={client}>
-      <ApiKeysProvider>
-        <ApiKeysPrimaryButtons />
-      </ApiKeysProvider>
+      <ApiEndpointsPanel />
     </QueryClientProvider>
   )
 }
 
-it('shows every configured address and copies only the chosen visible URL', async () => {
+it('shows every configured route immediately without opening a dropdown and copies only the chosen URL', async () => {
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, 'writeText')
   renderAddresses({
@@ -81,9 +71,8 @@ it('shows every configured address and copies only the chosen visible URL', asyn
     ],
   })
 
-  await user.click(screen.getByRole('button', { name: 'API Addresses' }))
-  const dialog = await screen.findByRole('dialog', { name: 'API Addresses' })
-  const rows = within(dialog).getAllByRole('listitem')
+  const section = screen.getByRole('region', { name: 'API Addresses' })
+  const rows = within(section).getAllByRole('listitem')
   expect(rows).toHaveLength(2)
   expect(rows[0]).toHaveTextContent('Global')
   expect(rows[0]).toHaveTextContent('Worldwide access')
@@ -142,36 +131,26 @@ it.each([
     url: 'https://gateway.example.com',
   },
 ])(
-  'shows and copies the fallback $label when no configured addresses are available',
+  'shows and copies the fallback $label inline when no configured routes are available',
   async ({ status, label, url }) => {
     const user = userEvent.setup()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText')
     renderAddresses(status)
 
-    await user.tab()
-    const trigger = screen.getByRole('button', { name: 'API Addresses' })
-    expect(trigger).toHaveFocus()
-    await user.keyboard('{Enter}')
-    const dialog = await screen.findByRole('dialog', { name: 'API Addresses' })
-    expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    expect(within(dialog).getAllByRole('listitem')).toHaveLength(1)
-    expect(within(dialog).getByText(label)).toBeVisible()
-    expect(within(dialog).getByText(url)).toBeVisible()
-    const copy = within(dialog).getByRole('button', {
+    const section = screen.getByRole('region', { name: 'API Addresses' })
+    expect(within(section).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(section).getByText(label)).toBeVisible()
+    expect(within(section).getByText(url)).toBeVisible()
+
+    const copy = within(section).getByRole('button', {
       name: `Copy API URL: ${url}`,
     })
-    await waitFor(() => expect(copy).toHaveFocus())
-    await user.keyboard('{Enter}')
+    await user.click(copy)
     expect(writeText).toHaveBeenCalledWith(url)
-    await user.keyboard('{Escape}')
-    await waitFor(() =>
-      expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    )
-    expect(trigger).toHaveFocus()
   }
 )
 
-it('keeps long addresses readable within the scrollable panel and updates when configuration changes', async () => {
+it('keeps long addresses readable without truncation and updates when configuration changes', async () => {
   const user = userEvent.setup()
   const url =
     'https://regional-api-gateway.example.com/organization/production/openai-compatible/v1/'
@@ -185,11 +164,10 @@ it('keeps long addresses readable within the scrollable panel and updates when c
       },
     ],
   })
-  await user.click(screen.getByRole('button', { name: 'API Addresses' }))
-  const dialog = await screen.findByRole('dialog', { name: 'API Addresses' })
-  expect(dialog).toHaveClass('max-w-[calc(100vw-2rem)]', 'overflow-y-auto')
-  expect(within(dialog).getByText(url)).toHaveClass('break-all')
-  expect(within(dialog).getByText(url)).not.toHaveClass('truncate')
+
+  const section = screen.getByRole('region', { name: 'API Addresses' })
+  expect(within(section).getByText(url)).toHaveClass('break-all')
+  expect(within(section).getByText(url)).not.toHaveClass('truncate')
 
   act(() => {
     client.setQueryData(STATUS_QUERY_KEY, {
@@ -204,13 +182,37 @@ it('keeps long addresses readable within the scrollable panel and updates when c
     })
   })
   expect(
-    await within(dialog).findByText('https://new.example.com')
+    await within(section).findByText('https://new.example.com')
   ).toBeVisible()
-  expect(within(dialog).queryByText(url)).not.toBeInTheDocument()
+  expect(within(section).queryByText(url)).not.toBeInTheDocument()
   await user.click(
-    within(dialog).getByRole('button', {
+    within(section).getByRole('button', {
       name: 'Copy API URL: https://new.example.com',
     })
   )
   expect(await navigator.clipboard.readText()).toBe('https://new.example.com')
+})
+
+it('shows the first 6 routes directly and expands/collapses overflow routes when more than 6 are configured', async () => {
+  const user = userEvent.setup()
+  renderAddresses({
+    api_info_enabled: true,
+    api_info: Array.from({ length: 8 }, (_, index) => ({
+      route: `Route ${index + 1}`,
+      description: `Optimized line ${index + 1}`,
+      url: `https://route-${index + 1}.example.com`,
+      color: 'blue',
+    })),
+  })
+
+  const section = screen.getByRole('region', { name: 'API Addresses' })
+  expect(within(section).getAllByRole('listitem')).toHaveLength(6)
+
+  const expandBtn = within(section).getByRole('button', { name: /Expand/ })
+  await user.click(expandBtn)
+  expect(within(section).getAllByRole('listitem')).toHaveLength(8)
+
+  const collapseBtn = within(section).getByRole('button', { name: 'Collapse' })
+  await user.click(collapseBtn)
+  expect(within(section).getAllByRole('listitem')).toHaveLength(6)
 })

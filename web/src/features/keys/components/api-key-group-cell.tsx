@@ -27,6 +27,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks'
+import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
 import { GroupRatioBadge, type GroupRatio } from './auto-group-visuals'
@@ -35,6 +36,7 @@ type ApiKeyGroupCellProps = {
   crossGroupRetry: boolean
   group: string
   ratio?: GroupRatio
+  icon?: string
   shouldReduceMotion: boolean
 }
 
@@ -53,14 +55,33 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
         tooltipContent={group || t('Follow user group')}
         tooltipClassName='break-all'
       >
-        <GroupBadge
-          group={group}
-          ratio={ratio}
-          ratioLabel={group ? undefined : t('Inherited')}
-          type='text'
-          className='px-0'
-          containerClassName={cn('gap-3', isMobile && 'w-full justify-between')}
-        />
+        <span
+          className={cn(
+            'inline-flex max-w-full min-w-0 items-center gap-1.5',
+            isMobile && 'w-full'
+          )}
+        >
+          {props.icon && (
+            <span
+              data-slot='group-cell-logo'
+              aria-hidden='true'
+              className='flex size-4 shrink-0 items-center justify-center'
+            >
+              {getLobeIcon(props.icon, 15)}
+            </span>
+          )}
+          <GroupBadge
+            group={group}
+            ratio={ratio}
+            ratioLabel={group ? undefined : t('Inherited')}
+            type='text'
+            className='px-0'
+            containerClassName={cn(
+              'gap-3',
+              isMobile && 'w-full justify-between'
+            )}
+          />
+        </span>
       </TruncatedCell>
     )
   }

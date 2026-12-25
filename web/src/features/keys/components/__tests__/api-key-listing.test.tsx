@@ -83,6 +83,7 @@ function QuotaTable(props: { apiKey: ApiKey }) {
   const columns = useApiKeysColumns(now).filter(
     (column) => column.id === 'quota'
   )
+  // oxlint-disable-next-line react/incompatible-library
   const table = useReactTable({
     columns,
     data: [props.apiKey],
@@ -151,24 +152,23 @@ afterEach(() => {
     .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
 })
 
-it('shows desktop remaining and used amounts side by side without labels, with the currency only in the header', () => {
+it('shows labeled limit, remaining percentage, and remaining amount with currency symbols on desktop', () => {
   renderQuota()
   expect(
-    screen.getByRole('columnheader', { name: 'Quota ($)' })
+    screen.getByRole('columnheader', { name: 'Quota' })
   ).toBeInTheDocument()
   const trigger = screen.getByRole('button', {
-    name: /Remaining 80; Remaining percentage 40%; Used amount 120/,
+    name: /Limit \$200; Remaining \$80; Remaining percentage 40%; Used amount \$120/,
   })
-  expect(trigger).toHaveTextContent('80120')
-  expect(trigger).not.toHaveTextContent(/Remaining|Used amount/)
+  expect(within(trigger).getByText('Limit')).toBeInTheDocument()
+  expect(within(trigger).getByText('$200')).toBeInTheDocument()
+  expect(within(trigger).getByText('40%')).toBeInTheDocument()
+  expect(within(trigger).getByText('Remaining')).toBeInTheDocument()
+  expect(within(trigger).getByText('$80')).toBeInTheDocument()
+  expect(trigger.parentElement).toHaveClass('max-w-44')
   expect(
-    trigger.querySelector('[data-slot="api-key-quota-values"]')
-  ).toHaveClass('grid-cols-2')
-  expect(within(trigger).getByText('80')).toHaveClass('text-left')
-  expect(within(trigger).getByText('120')).toHaveClass('text-right')
-  expect(trigger.parentElement).toHaveClass('max-w-45')
-  expect(trigger).not.toHaveTextContent('$')
-  expect(trigger.querySelector('svg')).toBeNull()
+    trigger.querySelector('[data-slot="api-key-quota-ring"] svg')
+  ).not.toBeNull()
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40')
 })
 
@@ -190,23 +190,25 @@ it.each([
     if (color) expect(progress).toHaveClass(color)
     if (remaining < 0) {
       expect(
-        within(button).getByText(remaining === -500000 ? '-1' : '-0.1')
+        within(button).getByText(remaining === -500000 ? '-$1' : '-$0.1')
       ).toHaveClass('text-destructive')
     }
   }
 )
 
-it('shows unlimited with cumulative usage and explains it on demand', async () => {
+it('shows unlimited with labeled cumulative usage and explains it on demand', async () => {
   renderQuota({ ...key, unlimited_quota: true })
-  const button = screen.getByRole('button', { name: /Unlimited/ })
-  expect(button).toHaveTextContent('Unlimited')
-  expect(button).toHaveTextContent('Unlimited120')
-  expect(button).not.toHaveTextContent(/Remaining|Used amount/)
-  expect(within(button).getByText('Unlimited')).toHaveClass('text-left')
+  const button = screen.getByRole('button', { name: /Limit Unlimited/ })
+  expect(within(button).getByText('Limit')).toBeInTheDocument()
+  expect(within(button).getByText('Unlimited')).toBeInTheDocument()
+  expect(within(button).getByText('100%')).toBeInTheDocument()
+  expect(within(button).getByText('Used amount')).toBeInTheDocument()
+  expect(within(button).getByText('$120')).toBeInTheDocument()
+  expect(within(button).queryByText('Remaining')).not.toBeInTheDocument()
   expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   await userEvent.click(button)
   const detail = await screen.findByRole('dialog')
-  expect(within(detail).getByText('120')).toBeInTheDocument()
+  expect(within(detail).getByText('$120')).toBeInTheDocument()
   expect(detail).toHaveTextContent(
     'This API key has no quota limit. Requests still require available wallet or subscription quota.'
   )
@@ -222,15 +224,15 @@ it('keeps small custom-currency amounts exact and shows full values in the detai
   })
   renderQuota({ ...key, remain_quota: 1900, used_quota: 1100 })
   expect(
-    screen.getByRole('columnheader', { name: 'Quota (🐱)' })
+    screen.getByRole('columnheader', { name: 'Quota' })
   ).toBeInTheDocument()
   const button = screen.getByRole('button')
-  expect(button).toHaveTextContent('0.0038')
-  expect(button).not.toHaveTextContent('🐱')
+  expect(within(button).getByText('🐱 0.006')).toBeInTheDocument()
+  expect(within(button).getByText('🐱 0.0038')).toBeInTheDocument()
   await userEvent.click(button)
   const detail = await screen.findByRole('dialog')
-  expect(within(detail).getByText('0.0022')).toBeInTheDocument()
-  expect(within(detail).getByText('0.006')).toBeInTheDocument()
+  expect(within(detail).getByText('🐱 0.0022')).toBeInTheDocument()
+  expect(within(detail).getByText('🐱 0.006')).toBeInTheDocument()
 })
 
 it.each([
@@ -261,7 +263,7 @@ it('recalculates the progress when remaining quota is edited', () => {
     </I18nextProvider>
   )
   expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '60')
-  expect(screen.getByText('180')).toBeInTheDocument()
+  expect(screen.getByText('$180')).toBeInTheDocument()
 })
 
 it('opens details with the keyboard and restores focus when Escape closes them', async () => {
@@ -271,9 +273,9 @@ it('opens details with the keyboard and restores focus when Escape closes them',
   act(() => button.focus())
   await user.keyboard('{Enter}')
   const detail = await screen.findByRole('dialog')
-  expect(within(detail).getByText('80')).toBeInTheDocument()
-  expect(within(detail).getByText('120')).toBeInTheDocument()
-  expect(within(detail).getByText('200')).toBeInTheDocument()
+  expect(within(detail).getByText('$80')).toBeInTheDocument()
+  expect(within(detail).getByText('$120')).toBeInTheDocument()
+  expect(within(detail).getByText('$200')).toBeInTheDocument()
   expect(within(detail).getByText('Remaining percentage')).toBeInTheDocument()
   expect(within(detail).getByText('40%')).toBeInTheDocument()
   await user.keyboard('{Escape}')
@@ -287,10 +289,12 @@ it('keeps a long amount within its column while showing the full amount in detai
   renderQuota({ ...key, remain_quota: 123456789000000, used_quota: 0 })
   const button = screen.getByRole('button')
   expect(button).toHaveClass('w-full', 'min-w-0')
-  expect(within(button).getByText('246,913,578')).toHaveClass('truncate')
+  for (const amount of within(button).getAllByText('$246,913,578')) {
+    expect(amount).toHaveClass('truncate')
+  }
   await userEvent.click(button)
   expect(
-    within(await screen.findByRole('dialog')).getAllByText('246,913,578')
+    within(await screen.findByRole('dialog')).getAllByText('$246,913,578')
   ).toHaveLength(2)
 })
 
@@ -364,9 +368,9 @@ it('combines creation and last use while keeping expiry, models and IP restricti
   ).toBeInTheDocument()
   const timeCell = screen.getByRole('cell', { name: /Created.*Last Used/ })
   expect(within(timeCell).getByText('Last Used')).toBeInTheDocument()
-  const quotaHeader = screen.getByRole('columnheader', { name: 'Quota ($)' })
+  const quotaHeader = screen.getByRole('columnheader', { name: 'Quota' })
   const quotaTrigger = screen.getByRole('button', {
-    name: /Remaining 80; Remaining percentage 40%; Used amount 120/,
+    name: /Remaining \$80; Remaining percentage 40%; Used amount \$120/,
   })
   expect(quotaHeader).not.toHaveClass('pr-8')
   expect(quotaTrigger.closest('td')).not.toHaveClass('pr-8')
@@ -396,12 +400,13 @@ it.each([
   [1, 'Disable', 2, 'Disabled'],
   [2, 'Enable', 1, 'Enabled'],
 ])(
-  'keeps status %s toggling at its original row button without fetching a full key',
+  'keeps status %s toggling via the row switch without fetching a full key',
   async (status, action, nextStatus, nextLabel) => {
     const { post, put } = await renderKeysPage(status)
     const user = userEvent.setup()
-    const button = screen.getByRole('button', { name: action })
-    act(() => button.focus())
+    const toggle = screen.getByRole('switch', { name: action })
+    expect(toggle).toHaveAttribute('aria-checked', String(status === 1))
+    act(() => toggle.focus())
     await user.keyboard('{Enter}')
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith('/api/token/?status_only=true', {
@@ -417,7 +422,7 @@ it.each([
 it('keeps expired status when the server refuses reactivation', async () => {
   const { put, post } = await renderKeysPage(3)
   put.mockResolvedValue({ data: { success: false, message: 'Token expired' } })
-  await userEvent.click(screen.getByRole('button', { name: 'Enable' }))
+  await userEvent.click(screen.getByRole('switch', { name: 'Enable' }))
   await screen.findByText('Token expired')
   expect(screen.getByText('Expired')).toBeInTheDocument()
   expect(screen.queryByText('Enabled')).not.toBeInTheDocument()
@@ -649,10 +654,11 @@ it('keeps full mobile information without group or quota section headings', asyn
     await renderKeysPage()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     expect(screen.queryByText('额度 ($)')).not.toBeInTheDocument()
-    expect(screen.getByText('($)')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /剩余 80;/ })).toBeInTheDocument()
-    expect(screen.getByText('80')).toBeInTheDocument()
-    expect(screen.getByText('120')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /限额 \$200; 剩余 \$80;/ })
+    ).toBeInTheDocument()
+    expect(screen.getByText('$200')).toBeInTheDocument()
+    expect(screen.getByText('$80')).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Created'])).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Last Used'])).toBeInTheDocument()
     expect(screen.getByText(zh.translation['Expires'])).toBeInTheDocument()
@@ -685,20 +691,20 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
     allow_ips: '192.0.2.1\n2001:db8::1',
   })
   const quota = screen.getByRole('button', {
-    name: /Unlimited; Used amount 4,490.16/,
+    name: /Limit Unlimited; Used amount \$4,490.16/,
   })
-  expect(quota).toHaveTextContent('Remaining($)UnlimitedUsed amount4,490.16')
+  expect(quota).toHaveTextContent('LimitUnlimitedUsed amount$4,490.16100%')
   expect(quota.parentElement).toHaveClass('w-full')
-  expect(quota.parentElement).not.toHaveClass('max-w-45')
+  expect(quota.parentElement).not.toHaveClass('max-w-44')
   expect(quota.querySelector('[data-slot="api-key-quota-values"]')).toHaveClass(
-    'grid-cols-[auto_minmax(0,1fr)]'
+    'flex'
   )
   expect(within(quota).getByText('Unlimited')).toHaveClass(
     'text-right',
     'text-sm',
-    'font-normal'
+    'font-medium'
   )
-  expect(within(quota).getByText('4,490.16')).toHaveClass(
+  expect(within(quota).getByText('$4,490.16')).toHaveClass(
     'tabular-nums',
     'text-sm',
     'font-normal',
@@ -715,4 +721,54 @@ it('keeps mobile quota readable and opens complete model and IP restrictions by 
   details = await screen.findByRole('dialog')
   expect(within(details).getByText('192.0.2.1')).toBeVisible()
   expect(within(details).getByText('2001:db8::1')).toBeVisible()
+})
+
+it('shows summary metrics and switches cleanly between table and card views on desktop', async () => {
+  await renderKeysPage()
+  expect(screen.getByText('Total Keys')).toBeVisible()
+  expect(screen.getByText('Active Keys')).toBeVisible()
+  expect(screen.getByText('Inactive Keys')).toBeVisible()
+  expect(screen.queryByText('Used Quota')).not.toBeInTheDocument()
+  expect(screen.getByRole('table')).toBeVisible()
+
+  const user = userEvent.setup()
+  const cardBtn = screen.getByRole('button', { name: 'Card view' })
+  await user.click(cardBtn)
+  expect(cardBtn).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(screen.getByText('production')).toBeVisible()
+  expect(screen.getByRole('switch', { name: 'Disable' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeVisible()
+
+  const tableBtn = screen.getByRole('button', { name: 'Table view' })
+  await user.click(tableBtn)
+  expect(tableBtn).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('table')).toBeVisible()
+})
+
+it('updates the status filter selection, facet count, and table rows when toggling statuses', async () => {
+  const user = userEvent.setup()
+  await renderKeysPage(1)
+
+  const statusTrigger = screen.getByRole('button', { name: /^Status/ })
+  await user.click(statusTrigger)
+
+  const enabledOption = screen.getByRole('option', { name: /Enabled/ })
+  expect(enabledOption).toHaveTextContent('1')
+  await user.click(enabledOption)
+
+  expect(screen.getByRole('button', { name: /^Status/ })).toHaveTextContent(
+    'Enabled'
+  )
+  expect(screen.getByText('production')).toBeVisible()
+
+  await user.click(screen.getByRole('option', { name: /Disabled/ }))
+  expect(screen.getByRole('button', { name: /^Status/ })).toHaveTextContent(
+    'Disabled'
+  )
+  expect(screen.queryByText('production')).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('option', { name: 'Clear filters' }))
+  expect(screen.getByRole('button', { name: 'Status' })).toBeVisible()
+  expect(screen.getByText('production')).toBeVisible()
 })

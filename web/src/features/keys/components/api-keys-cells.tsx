@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next'
 
 import { BadgeCell } from '@/components/data-table'
 import { MaskedValueTrigger } from '@/components/masked-value-display'
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
   Popover,
@@ -35,6 +34,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { ModelLogo } from '@/features/dashboard/components/model-logo'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
 import type { ApiKey } from '../types'
@@ -85,9 +85,13 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   }
 
   return (
-    <div className='flex max-w-full min-w-0 items-center'>
+    <div className='bg-muted/40 border-border/75 inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-lg border'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
-        <PopoverTrigger render={<MaskedValueTrigger />}>
+        <PopoverTrigger
+          render={
+            <MaskedValueTrigger className='text-foreground/85 hover:bg-muted/70 h-7 rounded-none px-2.5 font-mono text-xs' />
+          }
+        >
           <span className='truncate'>{maskedKey}</span>
         </PopoverTrigger>
         <PopoverContent
@@ -121,7 +125,7 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
             <Button
               variant='ghost'
               size='icon'
-              className='size-7 shrink-0'
+              className='border-border/60 text-muted-foreground hover:bg-muted/80 hover:text-foreground h-7 w-7 shrink-0 rounded-none border-l'
               onClick={handleCopy}
               disabled={isLoading}
             />
@@ -153,6 +157,7 @@ export function ModelLimitsCell(props: ApiKeyRestrictionProps) {
       title={t('Models')}
       emptyLabel={t('Unlimited')}
       detailsTrigger={props.detailsTrigger}
+      showModelLogos
     />
   )
 }
@@ -181,6 +186,7 @@ function ApiKeyRestrictionCell(props: {
   title: string
   emptyLabel: string
   detailsTrigger?: 'hover' | 'click'
+  showModelLogos?: boolean
 }) {
   if (!props.items.length) {
     if (props.detailsTrigger === 'click') {
@@ -192,20 +198,21 @@ function ApiKeyRestrictionCell(props: {
       )
     }
     return (
-      <StatusBadge
-        label={props.emptyLabel}
-        variant='neutral'
-        copyable={false}
-        className='-ml-1.5'
-      />
+      <span className='text-muted-foreground/55 text-xs'>
+        {props.emptyLabel}
+      </span>
     )
   }
 
   const details = (
-    <div className='max-h-[200px] space-y-1 overflow-y-auto text-xs'>
+    <div className='max-h-[200px] space-y-1.5 overflow-y-auto text-xs'>
       {props.items.map((item) => (
-        <div key={item} className='font-mono break-all'>
-          {item}
+        <div
+          key={item}
+          className='flex items-center gap-1.5 font-mono break-all'
+        >
+          {props.showModelLogos && <ModelLogo modelName={item} size={14} />}
+          <span>{item}</span>
         </div>
       ))}
     </div>
@@ -237,7 +244,9 @@ function ApiKeyRestrictionCell(props: {
   return (
     <Tooltip>
       <TooltipTrigger render={<BadgeCell />}>
-        <StatusBadge label={props.label} variant='neutral' copyable={false} />
+        <span className='bg-muted/65 border-border/75 text-foreground/85 inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium'>
+          {props.label}
+        </span>
       </TooltipTrigger>
       <TooltipContent side='top' className='max-w-xs'>
         {details}

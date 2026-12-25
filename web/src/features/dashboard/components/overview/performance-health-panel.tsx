@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ModelLogo } from '@/features/dashboard/components/model-logo'
 import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
 import {
   formatLatency,
@@ -117,8 +118,11 @@ export function PerformanceHealthPanel() {
                     key={model.model_name}
                     className='flex items-center justify-between gap-2 rounded px-1.5 py-1'
                   >
-                    <span className='min-w-0 flex-1 truncate font-mono text-[11px]'>
-                      {model.model_name}
+                    <span className='flex min-w-0 flex-1 items-center gap-2'>
+                      <ModelLogo modelName={model.model_name} size={14} />
+                      <span className='truncate font-mono text-[11px]'>
+                        {model.model_name}
+                      </span>
                     </span>
                     <span className='inline-flex shrink-0 items-center gap-1'>
                       <span

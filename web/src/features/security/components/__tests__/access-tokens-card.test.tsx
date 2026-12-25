@@ -176,13 +176,13 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
-function renderCard() {
+function renderCard(variant?: 'card' | 'page') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   render(
     <QueryClientProvider client={client}>
-      <AccessTokensCard />
+      <AccessTokensCard variant={variant} />
       <Toaster />
     </QueryClientProvider>
   )
@@ -654,5 +654,85 @@ describe('access tokens card', () => {
         }),
       })
     )
+  })
+
+  it('page variant renders summary counts, omits access records, and enforces step-up verification on revoke', async () => {
+    list = {
+      items: [
+        tokenItem({ id: 1, name: 'ci deploy', expires_at: 0 }),
+        tokenItem({ id: 2, name: 'expired cli', expires_at: NOW - 120 }),
+      ],
+      legacy: {
+        token_hint: 'Zz99',
+        token_ref: 'b'.repeat(64),
+        created_at: null,
+        last_used_at: null,
+        last_used_ip: '',
+        retire_at: NOW + 10 * 24 * 60 * 60,
+      },
+    }
+    renderCard('page')
+    expect(
+      await screen.findByRole('heading', { name: 'Admin Keys' })
+    ).toBeVisible()
+    expect(await screen.findByText('ci deploy')).toBeVisible()
+    expect(screen.getByText('2 / 20')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Access records' })
+    ).not.toBeInTheDocument()
+
+    const user = userEvent.setup()
+    const [firstMenu] = screen.getAllByRole('button', { name: 'Open menu' })
+    await user.click(firstMenu)
+    expect(
+      screen.queryByRole('menuitem', { name: 'Access records' })
+    ).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Revoke',
+      })
+    )
+    await verifyPassword(user)
+    await waitFor(() =>
+      expect(api.delete).toHaveBeenCalledWith(
+        '/api/user/access_tokens/1',
+        expect.objectContaining({
+          headers: { 'X-Security-Proof': 'one-use-proof-1' },
+          singleUseAuthorization: true,
+        })
+      )
+    )
+  })
+
+  it('page variant filters tokens by name and status and resets cleanly', async () => {
+    list = {
+      items: [
+        tokenItem({ id: 1, name: 'ci deploy', expires_at: 0 }),
+        tokenItem({ id: 2, name: 'expired cli', expires_at: NOW - 120 }),
+      ],
+      legacy: null,
+    }
+    renderCard('page')
+    expect(await screen.findByText('ci deploy')).toBeVisible()
+    expect(screen.getByText('expired cli')).toBeVisible()
+
+    const user = userEvent.setup()
+    const statusGroup = screen.getByRole('group', { name: 'Status' })
+    await user.click(
+      within(statusGroup).getByRole('button', { name: /Expired/ })
+    )
+    expect(screen.queryByText('ci deploy')).not.toBeInTheDocument()
+    expect(screen.getByText('expired cli')).toBeVisible()
+
+    await user.click(within(statusGroup).getByRole('button', { name: /All/ }))
+    const search = screen.getByRole('textbox', { name: 'Filter by name...' })
+    await user.type(search, 'deploy')
+    expect(screen.getByText('ci deploy')).toBeVisible()
+    expect(screen.queryByText('expired cli')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(search).toHaveValue('')
+    expect(screen.getByText('expired cli')).toBeVisible()
   })
 })

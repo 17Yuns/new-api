@@ -18,19 +18,20 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
+import { KeyRound } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useMediaQuery } from '@/hooks'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay } from '@/lib/currency'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { API_KEY_STATUSES } from '../constants'
+import { API_KEY_STATUS, API_KEY_STATUSES } from '../constants'
 import type { ApiKey } from '../types'
 import { ApiKeyGroupCell } from './api-key-group-cell'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
@@ -45,34 +46,61 @@ import {
 } from './api-keys-cells'
 import { DataTableRowActions } from './data-table-row-actions'
 
-const EMPTY_GROUP_RATIOS: Record<string, number | string> = {}
+const EMPTY_GROUP_META: {
+  ratios: Record<string, number | string>
+  icons: Record<string, string>
+} = { ratios: {}, icons: {} }
 
-function useGroupRatios(): Record<string, number | string> {
+const STATUS_PILL_STYLES: Record<number, { pill: string; dot: string }> = {
+  [API_KEY_STATUS.ENABLED]: {
+    pill: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+    dot: 'bg-emerald-500',
+  },
+  [API_KEY_STATUS.DISABLED]: {
+    pill: 'border-border/80 bg-muted/70 text-muted-foreground',
+    dot: 'bg-muted-foreground/60',
+  },
+  [API_KEY_STATUS.EXPIRED]: {
+    pill: 'border-destructive/20 bg-destructive/10 text-destructive',
+    dot: 'bg-destructive',
+  },
+  [API_KEY_STATUS.EXHAUSTED]: {
+    pill: 'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400',
+    dot: 'bg-amber-500',
+  },
+}
+
+function useGroupMeta() {
   const { data } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     staleTime: 0,
     select: (res) => {
-      if (!res.success || !res.data) return {}
+      if (!res.success || !res.data) return EMPTY_GROUP_META
       const ratios: Record<string, number | string> = {}
+      const icons: Record<string, string> = {}
       for (const [group, info] of Object.entries(res.data)) {
         if (typeof info.ratio === 'number' || typeof info.ratio === 'string') {
           ratios[group] = info.ratio
         }
+        if (typeof info.icon === 'string' && info.icon.trim()) {
+          icons[group] = info.icon.trim()
+        }
       }
-      return ratios
+      return { ratios, icons }
     },
   })
 
-  return data ?? EMPTY_GROUP_RATIOS
+  return data ?? EMPTY_GROUP_META
 }
 
 export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
   const { t, i18n } = useTranslation()
   useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
-  const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
-  const groupRatios = useGroupRatios()
+  const quotaHeader =
+    currency.kind === 'tokens' ? `${t('Quota')} (${t('Tokens')})` : t('Quota')
+  const groupMeta = useGroupMeta()
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const justNowLabel = t('Just now')
@@ -101,35 +129,62 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         ),
         enableSorting: false,
         enableHiding: false,
-        size: 40,
+        size: 36,
       },
       {
         accessorKey: 'name',
         header: t('Name'),
-        cell: ({ row }) => (
-          <span className='font-medium'>{row.getValue('name')}</span>
-        ),
-        size: 180,
+        cell: ({ row }) => {
+          const isActive = row.original.status === API_KEY_STATUS.ENABLED
+          return (
+            <div className='flex min-w-0 items-center gap-2.5'>
+              <span
+                className={cn(
+                  'flex size-7 shrink-0 items-center justify-center rounded-lg border',
+                  isActive
+                    ? 'border-chart-1/20 bg-chart-1/10 text-chart-1'
+                    : 'border-border/60 bg-muted/60 text-muted-foreground'
+                )}
+                aria-hidden='true'
+              >
+                <KeyRound className='size-3.5' />
+              </span>
+              <span className='text-foreground truncate text-[13.5px] font-medium'>
+                {row.getValue('name')}
+              </span>
+            </div>
+          )
+        },
+        size: 195,
         meta: { mobileTitle: true },
       },
       {
         accessorKey: 'status',
         header: t('Status'),
         cell: ({ row }) => {
-          const statusConfig =
-            API_KEY_STATUSES[row.getValue('status') as number]
+          const statusValue = row.getValue('status') as number
+          const statusConfig = API_KEY_STATUSES[statusValue]
           if (!statusConfig) return null
+          const style =
+            STATUS_PILL_STYLES[statusValue] ??
+            STATUS_PILL_STYLES[API_KEY_STATUS.DISABLED]
           return (
-            <StatusBadge
-              label={t(statusConfig.label)}
-              variant={statusConfig.variant}
-              copyable={false}
-              className='-ml-1.5'
-            />
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap',
+                style.pill
+              )}
+            >
+              <span
+                className={cn('size-1.5 shrink-0 rounded-full', style.dot)}
+                aria-hidden='true'
+              />
+              {t(statusConfig.label)}
+            </span>
           )
         },
         filterFn: (row, id, value) => value.includes(String(row.getValue(id))),
-        size: 120,
+        size: 105,
         meta: { mobileBadge: true },
       },
       {
@@ -138,15 +193,15 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         header: t('API Key'),
         cell: ({ row }) => <ApiKeyCell apiKey={row.original} />,
         enableSorting: false,
-        size: 260,
+        size: 215,
       },
       {
         id: 'quota',
         accessorKey: 'remain_quota',
-        header: `${t('Quota')} (${quotaUnit})`,
+        header: quotaHeader,
         cell: ({ row }) => <ApiKeyQuotaCell apiKey={row.original} now={now} />,
-        size: 260,
-        minSize: 260,
+        size: 195,
+        minSize: 185,
       },
       {
         accessorKey: 'group',
@@ -157,13 +212,14 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           return (
             <ApiKeyGroupCell
               group={group}
-              ratio={groupRatios[group]}
+              ratio={groupMeta.ratios[group]}
+              icon={groupMeta.icons[group]}
               crossGroupRetry={apiKey.cross_group_retry}
               shouldReduceMotion={shouldReduceMotion}
             />
           )
         },
-        size: 220,
+        size: 170,
         meta: { mobileHidden: true },
       },
       {
@@ -172,7 +228,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         header: t('Models'),
         cell: ({ row }) => <ModelLimitsCell apiKey={row.original} />,
         enableSorting: false,
-        size: 160,
+        size: 130,
         meta: { mobileHidden: true },
       },
       {
@@ -181,7 +237,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         header: t('IP Restriction'),
         cell: ({ row }) => <IpRestrictionsCell apiKey={row.original} />,
         enableSorting: false,
-        size: 160,
+        size: 120,
         meta: { mobileHidden: true },
       },
       {
@@ -191,7 +247,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         cell: ({ row }) => (
           <ApiKeyActivityCell apiKey={row.original} now={now} />
         ),
-        size: 220,
+        size: 185,
         meta: { mobileHidden: true },
       },
       {
@@ -201,12 +257,9 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
           const expiredTime = row.getValue('expired_time') as number
           if (expiredTime === -1) {
             return (
-              <StatusBadge
-                label={t('Never')}
-                variant='neutral'
-                copyable={false}
-                className='-ml-1.5'
-              />
+              <span className='text-muted-foreground/55 text-xs'>
+                {t('Never')}
+              </span>
             )
           }
           return (
@@ -217,13 +270,13 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
               justNowLabel={justNowLabel}
               className={
                 expiredTime * 1000 <= now
-                  ? 'text-destructive'
+                  ? 'text-destructive font-medium'
                   : 'text-muted-foreground'
               }
             />
           )
         },
-        size: 180,
+        size: 120,
         meta: { mobileHidden: true },
       },
       {
@@ -233,6 +286,6 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         meta: { pinned: 'right' as const },
       },
     ],
-    [t, quotaUnit, now, groupRatios, shouldReduceMotion, locale, justNowLabel]
+    [t, quotaHeader, now, groupMeta, shouldReduceMotion, locale, justNowLabel]
   )
 }

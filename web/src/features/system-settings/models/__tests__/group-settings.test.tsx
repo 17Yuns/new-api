@@ -38,6 +38,7 @@ const defaults = {
   GroupRatio: '{"default":1,"vip":0.8}',
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
+  GroupIcons: '{}',
   GroupGroupRatio: '{}',
   AutoGroups: '["default","vip"]',
   MaxTokenAutoGroups: 5,
@@ -49,6 +50,7 @@ const schema = z.object({
   GroupRatio: z.string(),
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
+  GroupIcons: z.string().optional(),
   GroupGroupRatio: z.string(),
   AutoGroups: z.string(),
   MaxTokenAutoGroups: positiveIntegerSchema('Enter a positive integer'),
@@ -56,8 +58,10 @@ const schema = z.object({
   GroupSpecialUsableGroup: z.string(),
 })
 
+type FixtureValues = z.infer<typeof schema>
+
 function Fixture(props: {
-  onSave?: (values: typeof defaults) => Promise<void>
+  onSave?: (values: FixtureValues) => Promise<void>
   initial?: Partial<typeof defaults>
   isSaving?: boolean
 }) {
@@ -117,7 +121,7 @@ describe('group settings workspace', () => {
 
   it('prepends consecutive new groups and saves them without changing existing settings', async () => {
     const user = userEvent.setup()
-    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
     render(<Fixture onSave={onSave} />)
 
     await user.click(screen.getByRole('button', { name: 'Add group' }))
@@ -128,7 +132,9 @@ describe('group settings workspace', () => {
         .map((input) => input.value)
     ).toEqual(['group_2', 'group_1', 'default', 'vip'])
 
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     const saved = onSave.mock.calls[0][0]
     expect(JSON.parse(saved.GroupRatio)).toEqual({
@@ -184,7 +190,7 @@ describe('group settings workspace', () => {
 
   it('reorders and removes auto groups with named controls and saves across sections', async () => {
     const user = userEvent.setup()
-    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
     render(<Fixture onSave={onSave} />)
     await user.click(screen.getByRole('tab', { name: 'Auto group order' }))
     const list = screen.getByRole('list', { name: 'Auto group order' })
@@ -201,7 +207,9 @@ describe('group settings workspace', () => {
     expect(screen.getByRole('button', { name: 'Move vip up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Move vip down' })).toBeDisabled()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(onSave.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
@@ -213,7 +221,7 @@ describe('group settings workspace', () => {
 
   it('reorders from the drag handle with arrow keys, preserves unknown groups and saves the new order', async () => {
     const user = userEvent.setup()
-    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
     render(
       <Fixture
         onSave={onSave}
@@ -244,7 +252,9 @@ describe('group settings workspace', () => {
     )
     expect(screen.getByText('Not in pricing table')).toBeVisible()
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(JSON.parse(onSave.mock.calls[0][0].AutoGroups)).toEqual([
       'vip',
@@ -276,7 +286,7 @@ describe('group settings workspace', () => {
 
   it('opens the auto section and focuses its invalid limit when saving from another section', async () => {
     const user = userEvent.setup()
-    const onSave = vi.fn(async (_values: typeof defaults) => {})
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
     render(<Fixture onSave={onSave} />)
     await user.click(screen.getByRole('tab', { name: 'Auto group order' }))
     fireEvent.change(
@@ -286,7 +296,9 @@ describe('group settings workspace', () => {
       { target: { value: '0' } }
     )
     await user.click(screen.getByRole('tab', { name: 'Pricing groups' }))
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() =>
       expect(
         screen.getByRole('tab', { name: 'Auto group order' })
@@ -341,5 +353,23 @@ describe('group settings workspace', () => {
     expect(
       screen.getAllByRole('textbox', { name: 'Group description' })[1]
     ).toHaveValue('Updated description')
+  })
+
+  it('selects and saves a model logo for a pricing group', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+
+    await user.click(screen.getByRole('button', { name: 'Model logo: vip' }))
+    await user.click(await screen.findByRole('button', { name: 'Claude' }))
+
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    const saved = onSave.mock.calls[0][0]
+    expect(JSON.parse(saved.GroupIcons ?? '{}')).toEqual({
+      vip: 'Claude.Color',
+    })
   })
 })

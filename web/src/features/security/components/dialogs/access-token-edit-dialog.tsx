@@ -109,7 +109,10 @@ export function AccessTokenEditDialog(props: AccessTokenEditDialogProps) {
         if (!open) close()
       }}
       title={t('Edit access token')}
-      contentClassName='sm:max-w-2xl'
+      contentClassName='max-h-[88vh] gap-4 p-5 sm:max-w-[640px] sm:p-6'
+      headerClassName='gap-1.5 pb-0'
+      titleClassName='font-sans text-[17px] font-semibold tracking-tight'
+      footerClassName='border-border/60 bg-muted/20 -mx-5 -mb-5 border-t px-5 py-3.5 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-3.5'
       contentHeight='auto'
       footer={
         <>
@@ -121,6 +124,7 @@ export function AccessTokenEditDialog(props: AccessTokenEditDialogProps) {
             variant='outline'
             disabled={props.pending}
             onClick={close}
+            className='h-9 px-4 text-[13px]'
           >
             {t('Cancel')}
           </Button>
@@ -128,6 +132,7 @@ export function AccessTokenEditDialog(props: AccessTokenEditDialogProps) {
             type='submit'
             form='access-token-edit-form'
             disabled={props.pending}
+            className='h-9 px-4 text-[13px]'
           >
             {t('Save')}
           </Button>
@@ -137,17 +142,23 @@ export function AccessTokenEditDialog(props: AccessTokenEditDialogProps) {
       <Form {...form}>
         <form
           id='access-token-edit-form'
-          className='space-y-5 py-2'
+          className='space-y-4'
           onSubmit={form.handleSubmit(submit)}
         >
           <FormField
             control={form.control}
             name='name'
             render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Token name')}</FormLabel>
+              <FormItem className='gap-1.5'>
+                <FormLabel className='text-[13px] font-medium'>
+                  {t('Token name')}
+                </FormLabel>
                 <FormControl>
-                  <Input {...field} autoComplete='off' />
+                  <Input
+                    {...field}
+                    autoComplete='off'
+                    className='h-10 rounded-lg text-[13.5px] shadow-none'
+                  />
                 </FormControl>
                 <FormMessage />
               </FormItem>

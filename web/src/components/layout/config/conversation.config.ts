@@ -40,7 +40,7 @@ function getConversationNavGroups(t: TFunction): NavGroup[] {
           configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
         },
         {
-          title: t('API Keys'),
+          title: t('Keys'),
           url: '/keys',
         },
         {

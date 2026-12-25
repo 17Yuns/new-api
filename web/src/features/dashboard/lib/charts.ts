@@ -473,29 +473,115 @@ export function processChartData(
     rankValues = allRankValues
   }
 
+  const cleanCartesianAxes = [
+    {
+      orient: 'bottom' as const,
+      domainLine: { visible: false },
+      tick: { visible: false },
+      grid: { visible: false },
+      label: {
+        style: { fontSize: 11 },
+      },
+    },
+    {
+      orient: 'left' as const,
+      domainLine: { visible: false },
+      tick: { visible: false },
+      grid: {
+        visible: true,
+        style: {
+          lineDash: [3, 3],
+          lineWidth: 1,
+          strokeOpacity: 0.45,
+        },
+      },
+      label: {
+        style: { fontSize: 11 },
+      },
+    },
+  ]
+
+  const cleanLegend = {
+    visible: true,
+    orient: 'bottom' as const,
+    position: 'start' as const,
+    selectMode: 'single' as const,
+    padding: { top: 12 },
+    item: {
+      shape: {
+        style: {
+          symbolType: 'circle',
+          size: 8,
+        },
+      },
+      label: {
+        style: {
+          fontSize: 12,
+        },
+      },
+    },
+  }
+
   return {
     spec_pie: {
       type: 'pie',
       data: [{ id: 'id0', values: pieValues }],
-      outerRadius: 0.8,
-      innerRadius: 0.5,
-      padAngle: 0.6,
+      outerRadius: 0.86,
+      innerRadius: 0.64,
+      padAngle: 1.4,
       valueField: 'value',
       categoryField: 'type',
+      padding: { top: 10, right: 12, bottom: 10, left: 12 },
       pie: {
-        style:
-          chartCornerRadius == null ? {} : { cornerRadius: chartCornerRadius },
+        style: {
+          cornerRadius:
+            chartCornerRadius == null ? 4 : Math.min(chartCornerRadius, 6),
+        },
         state: {
-          hover: { outerRadius: 0.85, stroke: '#000', lineWidth: 1 },
-          selected: { outerRadius: 0.85, stroke: '#000', lineWidth: 1 },
+          hover: { outerRadius: 0.9, fillOpacity: 0.92 },
+          selected: { outerRadius: 0.9 },
         },
       },
-      title: {
+      indicator: {
         visible: true,
-        text: tt('Call Count Distribution'),
+        title: {
+          visible: true,
+          style: {
+            text: tt('Total Count'),
+            fontSize: 12,
+            opacity: 0.65,
+          },
+        },
+        content: [
+          {
+            visible: true,
+            style: {
+              text: formatInt(totalTimes),
+              fontSize: 22,
+              fontWeight: 600,
+            },
+          },
+        ],
       },
-      legends: { visible: true, orient: 'left' },
-      label: { visible: true },
+      legends: {
+        visible: true,
+        orient: 'right',
+        position: 'middle',
+        item: {
+          shape: {
+            style: {
+              symbolType: 'circle',
+              size: 8,
+            },
+          },
+          label: {
+            style: {
+              fontSize: 12,
+            },
+          },
+        },
+      },
+      label: { visible: false },
       color: modelColor,
       tooltip: {
         mark: {
@@ -518,11 +604,17 @@ export function processChartData(
       yField: 'Usage',
       seriesField: 'Model',
       stack: true,
-      legends: { visible: true, selectMode: 'single' },
+      barMaxWidth: 28,
+      padding: { top: 12, right: 12, bottom: 4, left: 6 },
+      axes: cleanCartesianAxes,
+      legends: cleanLegend,
       color: modelColor,
       bar: {
+        style: {
+          cornerRadius: 2,
+        },
         state: {
-          hover: { stroke: '#000', lineWidth: 1 },
+          hover: { fillOpacity: 0.85 },
         },
       },
       tooltip: {
@@ -556,8 +648,21 @@ export function processChartData(
       yField: 'Usage',
       seriesField: 'Model',
       stack: false,
-      legends: { visible: true, selectMode: 'single' },
+      padding: { top: 12, right: 12, bottom: 4, left: 6 },
+      axes: cleanCartesianAxes,
+      legends: cleanLegend,
       color: modelColor,
+      crosshair: {
+        xField: {
+          visible: true,
+          line: {
+            style: {
+              lineDash: [3, 3],
+              lineWidth: 1,
+            },
+          },
+        },
+      },
       tooltip: {
         mark: {
           content: [
@@ -583,7 +688,7 @@ export function processChartData(
       },
       area: {
         style: {
-          fillOpacity: 0.08,
+          fillOpacity: 0.1,
           curveType: 'monotone',
         },
       },
@@ -604,11 +709,20 @@ export function processChartData(
       yField: 'Count',
       seriesField: 'Model',
       stack: false,
-      legends: { visible: true, selectMode: 'single' },
+      padding: { top: 12, right: 12, bottom: 4, left: 6 },
+      axes: cleanCartesianAxes,
+      legends: cleanLegend,
       color: modelColor,
-      title: {
-        visible: true,
-        text: tt('Call Trend'),
+      crosshair: {
+        xField: {
+          visible: true,
+          line: {
+            style: {
+              lineDash: [3, 3],
+              lineWidth: 1,
+            },
+          },
+        },
       },
       tooltip: {
         mark: {
@@ -661,7 +775,7 @@ export function processChartData(
       },
       area: {
         style: {
-          fillOpacity: 0.08,
+          fillOpacity: 0.05,
           curveType: 'monotone',
         },
       },
@@ -681,15 +795,17 @@ export function processChartData(
       xField: 'Model',
       yField: 'Count',
       seriesField: 'Model',
-      legends: { visible: true, selectMode: 'single' },
+      barMaxWidth: 36,
+      padding: { top: 12, right: 12, bottom: 8, left: 6 },
+      axes: cleanCartesianAxes,
+      legends: { visible: false },
       color: modelColor,
-      title: {
-        visible: true,
-        text: tt('Call Count Ranking'),
-      },
       bar: {
+        style: {
+          cornerRadius: [6, 6, 0, 0],
+        },
         state: {
-          hover: { stroke: '#000', lineWidth: 1 },
+          hover: { fillOpacity: 0.85 },
         },
       },
       tooltip: {
@@ -711,18 +827,7 @@ export function processChartData(
   }
 }
 
-const USER_COLORS = [
-  '#5B8FF9',
-  '#5AD8A6',
-  '#F6BD16',
-  '#E8684A',
-  '#6DC8EC',
-  '#9270CA',
-  '#FF9D4D',
-  '#269A99',
-  '#FF99C3',
-  '#5D7092',
-]
+const USER_COLORS = [...EDITORIAL_CHART_PALETTE]
 
 export function processUserChartData(
   data: QuotaDataItem[],

@@ -31,7 +31,22 @@ const DASHBOARD_SECTIONS = [
   },
   {
     id: 'models',
-    titleKey: 'Model Call Analytics',
+    titleKey: 'Overview',
+    build: () => null,
+  },
+  {
+    id: 'model-details',
+    titleKey: 'Models',
+    build: () => null,
+  },
+  {
+    id: 'keys',
+    titleKey: 'Keys & Groups',
+    build: () => null,
+  },
+  {
+    id: 'caching',
+    titleKey: 'Caching',
     build: () => null,
   },
   {
@@ -40,8 +55,13 @@ const DASHBOARD_SECTIONS = [
     build: () => null,
   },
   {
+    id: 'performance',
+    titleKey: 'Performance',
+    build: () => null,
+  },
+  {
     id: 'users',
-    titleKey: 'User Analytics',
+    titleKey: 'Users',
     adminOnly: true,
     build: () => null,
   },

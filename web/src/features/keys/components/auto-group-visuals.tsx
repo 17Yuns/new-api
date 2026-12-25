@@ -89,6 +89,7 @@ export function GroupRatioBadge(props: GroupRatioBadgeProps) {
       ratio={typeof props.ratio === 'number' ? props.ratio : undefined}
       label={typeof props.ratio === 'number' ? undefined : t('Auto')}
       className={cn(
+        'text-xs',
         props.isAuto &&
           'overflow-visible rounded-md border-primary/30 bg-primary/10 text-primary'
       )}
