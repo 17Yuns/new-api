@@ -294,7 +294,11 @@ func UpdateUserGroupsByJSONString(jsonStr string) error {
 }
 
 func ValidateUserGroupsJSON(jsonStr string, checkPricingGroupExists bool) (map[string]UserGroupConfig, error) {
-	raw := make(map[string]UserGroupConfig)
+	// Missing and null must not decode to the explicitly free discount 0.
+	var raw map[string]struct {
+		UserGroupConfig
+		Discount *float64 `json:"discount_ratio"`
+	}
 	if err := common.UnmarshalJsonStr(jsonStr, &raw); err != nil {
 		return nil, fmt.Errorf("invalid user groups JSON: %w", err)
 	}
@@ -303,7 +307,8 @@ func ValidateUserGroupsJSON(jsonStr string, checkPricingGroupExists bool) (map[s
 	}
 
 	normalized := make(map[string]UserGroupConfig, len(raw))
-	for rawName, cfg := range raw {
+	for rawName, entry := range raw {
+		cfg := entry.UserGroupConfig
 		name := strings.TrimSpace(rawName)
 		if name == "" {
 			return nil, errors.New("user group name cannot be empty")
@@ -314,9 +319,10 @@ func ValidateUserGroupsJSON(jsonStr string, checkPricingGroupExists bool) (map[s
 		if _, dup := normalized[name]; dup {
 			return nil, fmt.Errorf("duplicate user group name: %s", name)
 		}
-		if !isValidNonNegativeRatio(cfg.DiscountRatio) {
+		if entry.Discount == nil || !isValidNonNegativeRatio(*entry.Discount) {
 			return nil, fmt.Errorf("discount_ratio for user group %q must be between 0 and %g", name, MaxGroupRatioValue)
 		}
+		cfg.DiscountRatio = *entry.Discount
 		topupRatio := cfg.TopupRatio
 		if topupRatio == 0 {
 			topupRatio = 1

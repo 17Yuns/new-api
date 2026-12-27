@@ -147,21 +147,46 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 }
 
 func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
+	testDashboardAdminReadAccess(t, "/api/data/perf-metrics/summary", "log:read")
+}
+
+func TestUserGroupsRequiresAdminGroupReadAccess(t *testing.T) {
+	testDashboardAdminReadAccess(t, "/api/user_group/", "group:read")
+}
+
+type dashboardAccessCase struct {
+	name, scope string
+	role, want  int
+}
+
+func TestUserGroupEvaluationRequiresRootOptionWriteAccess(t *testing.T) {
+	testDashboardAccess(t, http.MethodPost, "/api/user_group/evaluate", []dashboardAccessCase{
+		{"guest", "", 0, http.StatusUnauthorized},
+		{"admin-write", "option:write", common.RoleAdminUser, http.StatusForbidden},
+		{"root-read", "group:read", common.RoleRootUser, http.StatusForbidden},
+		{"root-write", "option:write", common.RoleRootUser, http.StatusOK},
+	})
+}
+
+func testDashboardAdminReadAccess(t *testing.T, path, scope string) {
+	t.Helper()
+	testDashboardAccess(t, http.MethodGet, path, []dashboardAccessCase{
+		{"guest", "", 0, http.StatusUnauthorized},
+		{"member", scope, common.RoleCommonUser, http.StatusForbidden},
+		{"admin-profile", "profile:read", common.RoleAdminUser, http.StatusForbidden},
+		{"admin-read", scope, common.RoleAdminUser, http.StatusOK},
+	})
+}
+
+func testDashboardAccess(t *testing.T, method, path string, cases []dashboardAccessCase) {
+	t.Helper()
 	setupRelayRouterTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}, &model.PerfMetric{}))
 	engine := gin.New()
 	SetApiRouter(engine)
-	for _, tc := range []struct {
-		name, scope string
-		role, want  int
-	}{
-		{"guest", "", 0, http.StatusUnauthorized},
-		{"member", "log:read", common.RoleCommonUser, http.StatusForbidden},
-		{"admin-profile", "profile:read", common.RoleAdminUser, http.StatusForbidden},
-		{"admin-log", "log:read", common.RoleAdminUser, http.StatusOK},
-	} {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil)
+			req := httptest.NewRequest(method, path, nil)
 			if tc.role != 0 {
 				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
 				require.NoError(t, model.DB.Create(&user).Error)

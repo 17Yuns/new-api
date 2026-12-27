@@ -372,6 +372,24 @@ func TestPrepareTieredBillingForSelectedGroupUpdatesReservation(t *testing.T) {
 	assert.Equal(t, 100_000, relayInfo.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
 }
 
+func TestLegacyBillingStartsAfterFreeGroup(t *testing.T) {
+	truncate(t)
+	seedUser(t, 700, 500_000)
+	info := &relaycommon.RelayInfo{
+		UserId: 700, IsPlayground: true, ForcePreConsume: true, OriginModelName: "gpt-test",
+		UserSetting:    dto.UserSetting{BillingPreference: "wallet_only"},
+		LegacyEstimate: &relaycommon.PreConsumeEstimate{QuotaBeforeGroup: 500_000},
+		PriceData:      types.PriceData{FreeModel: true, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.2}},
+	}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	require.Nil(t, PrepareTieredBillingForSelectedGroup(c, info))
+	require.NotNil(t, info.Billing)
+	assert.False(t, info.PriceData.FreeModel)
+	assert.Equal(t, 100_000, info.FinalPreConsumedQuota)
+	assert.Equal(t, 400_000, getUserQuota(t, 700))
+}
+
 func TestPrepareTieredBillingForSelectedGroupStartsBillingAfterFreeGroup(t *testing.T) {
 	truncate(t)
 	gin.SetMode(gin.TestMode)

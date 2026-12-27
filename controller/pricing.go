@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -41,26 +43,14 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 
 func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	usableGroup := service.GetUserUsableGroups(userGroup)
+	usableGroup, displayOnly := service.GetUserPricingGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
-	allPricingRatios := ratio_setting.GetGroupRatioCopy()
-	groupRatio := make(map[string]float64, len(usableGroup))
-	baseGroupRatio := make(map[string]float64, len(usableGroup))
-	groupRatioMode := make(map[string]string, len(usableGroup))
-	for group := range allPricingRatios {
-		if _, ok := usableGroup[group]; !ok {
-			continue
-		}
-		resolved := ratio_setting.ResolveGroupRatio(userGroup, group)
-		groupRatio[group] = resolved.EffectiveRatio
-		baseGroupRatio[group] = resolved.PricingGroupRatio
-		groupRatioMode[group] = resolved.Mode
-	}
-	for group := range usableGroup {
+	capHint := len(usableGroup) + len(displayOnly)
+	groupRatio := make(map[string]float64, capHint)
+	baseGroupRatio := make(map[string]float64, capHint)
+	groupRatioMode := make(map[string]string, capHint)
+	for _, group := range slices.AppendSeq(displayOnly, maps.Keys(usableGroup)) {
 		if group == "auto" {
-			continue
-		}
-		if _, exists := groupRatio[group]; exists {
 			continue
 		}
 		resolved := ratio_setting.ResolveGroupRatio(userGroup, group)

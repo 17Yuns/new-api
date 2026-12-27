@@ -450,24 +450,6 @@ func UpdateOption(c *gin.Context) {
 		}
 		return
 	}
-	// Legacy TopupGroupRatio updates stay synchronized with user_group_setting.groups.
-	if option.Key == "TopupGroupRatio" {
-		userGroups := ratio_setting.GetUserGroupsCopy()
-		topupRatios := common.GetTopupGroupRatioCopy()
-		changed := false
-		for name, ratio := range topupRatios {
-			if cfg, ok := userGroups[name]; ok && cfg.TopupRatio != ratio {
-				cfg.TopupRatio = ratio
-				userGroups[name] = cfg
-				changed = true
-			}
-		}
-		if changed {
-			if encoded, marshalErr := common.Marshal(userGroups); marshalErr == nil {
-				_ = model.UpdateOption(ratio_setting.UserGroupOptionKey, string(encoded))
-			}
-		}
-	}
 	// 出于安全考虑只记录被修改的配置项名称，不记录配置值（可能含密钥等敏感信息）。
 	recordManageAudit(c, "option.update", map[string]any{
 		"key": option.Key,

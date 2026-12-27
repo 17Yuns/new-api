@@ -93,6 +93,9 @@ export const GroupRatioForm = memo(function GroupRatioForm({
   const values = useWatch({ control: form.control })
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const [guideOpen, setGuideOpen] = useState(false)
+  const [invalidUserRows, setInvalidUserRows] = useState(false)
+  const [invalidPricingRows, setInvalidPricingRows] = useState(false)
+  const invalidRows = invalidUserRows || invalidPricingRows
   const [section, setSection] = useState<GroupSettingsSection>('pricing')
 
   const handleFieldChange = useCallback(
@@ -130,7 +133,12 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             <HelpCircle className='mr-2 h-4 w-4' />
             {t('Usage guide')}
           </Button>
-          <Button variant='outline' size='sm' onClick={toggleEditMode}>
+          <Button
+            variant='outline'
+            size='sm'
+            onClick={toggleEditMode}
+            disabled={invalidRows}
+          >
             {editMode === 'visual' ? (
               <>
                 <Code2 className='mr-2 h-4 w-4' />
@@ -160,7 +168,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                 requestAnimationFrame(() => form.setFocus('MaxTokenAutoGroups'))
               }
             })}
-            disabled={isSaving}
+            disabled={isSaving || invalidRows}
           >
             {isSaving ? t('Saving...') : t('Save group settings')}
           </Button>
@@ -169,6 +177,8 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           <GroupRatioVisualEditor
             section={section}
             onSectionChange={setSection}
+            onInvalidUserRows={setInvalidUserRows}
+            onInvalidPricingRows={setInvalidPricingRows}
             userGroups={values.UserGroups ?? '{}'}
             groupRatio={values.GroupRatio ?? ''}
             topupGroupRatio={values.TopupGroupRatio ?? ''}

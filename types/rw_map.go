@@ -56,9 +56,15 @@ func (m *RWMap[K, V]) AddAll(other map[K]V) {
 func (m *RWMap[K, V]) ReplaceAll(other map[K]V) {
 	data := make(map[K]V, len(other))
 	maps.Copy(data, other)
+	m.Replace(data)
+}
+
+// Replace publishes the complete map in one step. The caller transfers
+// ownership and must not mutate the map afterwards.
+func (m *RWMap[K, V]) Replace(next map[K]V) {
 	m.mutex.Lock()
-	m.data = data
-	m.mutex.Unlock()
+	defer m.mutex.Unlock()
+	m.data = next
 }
 
 func (m *RWMap[K, V]) Clear() {

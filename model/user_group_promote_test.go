@@ -187,7 +187,7 @@ func TestAutoPromoteUserGroupDatabaseMatrix(t *testing.T) {
 
 func TestAutoPromoteDisabled(t *testing.T) {
 	truncateTables(t)
-	usePromotionRules(t, `{"default":{},"vip":{"auto_promote":{"enabled":false,"min_topup_amount":1}}}`)
+	usePromotionRules(t, `{"default":{"discount_ratio":1},"vip":{"discount_ratio":0.8,"auto_promote":{"enabled":false,"min_topup_amount":1}}}`)
 	common.QuotaPerUnit = 0
 	user := User{Username: "member", AffCode: "member", Group: "default", Status: common.UserStatusEnabled, UsedQuota: 250000}
 	require.NoError(t, DB.Create(&user).Error)
@@ -207,7 +207,7 @@ func TestAutoPromoteDisabled(t *testing.T) {
 
 func TestAutoPromoteUserGroupHooks(t *testing.T) {
 	truncateTables(t)
-	usePromotionRules(t, `{"default":{},"vip":{"auto_promote":{"enabled":true,"match_mode":"any",
+	usePromotionRules(t, `{"default":{"discount_ratio":1},"vip":{"discount_ratio":0.8,"auto_promote":{"enabled":true,"match_mode":"any",
 		"min_request_count":1,"min_used_quota":0.01,"min_aff_count":1,"min_topup_amount":5}}}`)
 	for _, name := range []string{"direct", "request", "batch", "invite", "manual",
 		PaymentProviderEpay, PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake} {
@@ -257,7 +257,7 @@ func TestAutoPromoteUserGroupHooks(t *testing.T) {
 
 func TestAutoPromoteUserGroupConcurrentCache(t *testing.T) {
 	truncateTables(t)
-	usePromotionRules(t, `{"default":{},"vip":{"auto_promote":{"enabled":true,"min_request_count":1}}}`)
+	usePromotionRules(t, `{"default":{"discount_ratio":1},"vip":{"discount_ratio":0.8,"auto_promote":{"enabled":true,"min_request_count":1}}}`)
 	// Exercise the Redis commands in process without requiring a TCP connection.
 	server := miniredis.RunT(t)
 	previous, enabled := common.RDB, common.RedisEnabled

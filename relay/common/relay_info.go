@@ -81,6 +81,11 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+type PreConsumeEstimate struct {
+	QuotaBeforeGroup float64
+	GroupRatio       float64
+}
+
 type RelayInfo struct {
 	TokenId           int
 	TokenKey          string
@@ -195,6 +200,10 @@ type RelayInfo struct {
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
 	ImageRequestCount     int
 	ImageQuotaBeforeGroup float64
+
+	// LegacyEstimate preserves the unrounded token or fixed-price estimate
+	// for group retries, including retries after a free initial group.
+	LegacyEstimate *PreConsumeEstimate
 
 	Request dto.Request
 
@@ -610,9 +619,9 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	//paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 
 	tokenGroup := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
-	// 当令牌分组为空时，表示使用用户分组
+	// Keep retries on the resolved pricing pool. Explicit auto stays auto.
 	if tokenGroup == "" {
-		tokenGroup = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		tokenGroup = common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	}
 
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)

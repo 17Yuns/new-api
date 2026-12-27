@@ -29,6 +29,9 @@ func CheckTopupGroupRatio(jsonStr string) error {
 	if err := UnmarshalJsonStr(jsonStr, &parsed); err != nil {
 		return err
 	}
+	if parsed == nil {
+		return fmt.Errorf("topup group ratios must be a JSON object")
+	}
 	for name, ratio := range parsed {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("topup group name cannot be empty")

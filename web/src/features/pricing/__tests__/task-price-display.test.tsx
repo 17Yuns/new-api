@@ -100,6 +100,19 @@ const model: PricingModel = {
 }
 const clients: QueryClient[] = []
 
+it('keeps an explicit zero group multiplier in the pricing breakdown', () => {
+  renderModelDetails(
+    {
+      ...model,
+      billing_expr: 'tier("standard", p * 2 + c * 8)',
+      billing_usage_schema: undefined,
+    },
+    0
+  )
+  expect(screen.getAllByText('0x').length).toBeGreaterThan(0)
+  expect(screen.queryByText('1x')).not.toBeInTheDocument()
+})
+
 it('shows nested task conditions and prices in detail and group tables without ambiguous log matches', () => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
   const client = new QueryClient({
@@ -621,7 +634,7 @@ it('switches provider group prices, localized conditions and examples, and shows
   expect(within(panel).getByText('$0.5')).toBeVisible()
 })
 
-function renderModelDetails(target: PricingModel) {
+function renderModelDetails(target: PricingModel, ratio = 2) {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { data: { groups: [] } } })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -631,8 +644,8 @@ function renderModelDetails(target: PricingModel) {
     <QueryClientProvider client={client}>
       <ModelDetailsContent
         model={target}
-        groupRatio={{ default: 2 }}
-        usableGroup={{ default: { desc: '', ratio: 2 } }}
+        groupRatio={{ default: ratio }}
+        usableGroup={{ default: { desc: '', ratio } }}
         endpointMap={{}}
         autoGroups={[]}
         priceRate={1}

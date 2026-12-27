@@ -15,9 +15,9 @@ func TestUserGroupBadgeAndAutoPromoteNormalization(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, UpdateUserGroupsFromMap(original)) })
 	label := strings.Repeat("星", 32)
 	groups, err := ValidateUserGroupsJSON(`{
-		"default":{"badge":{"style":" DEFAULT ","avatar_mode":"None","gradient_angle":90},"auto_promote":{"match_mode":"any"}},
-		"silver":{"auto_promote":{"enabled":true,"min_used_quota":0.1}},
-		"gold":{"badge":{"label":" `+label+` ","icon":" Crown ","style":" Gradient ","color":" #ABC ","gradient_from":"#ABCDEF","gradient_via":"#aBc","gradient_to":" #111 ","text_color":"#EEE","avatar_mode":" Ring "},
+		"default":{"discount_ratio":1,"badge":{"style":" DEFAULT ","avatar_mode":"None","gradient_angle":90},"auto_promote":{"match_mode":"any"}},
+		"silver":{"discount_ratio":0.9,"auto_promote":{"enabled":true,"min_used_quota":0.1}},
+		"gold":{"discount_ratio":0.8,"topup_ratio":0.95,"badge":{"label":" `+label+` ","icon":" Crown ","style":" Gradient ","color":" #ABC ","gradient_from":"#ABCDEF","gradient_via":"#aBc","gradient_to":" #111 ","text_color":"#EEE","avatar_mode":" Ring "},
 			"auto_promote":{"enabled":true,"priority":10000,"match_mode":" ANY ","min_topup_amount":1000000000,"allowed_source_groups":[" silver ","","silver","partner"]}}
 	}`, false)
 	require.NoError(t, err)
@@ -37,8 +37,10 @@ func TestUserGroupBadgeAndAutoPromoteNormalization(t *testing.T) {
 	require.NoError(t, UpdateUserGroupsFromMap(groups))
 	assert.True(t, HasActiveAutoPromoteRules())
 	assert.True(t, NeedsTopupAmountForAutoPromote())
+	assert.Equal(t, 0.95, common.GetTopupGroupRatio("gold"))
 	config, ok := GetUserGroupConfig(" gold ")
 	require.True(t, ok)
+	assert.Equal(t, 0.8, config.DiscountRatio)
 	assert.Equal(t, &badge, config.Badge)
 	assert.Equal(t, &rule, config.AutoPromote)
 	for _, cfg := range []UserGroupConfig{groups["gold"], config, GetUserGroupsCopy()["gold"]} {
@@ -93,12 +95,12 @@ func TestUserGroupBadgeAndAutoPromoteValidation(t *testing.T) {
 		{"auto_promote", `{"min_aff_count":-1}`},
 		{"auto_promote", `{"min_aff_count":1000000001}`},
 	} {
-		raw := `{"default":{},"gold":{"` + tc.field + `":` + tc.value + `}}`
+		raw := `{"default":{"discount_ratio":1},"gold":{"discount_ratio":0.8,"` + tc.field + `":` + tc.value + `}}`
 		_, err := ValidateUserGroupsJSON(raw, false)
-		assert.Error(t, err, raw)
+		assert.ErrorContains(t, err, tc.field, raw)
 	}
-	_, err := ValidateUserGroupsJSON(`{"default":{"auto_promote":{"enabled":true,"min_aff_count":1}}}`, false)
-	require.ErrorContains(t, err, "default")
+	_, err := ValidateUserGroupsJSON(`{"default":{"discount_ratio":1,"auto_promote":{"enabled":true,"min_aff_count":1}}}`, false)
+	require.ErrorContains(t, err, "auto_promote cannot be enabled for the default user group")
 	original := GetUserGroupsCopy()
 	t.Cleanup(func() { require.NoError(t, UpdateUserGroupsFromMap(original)) })
 	for _, cfg := range []UserGroupConfig{
@@ -113,10 +115,10 @@ func TestUserGroupBadgeAndAutoPromoteValidation(t *testing.T) {
 
 func TestEvaluateAutoPromote(t *testing.T) {
 	groups, err := ValidateUserGroupsJSON(`{
-		"default":{}, "partner":{},
-		"silver":{"auto_promote":{"enabled":true,"priority":1,"min_used_quota":0.07}},
-		"gold":{"auto_promote":{"enabled":true,"priority":2,"min_request_count":10,"min_topup_amount":5}},
-		"pro":{"auto_promote":{"enabled":true,"priority":3,"match_mode":"any","min_request_count":50,"min_aff_count":2,"allowed_source_groups":["gold","partner"]}}
+		"default":{"discount_ratio":1}, "partner":{"discount_ratio":1},
+		"silver":{"discount_ratio":0.9,"auto_promote":{"enabled":true,"priority":1,"min_used_quota":0.07}},
+		"gold":{"discount_ratio":0.8,"auto_promote":{"enabled":true,"priority":2,"min_request_count":10,"min_topup_amount":5}},
+		"pro":{"discount_ratio":0.7,"auto_promote":{"enabled":true,"priority":3,"match_mode":"any","min_request_count":50,"min_aff_count":2,"allowed_source_groups":["gold","partner"]}}
 	}`, false)
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -331,6 +333,17 @@ func TestValidateUserGroupsJSON(t *testing.T) {
 		require.NoError(t, UpdateGroupRatioByJSONString(origGroupRatio))
 	})
 	require.NoError(t, UpdateGroupRatioByJSONString(`{"default":1,"claude":1.3}`))
+
+	for _, input := range []string{`{"default":null}`, `{"default":{}}`, `{"default":{"discount_ratio":null}}`} {
+		_, err := ValidateUserGroupsJSON(input, true)
+		assert.Error(t, err, input)
+	}
+	_, err := ValidateUserGroupsJSON(`{"default":{"discount_ratio":0}}`, true)
+	require.NoError(t, err)
+	assert.Error(t, CheckGroupRatio(`{"default":null}`))
+	assert.Error(t, CheckGroupGroupRatio(`{"vip":{"default":null}}`))
+	assert.Error(t, CheckGroupGroupRatio(`{"vip":null}`))
+	assert.NoError(t, CheckGroupGroupRatio(`{"vip":{"default":0}}`))
 
 	tests := []struct {
 		name               string

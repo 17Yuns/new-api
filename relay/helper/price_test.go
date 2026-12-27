@@ -887,5 +887,12 @@ func TestSeparatedUserAndPricingGroupBillingFormula(t *testing.T) {
 		assert.Equal(t, ratio_setting.GroupRatioModeOverride, price.GroupRatioInfo.Mode)
 		assert.True(t, price.GroupRatioInfo.HasSpecialRatio)
 		assert.Equal(t, 900, price.QuotaToPreConsume)
+		held := &priceTestReservation{held: price.QuotaToPreConsume}
+		info.Billing = held
+		ctx.Set("auto_group", "claude")
+		info.PriceData.GroupRatioInfo = HandleGroupRatio(ctx, info)
+		require.Nil(t, service.PrepareTieredBillingForSelectedGroup(ctx, info))
+		assert.Equal(t, 1040, held.held)
+		assert.Equal(t, 1040, info.PriceData.QuotaToPreConsume)
 	})
 }

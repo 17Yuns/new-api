@@ -13,58 +13,47 @@ import (
 )
 
 func GetUserUsableGroups(userGroup string) map[string]string {
-	groupsCopy := setting.GetUserUsableGroupsCopy()
+	usable, _ := GetUserPricingGroups(userGroup)
+	return usable
+}
+
+// GetUserPricingGroups applies visibility rules once. Groups without a price
+// retain their display ratios but cannot grant access to models or routes.
+func GetUserPricingGroups(userGroup string) (groups map[string]string, displayOnly []string) {
+	groups = setting.GetUserUsableGroupsCopy()
 	if userGroup != "" {
-		removedBySpecial := make(map[string]struct{})
-		if specialSettings, ok := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup); ok {
-			// 处理兼容层特殊可用分组
-			for specialGroup, desc := range specialSettings {
-				if after, ok := strings.CutPrefix(specialGroup, "-:"); ok {
-					delete(groupsCopy, after)
-					removedBySpecial[after] = struct{}{}
-				} else if after, ok := strings.CutPrefix(specialGroup, "+:"); ok {
-					groupsCopy[after] = desc
-					delete(removedBySpecial, after)
-				} else {
-					groupsCopy[specialGroup] = desc
-					delete(removedBySpecial, specialGroup)
-				}
+		// Retain the legacy same-name pool only if it is still priced.
+		if _, exists := groups[userGroup]; !exists && ratio_setting.ContainsGroupRatio(userGroup) {
+			groups[userGroup] = "User group"
+		}
+		cfg, _ := ratio_setting.GetUserGroupConfig(userGroup)
+		for _, name := range append(cfg.ExtraPricingGroups, cfg.DefaultPricingGroup) {
+			if _, exists := groups[name]; !exists && name != "" {
+				groups[name] = setting.GetUsableGroupDescription(name)
 			}
 		}
 
-		userGroupCfg, hasUserGroupCfg := ratio_setting.GetUserGroupConfig(userGroup)
-		if hasUserGroupCfg {
-			for _, extra := range userGroupCfg.ExtraPricingGroups {
-				if _, exists := groupsCopy[extra]; !exists {
-					groupsCopy[extra] = setting.GetUsableGroupDescription(extra)
-				}
+		// Apply removals last, independent of the order of the rule map.
+		rules, _ := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup)
+		excluded := cfg.ExcludedPricingGroups
+		for key, desc := range rules {
+			if name, remove := strings.CutPrefix(key, "-:"); remove {
+				excluded = append(excluded, name)
+				continue
 			}
-			for _, excluded := range userGroupCfg.ExcludedPricingGroups {
-				delete(groupsCopy, excluded)
-			}
-			if userGroupCfg.DefaultPricingGroup != "" &&
-				ratio_setting.ContainsGroupRatio(userGroupCfg.DefaultPricingGroup) &&
-				!slices.Contains(userGroupCfg.ExcludedPricingGroups, userGroupCfg.DefaultPricingGroup) {
-				if _, removed := removedBySpecial[userGroupCfg.DefaultPricingGroup]; !removed {
-					if _, exists := groupsCopy[userGroupCfg.DefaultPricingGroup]; !exists {
-						groupsCopy[userGroupCfg.DefaultPricingGroup] = setting.GetUsableGroupDescription(userGroupCfg.DefaultPricingGroup)
-					}
-				}
-			}
+			groups[strings.TrimPrefix(key, "+:")] = desc
 		}
-
-		// 兼容旧配置：仅当同名分组本身是真实存在的定价分组且未被显式排除时，才默认允许使用。
-		if ratio_setting.ContainsGroupRatio(userGroup) {
-			excluded := hasUserGroupCfg && slices.Contains(userGroupCfg.ExcludedPricingGroups, userGroup)
-			_, removed := removedBySpecial[userGroup]
-			if !excluded && !removed {
-				if _, ok := groupsCopy[userGroup]; !ok {
-					groupsCopy[userGroup] = "User group"
-				}
-			}
+		for _, name := range excluded {
+			delete(groups, name)
 		}
 	}
-	return groupsCopy
+	for name := range groups {
+		if name != "auto" && !ratio_setting.ContainsGroupRatio(name) {
+			displayOnly = append(displayOnly, name)
+			delete(groups, name)
+		}
+	}
+	return groups, displayOnly
 }
 
 // ResolveDefaultPricingGroup returns the pricing group to route a request to

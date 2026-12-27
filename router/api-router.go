@@ -378,7 +378,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		userGroupRoute := apiRouter.Group("/user_group")
-		userGroupRoute.Use(middleware.AdminAuth())
+		userGroupRoute.Use(middleware.DisableCache(), middleware.AdminAuth())
 		{
 			userGroupRoute.GET("/", controller.GetAdminUserGroups)
 			userGroupRoute.POST("/evaluate", middleware.RootAuth(), controller.EvaluateUserGroupAutoPromote)

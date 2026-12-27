@@ -46,7 +46,7 @@ func TestEnsureUserGroupsBootstrappedLegacySafeAndIdempotent(t *testing.T) {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&Option{}, &User{}))
+	require.NoError(t, db.AutoMigrate(&Option{}, &User{}, &SystemTask{}))
 	DB = db
 	commonGroupCol = "`group`"
 
@@ -71,4 +71,39 @@ func TestEnsureUserGroupsBootstrappedLegacySafeAndIdempotent(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 0.8, vipCfgAfter.DiscountRatio)
 	assert.Equal(t, "default", vipCfgAfter.DefaultPricingGroup)
+
+	// A legacy replacement also resets omitted top-up ratios and survives reload.
+	require.NoError(t, UpdateOption("TopupGroupRatio", `{"default":1.1}`))
+	require.NoError(t, LoadOptionsFromDatabase())
+	assert.Equal(t, 1.1, common.GetTopupGroupRatio("default"))
+	assert.Equal(t, 1.0, common.GetTopupGroupRatio("vip"))
+	assert.Equal(t, 0.8, ratio_setting.GetUserGroupDiscountRatio("vip"))
+	assert.Error(t, UpdateOption("TopupGroupRatio", `{"not-a-member":2}`))
+	assert.Equal(t, 1.1, common.GetTopupGroupRatio("default"))
+	require.NoError(t, UpdateOptionsBulk(map[string]string{
+		"GroupRatio":                     `{"default":1,"new":1.3}`,
+		ratio_setting.UserGroupOptionKey: `{"default":{"discount_ratio":1},"vip":{"discount_ratio":0.8,"topup_ratio":0.7,"default_pricing_group":"new"}}`,
+	}))
+	assert.Equal(t, 1.04, ratio_setting.ResolveGroupRatio("vip", "new").EffectiveRatio)
+	assert.Error(t, UpdateOptionsBulk(map[string]string{
+		"GroupRatio":                     `{"default":1}`,
+		ratio_setting.UserGroupOptionKey: ratio_setting.UserGroups2JSONString(),
+	}))
+	assert.True(t, ratio_setting.ContainsGroupRatio("new"))
+	// Fail the second write. Neither the first row nor memory may change.
+	const callback = "test:fail_user_group_save"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if row, ok := tx.Statement.Dest.(*Option); ok && row.Key == ratio_setting.UserGroupOptionKey {
+			tx.AddError(gorm.ErrInvalidTransaction)
+		}
+	}))
+	assert.ErrorIs(t, UpdateOption("TopupGroupRatio", `{"vip":0.4}`), gorm.ErrInvalidTransaction)
+	assert.Equal(t, 0.7, common.GetTopupGroupRatio("vip"))
+	var legacy Option
+	require.NoError(t, db.Where(Option{Key: "TopupGroupRatio"}).Take(&legacy).Error)
+	assert.JSONEq(t, `{"default":1,"vip":0.7}`, legacy.Value)
+	require.NoError(t, db.Callback().Update().Remove(callback))
+	require.NoError(t, db.Migrator().DropTable(&Option{}))
+	assert.Error(t, UpdateOption("GroupRatio", `{"default":10}`))
+	assert.Equal(t, 1.0, ratio_setting.GetGroupRatio("default"))
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -152,11 +153,14 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 	})
 
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"claude":1.3,"claude_private":1.5}`))
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","claude":"Claude","unmapped_pool":"Unmapped pool"}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{
+		"default":"Default","claude":"Claude","auto":"Auto",
+		"unmapped_pool":"Unmapped pool","deleted":"Old pool","hidden":"Excluded pool"
+	}`))
 	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
 	require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(`{
 		"default":{"description":"Default tier","discount_ratio":1,"topup_ratio":1,"default_pricing_group":"default"},
-		"vip":{"description":"VIP tier","discount_ratio":0.8,"topup_ratio":0.95,"default_pricing_group":"claude","extra_pricing_groups":["claude_private"],
+		"vip":{"description":"VIP tier","discount_ratio":0.8,"topup_ratio":0.95,"default_pricing_group":"claude","extra_pricing_groups":["claude_private"],"excluded_pricing_groups":["hidden"],
 			"badge":{"label":"VIP","icon":"Crown","color":"#ABC"},"auto_promote":{"enabled":true,"priority":5,"min_aff_count":2}}
 	}`))
 
@@ -215,8 +219,27 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 	vipUsable := service.GetUserUsableGroups("vip")
 	assert.Contains(t, vipUsable, "claude_private")
 	assert.NotContains(t, vipUsable, "vip")
+	assert.NotContains(t, vipUsable, "deleted")
+	assert.NotContains(t, vipUsable, "unmapped_pool")
+	assert.Contains(t, vipUsable, "auto")
 	defaultUsable := service.GetUserUsableGroups("default")
 	assert.NotContains(t, defaultUsable, "claude_private")
+
+	// Model discovery and subsequent attempts must stay on the selected pool.
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "vip")
+	list, err := getModelListGroups(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"claude"}, list.ownerGroups)
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "claude_private")
+	list, err = getModelListGroups(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, list.tokenGroup)
+	assert.Equal(t, []string{"claude_private"}, list.ownerGroups)
+	assert.Equal(t, "claude_private", relaycommon.GenRelayInfoOpenAI(ctx, nil).TokenGroup)
+	common.SetContextKey(ctx, constant.ContextKeyTokenGroup, "auto")
+	assert.Equal(t, "auto", relaycommon.GenRelayInfoOpenAI(ctx, nil).TokenGroup)
 
 	// 4. /api/pricing reflects effective group ratio 1.04 (0.8 x 1.3) and exposes breakdown.
 	db := setupModelListControllerTestDB(t)
@@ -237,6 +260,8 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 		Success            bool               `json:"success"`
 		GroupRatio         map[string]float64 `json:"group_ratio"`
 		BaseGroupRatio     map[string]float64 `json:"base_group_ratio"`
+		GroupRatioMode     map[string]string  `json:"group_ratio_mode"`
+		UsableGroup        map[string]string  `json:"usable_group"`
 		UserGroup          string             `json:"user_group"`
 		UserGroupDiscount  float64            `json:"user_group_discount"`
 		UserGroupTopupRate float64            `json:"user_group_topup_ratio"`
@@ -246,8 +271,17 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 	assert.Equal(t, 1.04, pricingResp.GroupRatio["claude"])
 	assert.Equal(t, 1.3, pricingResp.BaseGroupRatio["claude"])
 	assert.Equal(t, 0.8, pricingResp.GroupRatio["default"])
-	assert.Equal(t, 0.8, pricingResp.GroupRatio["unmapped_pool"])
-	assert.Equal(t, 1.0, pricingResp.BaseGroupRatio["unmapped_pool"])
+	assert.Equal(t, vipUsable, pricingResp.UsableGroup)
+	for _, name := range []string{"unmapped_pool", "deleted"} {
+		assert.Equal(t, 0.8, pricingResp.GroupRatio[name])
+		assert.Equal(t, 1.0, pricingResp.BaseGroupRatio[name])
+		assert.Equal(t, ratio_setting.GroupRatioModeMultiply, pricingResp.GroupRatioMode[name])
+	}
+	for _, name := range []string{"auto", "hidden"} {
+		assert.NotContains(t, pricingResp.GroupRatio, name)
+		assert.NotContains(t, pricingResp.BaseGroupRatio, name)
+		assert.NotContains(t, pricingResp.GroupRatioMode, name)
+	}
 	assert.Equal(t, "vip", pricingResp.UserGroup)
 	assert.Equal(t, 0.8, pricingResp.UserGroupDiscount)
 	assert.Equal(t, 0.95, pricingResp.UserGroupTopupRate)

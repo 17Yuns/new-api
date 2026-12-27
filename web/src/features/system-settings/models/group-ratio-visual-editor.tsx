@@ -125,6 +125,7 @@ type UserGroupConfigJson = {
 }
 
 type UserGroupRow = {
+  isDefault: boolean
   _id: string
   name: string
   description: string
@@ -138,6 +139,8 @@ type UserGroupRow = {
 }
 
 type GroupRatioVisualEditorProps = {
+  onInvalidUserRows?: (invalid: boolean) => void
+  onInvalidPricingRows?: (invalid: boolean) => void
   section: GroupSettingsSection
   onSectionChange: (section: GroupSettingsSection) => void
   defaultUseAutoGroupField: ReactNode
@@ -189,6 +192,16 @@ let groupPricingIdCounter = 0
 function createGroupPricingId() {
   groupPricingIdCounter += 1
   return `gpr_${groupPricingIdCounter}`
+}
+
+function validGroupRatio(value: string, positive = false): boolean {
+  const ratio = Number(value)
+  return (
+    value.trim() !== '' &&
+    Number.isFinite(ratio) &&
+    ratio <= 1000 &&
+    (positive ? ratio > 0 : ratio >= 0)
+  )
 }
 
 function normalizeRatio(value: unknown): number {
@@ -248,6 +261,7 @@ function buildUserGroupRows(
       cfg.topup_ratio ?? (Object.hasOwn(topupMap, name) ? topupMap[name] : 1)
     return {
       _id: createUserGroupRowId(),
+      isDefault: name === 'default',
       name,
       description: String(cfg.description ?? ''),
       discountRatio: String(normalizeRatio(cfg.discount_ratio ?? 1)),
@@ -373,6 +387,17 @@ function serializeAutoPromoteField(
   }
 }
 
+function duplicateGroupNames(rows: { name: string }[]): string[] {
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const row of rows) {
+    const name = row.name.trim()
+    if (name && seen.has(name)) duplicates.add(name)
+    seen.add(name)
+  }
+  return [...duplicates]
+}
+
 function serializeUserGroupRows(rows: UserGroupRow[]) {
   const userGroups: Record<string, UserGroupConfigJson> = {}
   const topupGroupRatio: Record<string, number> = {}
@@ -424,9 +449,9 @@ function buildGroupPricingRows(
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const iconMap = parseUsableMap(groupIcons)
-  const names = new Set([...Object.keys(ratioMap), ...Object.keys(usableMap)])
+  const names = Object.keys(ratioMap)
 
-  return [...names].map((name) => ({
+  return names.map((name) => ({
     _id: createGroupPricingId(),
     name,
     icon: String(iconMap[name] ?? ''),
@@ -436,10 +461,17 @@ function buildGroupPricingRows(
   }))
 }
 
-function serializeGroupPricingRows(rows: GroupPricingRow[]) {
+function serializeGroupPricingRows(
+  rows: GroupPricingRow[],
+  autoDescription?: string,
+  autoIcon?: string
+) {
   const groupRatio: Record<string, number> = {}
   const userUsableGroups: Record<string, string> = {}
   const groupIcons: Record<string, string> = {}
+  // Auto controls routing and is not a separately priced pool.
+  if (autoDescription !== undefined) userUsableGroups.auto = autoDescription
+  if (autoIcon !== undefined) groupIcons.auto = autoIcon
 
   for (const row of rows) {
     const name = row.name.trim()
@@ -461,8 +493,12 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   }
 }
 
-function groupPricingSignature(rows: GroupPricingRow[]): string {
-  const serialized = serializeGroupPricingRows(rows)
+function groupPricingSignature(
+  rows: GroupPricingRow[],
+  autoDescription?: string,
+  autoIcon?: string
+): string {
+  const serialized = serializeGroupPricingRows(rows, autoDescription, autoIcon)
   return JSON.stringify({
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
@@ -658,6 +694,8 @@ function GroupNameSelect(props: GroupNameSelectProps) {
 export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   section,
   onSectionChange,
+  onInvalidUserRows,
+  onInvalidPricingRows,
   defaultUseAutoGroupField,
   userGroups = '{}',
   groupRatio,
@@ -692,13 +730,11 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
   const registry = useMemo<RegistryEntry[]>(() => {
     const ratioMap = parseRatioMap(groupRatio)
-    const usableMap = parseUsableMap(userUsableGroups)
-    const names = new Set([...Object.keys(ratioMap), ...Object.keys(usableMap)])
-    return [...names].map((name) => ({
+    return Object.keys(ratioMap).map((name) => ({
       name,
       ratio: normalizeRatio(ratioMap[name]),
     }))
-  }, [groupRatio, userUsableGroups])
+  }, [groupRatio])
 
   const registryNames = useMemo(
     () => registry.map((entry) => entry.name),
@@ -772,6 +808,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       </div>
       <TabsContent value='user-groups' keepMounted>
         <UserGroupsTable
+          onInvalidRows={onInvalidUserRows}
           userGroups={userGroups}
           topupGroupRatio={topupGroupRatio}
           pricingGroupNames={registryNames}
@@ -780,6 +817,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       </TabsContent>
       <TabsContent value='pricing' keepMounted>
         <GroupPricingTable
+          onInvalidRows={onInvalidPricingRows}
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
           groupIcons={groupIcons}
@@ -888,6 +926,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 })
 
 type UserGroupsTableProps = {
+  onInvalidRows?: (invalid: boolean) => void
   userGroups: string
   topupGroupRatio: string
   pricingGroupNames: string[]
@@ -923,6 +962,7 @@ function formatAutoPromoteSummary(
 }
 
 function UserGroupsTable({
+  onInvalidRows,
   userGroups,
   topupGroupRatio,
   pricingGroupNames,
@@ -952,11 +992,20 @@ function UserGroupsTable({
   const emitRows = useCallback(
     (nextRows: UserGroupRow[]) => {
       setRows(nextRows)
+      const invalid =
+        nextRows.some(
+          (row) =>
+            !row.name.trim() ||
+            !validGroupRatio(row.discountRatio) ||
+            !validGroupRatio(row.topupRatio, true)
+        ) || duplicateGroupNames(nextRows).length > 0
+      onInvalidRows?.(invalid)
+      if (invalid) return
       const serialized = serializeUserGroupRows(nextRows)
       onChange('UserGroups', serialized.UserGroups)
       onChange('TopupGroupRatio', serialized.TopupGroupRatio)
     },
-    [onChange]
+    [onChange, onInvalidRows]
   )
 
   const updateRow = useCallback(
@@ -1033,6 +1082,7 @@ function UserGroupsTable({
       ...rows,
       {
         _id: createUserGroupRowId(),
+        isDefault: false,
         name,
         description: '',
         discountRatio: '1',
@@ -1053,17 +1103,7 @@ function UserGroupsTable({
     [emitRows, rows]
   )
 
-  const duplicateNames = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const row of rows) {
-      const name = row.name.trim()
-      if (!name) continue
-      counts.set(name, (counts.get(name) ?? 0) + 1)
-    }
-    return [...counts.entries()]
-      .filter(([, count]) => count > 1)
-      .map(([name]) => name)
-  }, [rows])
+  const duplicateNames = useMemo(() => duplicateGroupNames(rows), [rows])
 
   const allUserGroupNames = useMemo(
     () => rows.map((row) => row.name.trim()).filter(Boolean),
@@ -1174,12 +1214,15 @@ function UserGroupsTable({
                 cell: (row) => (
                   <Input
                     value={row.name}
-                    disabled={row.name === 'default'}
+                    disabled={row.isDefault}
                     aria-label={t('User group name')}
                     onChange={(event) =>
                       updateRow(row._id, 'name', event.target.value)
                     }
-                    aria-invalid={duplicateNames.includes(row.name.trim())}
+                    aria-invalid={
+                      !row.name.trim() ||
+                      duplicateNames.includes(row.name.trim())
+                    }
                   />
                 ),
               },
@@ -1233,6 +1276,7 @@ function UserGroupsTable({
                     min={0}
                     step={0.0001}
                     value={row.discountRatio}
+                    aria-invalid={!validGroupRatio(row.discountRatio)}
                     aria-label={t('Discount ratio')}
                     onChange={(event) =>
                       updateRow(row._id, 'discountRatio', event.target.value)
@@ -1250,6 +1294,7 @@ function UserGroupsTable({
                     min={0.0001}
                     step={0.0001}
                     value={row.topupRatio}
+                    aria-invalid={!validGroupRatio(row.topupRatio, true)}
                     aria-label={t('Top-up ratio')}
                     onChange={(event) =>
                       updateRow(row._id, 'topupRatio', event.target.value)
@@ -1291,7 +1336,7 @@ function UserGroupsTable({
                       type='button'
                       variant='outline'
                       size='sm'
-                      disabled={row.name === 'default'}
+                      disabled={row.isDefault}
                       aria-label={`${t('Configure auto-promotion')}: ${row.name || t('User group name')}`}
                       onClick={() => openConfigSheet(row._id, 'promote')}
                       className={cn(
@@ -1317,12 +1362,12 @@ function UserGroupsTable({
                               : 'text-muted-foreground'
                           )}
                         >
-                          {row.name === 'default'
+                          {row.isDefault
                             ? t('Base tier')
                             : (summary ?? t('Disabled'))}
                         </span>
                       </span>
-                      {row.name !== 'default' && (
+                      {!row.isDefault && (
                         <ChevronDown
                           className='text-muted-foreground/60 size-3 shrink-0'
                           aria-hidden='true'
@@ -1357,7 +1402,7 @@ function UserGroupsTable({
                     <Button
                       variant='ghost'
                       size='sm'
-                      disabled={row.name === 'default'}
+                      disabled={row.isDefault}
                       onClick={() => removeRow(row._id)}
                       aria-label={t('Delete')}
                     >
@@ -1402,6 +1447,7 @@ function UserGroupsTable({
 }
 
 type GroupPricingTableProps = {
+  onInvalidRows?: (invalid: boolean) => void
   groupRatio: string
   userUsableGroups: string
   groupIcons: string
@@ -1410,6 +1456,7 @@ type GroupPricingTableProps = {
 }
 
 function GroupPricingTable({
+  onInvalidRows,
   groupRatio,
   userUsableGroups,
   groupIcons,
@@ -1422,6 +1469,8 @@ function GroupPricingTable({
     buildGroupPricingRows(groupRatio, userUsableGroups, groupIcons)
   )
 
+  const autoDescription = parseUsableMap(userUsableGroups).auto
+  const autoIcon = parseUsableMap(groupIcons).auto
   const incomingSignature = sourceGroupPricingSignature(
     groupRatio,
     userUsableGroups,
@@ -1430,7 +1479,10 @@ function GroupPricingTable({
   const [prevSignature, setPrevSignature] = useState(incomingSignature)
   if (prevSignature !== incomingSignature) {
     setPrevSignature(incomingSignature)
-    if (groupPricingSignature(rows) !== incomingSignature) {
+    if (
+      groupPricingSignature(rows, autoDescription, autoIcon) !==
+      incomingSignature
+    ) {
       setRows(buildGroupPricingRows(groupRatio, userUsableGroups, groupIcons))
     }
   }
@@ -1438,12 +1490,22 @@ function GroupPricingTable({
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
       setRows(nextRows)
-      const serialized = serializeGroupPricingRows(nextRows)
+      const invalid =
+        nextRows.some(
+          (row) => !row.name.trim() || !validGroupRatio(row.ratio)
+        ) || duplicateGroupNames(nextRows).length > 0
+      onInvalidRows?.(invalid)
+      if (invalid) return
+      const serialized = serializeGroupPricingRows(
+        nextRows,
+        autoDescription,
+        autoIcon
+      )
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
       onChange('GroupIcons', serialized.GroupIcons)
     },
-    [onChange]
+    [onChange, onInvalidRows, autoDescription, autoIcon]
   )
 
   const updateRow = useCallback(
@@ -1488,17 +1550,7 @@ function GroupPricingTable({
     [emitRows, rows]
   )
 
-  const duplicateNames = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const row of rows) {
-      const name = row.name.trim()
-      if (!name) continue
-      counts.set(name, (counts.get(name) ?? 0) + 1)
-    }
-    return [...counts.entries()]
-      .filter(([, count]) => count > 1)
-      .map(([name]) => name)
-  }, [rows])
+  const duplicateNames = useMemo(() => duplicateGroupNames(rows), [rows])
 
   const query = search.trim().toLowerCase()
   const visibleRows = rows.filter(
@@ -1589,7 +1641,10 @@ function GroupPricingTable({
                     onChange={(event) =>
                       updateRow(row._id, 'name', event.target.value)
                     }
-                    aria-invalid={duplicateNames.includes(row.name.trim())}
+                    aria-invalid={
+                      !row.name.trim() ||
+                      duplicateNames.includes(row.name.trim())
+                    }
                   />
                 ),
               },
@@ -1615,6 +1670,7 @@ function GroupPricingTable({
                     min={0}
                     step={0.0001}
                     value={row.ratio}
+                    aria-invalid={!validGroupRatio(row.ratio)}
                     aria-label={t('Ratio')}
                     onChange={(event) =>
                       updateRow(row._id, 'ratio', event.target.value)

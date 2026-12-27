@@ -417,22 +417,20 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	if bc := task.PrivateData.BillingContext; bc != nil && (bc.GroupRatio > 0 || bc.GroupRatioMode != "") {
 		finalGroupRatio = bc.GroupRatio
 	} else {
-		userGroup := ""
-		if user, err := model.GetUserById(task.UserId, false); err == nil {
-			userGroup = user.Group
+		// Preserve the original reservation when the historical rate cannot
+		// be resolved. A lookup failure is not a full-price membership.
+		user, err := model.GetUserById(task.UserId, false)
+		if err != nil || user == nil {
+			return false
 		}
 		group := task.Group
 		if group == "" {
-			if resolved, ok := ResolveDefaultPricingGroup(userGroup); ok {
-				group = resolved
-			} else {
-				group = userGroup
-			}
+			group, _ = ResolveDefaultPricingGroup(user.Group)
 		}
-		if group == "" {
+		if group == "" || !ratio_setting.ContainsGroupRatio(group) {
 			return false
 		}
-		finalGroupRatio = ratio_setting.ResolveGroupRatio(userGroup, group).EffectiveRatio
+		finalGroupRatio = ratio_setting.ResolveGroupRatio(user.Group, group).EffectiveRatio
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

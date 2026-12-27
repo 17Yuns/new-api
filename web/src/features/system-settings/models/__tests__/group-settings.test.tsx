@@ -96,6 +96,97 @@ describe('group settings workspace', () => {
       .getState()
       .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
   })
+
+  it('requires an explicit zero to make a discount free', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+    await user.click(screen.getByRole('tab', { name: 'User groups' }))
+    const discount = screen.getAllByRole('spinbutton', {
+      name: 'Discount ratio',
+    })[1]
+    const save = screen.getByRole('button', { name: 'Save group settings' })
+    await user.clear(discount)
+    expect(save).toBeDisabled()
+    await user.type(discount, '0')
+    await user.click(save)
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(
+      JSON.parse(onSave.mock.calls[0][0].UserGroups ?? '{}').vip.discount_ratio
+    ).toBe(0)
+  })
+
+  it('does not recreate removed pricing pools or assign a price to Auto when editing pricing', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(
+      <Fixture
+        initial={{
+          UserUsableGroups:
+            '{"default":"Standard","auto":"Auto","removed":"Old"}',
+        }}
+        onSave={onSave}
+      />
+    )
+    await user.click(screen.getByRole('button', { name: 'Add group' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    const saved = onSave.mock.calls[0][0]
+    expect(JSON.parse(saved.GroupRatio)).toEqual({
+      group_1: 1,
+      default: 1,
+      vip: 0.8,
+    })
+    expect(JSON.parse(saved.UserUsableGroups)).toMatchObject({ auto: 'Auto' })
+  })
+
+  it('keeps pricing group duplicates editable and prevents overwriting the existing price', async () => {
+    const user = userEvent.setup()
+    render(<Fixture />)
+    const name = screen.getAllByRole('textbox', { name: 'Group name' })[1]
+    await user.clear(name)
+    await user.type(name, 'default')
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    expect(
+      screen.getByRole('button', { name: 'Save group settings' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Switch to JSON' })
+    ).toBeDisabled()
+    await user.type(name, '-2')
+    expect(
+      screen.getByRole('button', { name: 'Save group settings' })
+    ).toBeEnabled()
+  })
+
+  it('allows correcting a duplicate default name and blocks saving duplicate memberships', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+    await user.click(screen.getByRole('tab', { name: 'User groups' }))
+    const [original, name] = screen.getAllByRole('textbox', {
+      name: 'User group name',
+    })
+    expect(original).toBeDisabled()
+    await user.clear(name)
+    await user.type(name, 'default')
+    expect(name).toBeEnabled()
+    expect(name).toHaveAttribute('aria-invalid', 'true')
+    const save = screen.getByRole('button', { name: 'Save group settings' })
+    expect(save).toBeDisabled()
+    await user.clear(name)
+    await user.type(name, 'gold')
+    await user.click(save)
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(
+      JSON.parse(onSave.mock.calls[0][0].UserGroups ?? '{}')
+    ).toMatchObject({
+      default: { discount_ratio: 1 },
+      gold: { discount_ratio: 0.8 },
+    })
+  })
   it('filters by description and clears search without discarding edits', async () => {
     const user = userEvent.setup()
     render(<Fixture />)

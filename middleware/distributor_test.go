@@ -329,6 +329,47 @@ func TestTokenModelLimitAllowsExemptAtNameByFullName(t *testing.T) {
 	assert.False(t, TokenModelLimitAllows(baseOnly, "opaque@sha256:deadbeef"))
 }
 
+func TestPlaygroundResolvesMembershipToAllowedPricingPool(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	originalUsers := ratio_setting.UserGroups2JSONString()
+	originalPricing := ratio_setting.GroupRatio2JSONString()
+	originalUsable := setting.UserUsableGroups2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(originalUsers))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalPricing))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalUsable))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"claude":1.3}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP","removed":"Old pool"}`))
+	require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(`{"default":{"discount_ratio":1},"vip":{"discount_ratio":0.8,"default_pricing_group":"claude","excluded_pricing_groups":["vip"]}}`))
+	channel := &model.Channel{Group: "claude", Models: "online", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Key: "routing-test"}
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, channel.AddAbilities(db))
+	common.MemoryCacheEnabled = false
+	router := gin.New()
+	const path = "/pg/chat/completions"
+	router.POST(path, func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "vip")
+	}, Distribute(), func(c *gin.Context) {
+		assert.Equal(t, "claude", common.GetContextKeyString(c, constant.ContextKeyUsingGroup))
+		c.Status(http.StatusNoContent)
+	})
+	for _, tc := range []struct {
+		group  string
+		status int
+	}{
+		{"", http.StatusNoContent}, {"claude", http.StatusNoContent}, {"vip", http.StatusForbidden}, {"removed", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(fmt.Sprintf(`{"model":"online","group":%q}`, tc.group)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		assert.Equal(t, tc.status, rec.Code, tc.group)
+	}
+}
+
 func TestDistributeModelAvailability(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	autoGroups := setting.AutoGroups2JsonString()

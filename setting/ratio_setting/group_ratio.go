@@ -68,6 +68,9 @@ func GroupRatio2JSONString() string {
 }
 
 func UpdateGroupRatioByJSONString(jsonStr string) error {
+	if err := CheckGroupRatio(jsonStr); err != nil {
+		return err
+	}
 	return types.LoadFromJsonString(groupRatioMap, jsonStr)
 }
 
@@ -97,20 +100,26 @@ func GroupGroupRatio2JSONString() string {
 }
 
 func UpdateGroupGroupRatioByJSONString(jsonStr string) error {
+	if err := CheckGroupGroupRatio(jsonStr); err != nil {
+		return err
+	}
 	return types.LoadFromJsonString(groupGroupRatioMap, jsonStr)
 }
 
 func CheckGroupRatio(jsonStr string) error {
-	checkGroupRatio := make(map[string]float64)
+	var checkGroupRatio map[string]*float64
 	if err := common.UnmarshalJsonStr(jsonStr, &checkGroupRatio); err != nil {
 		return err
+	}
+	if checkGroupRatio == nil {
+		return errors.New("pricing groups must be a JSON object")
 	}
 	for name, ratio := range checkGroupRatio {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" {
 			return errors.New("pricing group name cannot be empty")
 		}
-		if !isValidNonNegativeRatio(ratio) {
+		if ratio == nil || !isValidNonNegativeRatio(*ratio) {
 			return fmt.Errorf("group ratio must be between 0 and %g: %s", MaxGroupRatioValue, name)
 		}
 	}
@@ -118,11 +127,17 @@ func CheckGroupRatio(jsonStr string) error {
 }
 
 func CheckGroupGroupRatio(jsonStr string) error {
-	nested := make(map[string]map[string]float64)
+	var nested map[string]map[string]*float64
 	if err := common.UnmarshalJsonStr(jsonStr, &nested); err != nil {
 		return err
 	}
+	if nested == nil {
+		return errors.New("group override rules must be a JSON object")
+	}
 	for userGroup, targets := range nested {
+		if targets == nil {
+			return fmt.Errorf("override rules for %s must be a JSON object", userGroup)
+		}
 		if strings.TrimSpace(userGroup) == "" {
 			return errors.New("user group name cannot be empty in group override rules")
 		}
@@ -130,7 +145,7 @@ func CheckGroupGroupRatio(jsonStr string) error {
 			if strings.TrimSpace(pricingGroup) == "" {
 				return fmt.Errorf("pricing group name cannot be empty for user group %s", userGroup)
 			}
-			if !isValidNonNegativeRatio(ratio) {
+			if ratio == nil || !isValidNonNegativeRatio(*ratio) {
 				return fmt.Errorf("override ratio must be between 0 and %g: %s -> %s", MaxGroupRatioValue, userGroup, pricingGroup)
 			}
 		}

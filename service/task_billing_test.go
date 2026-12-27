@@ -1138,6 +1138,28 @@ func TestRecalculate_ZeroDelta(t *testing.T) {
 	assert.Equal(t, int64(0), countLogs(t))
 }
 
+func TestTaskTokenRecalculationRespectsFrozenFreeGroup(t *testing.T) {
+	truncate(t)
+	previous := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previous)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"test-model":1}`))
+	seedUser(t, 13, 10_000)
+	task := makeTask(13, 0, 500, 0, BillingSourceWallet, 0)
+	bc := task.PrivateData.BillingContext
+	bc.GroupRatio = 0
+	bc.GroupRatioMode = ratio_setting.GroupRatioModeOverride
+	require.NoError(t, model.DB.Create(task).Error)
+	var saved model.Task
+	require.NoError(t, model.DB.First(&saved, task.ID).Error)
+	require.True(t, RecalculateTaskQuotaByTokens(t.Context(), &saved, 125))
+	assert.Zero(t, saved.Quota)
+	assert.Equal(t, 10_500, getUserQuota(t, 13))
+	legacy := makeTask(99, 0, 200, 0, BillingSourceWallet, 0)
+	legacy.PrivateData.BillingContext = nil
+	assert.False(t, RecalculateTaskQuotaByTokens(t.Context(), legacy, 125))
+	assert.Equal(t, 200, legacy.Quota)
+}
+
 func TestRecalculate_ActualQuotaZero(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
