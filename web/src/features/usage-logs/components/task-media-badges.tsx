@@ -19,23 +19,29 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
+import { cn } from '@/lib/utils'
 
 import { taskMediaTypeMapper } from '../lib/mappers'
 import type { TaskLog } from '../types'
 
-export function TaskMediaBadges({ log }: { log: TaskLog }) {
+export function TaskMediaBadges(props: { log: TaskLog; className?: string }) {
   const { t } = useTranslation()
-  const mediaType = log.media_type || 'other'
+  const mediaType = props.log.media_type || 'other'
 
   return (
-    <span className='inline-flex flex-wrap items-center gap-1'>
+    <span
+      className={cn(
+        'inline-flex flex-wrap items-center gap-1',
+        props.className
+      )}
+    >
       <StatusBadge
         label={t(taskMediaTypeMapper.getLabel(mediaType, 'Other'))}
         variant={taskMediaTypeMapper.getVariant(mediaType)}
         size='sm'
         copyable={false}
       />
-      {log.sync && (
+      {props.log.sync && (
         <StatusBadge
           label={t('Sync')}
           variant='neutral'

@@ -55,8 +55,32 @@ afterEach(() => {
 
 async function renderUsers(initialEntry = '/users/') {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'image', 'premium'] } }
+    if (url === '/api/user_group/') {
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              name: 'default',
+              discount_ratio: 1,
+              topup_ratio: 1,
+              default_pricing_group: 'default',
+            },
+            {
+              name: 'image',
+              discount_ratio: 1,
+              topup_ratio: 1,
+              default_pricing_group: 'default',
+            },
+            {
+              name: 'premium',
+              discount_ratio: 0.8,
+              topup_ratio: 1,
+              default_pricing_group: 'default',
+            },
+          ],
+        },
+      }
     }
     return {
       data: {

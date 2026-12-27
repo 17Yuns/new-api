@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -11,15 +12,69 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type AdminUserGroupItem struct {
+	Name                  string   `json:"name"`
+	Description           string   `json:"description"`
+	DiscountRatio         float64  `json:"discount_ratio"`
+	TopupRatio            float64  `json:"topup_ratio"`
+	DefaultPricingGroup   string   `json:"default_pricing_group"`
+	ExtraPricingGroups    []string `json:"extra_pricing_groups,omitempty"`
+	ExcludedPricingGroups []string `json:"excluded_pricing_groups,omitempty"`
+}
+
 func GetGroups(c *gin.Context) {
-	groupNames := make([]string, 0)
-	for groupName := range ratio_setting.GetGroupRatioCopy() {
+	raw := ratio_setting.GetGroupRatioCopy()
+	groupNames := make([]string, 0, len(raw))
+	for groupName := range raw {
 		groupNames = append(groupNames, groupName)
 	}
+	slices.Sort(groupNames)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data":    groupNames,
+	})
+}
+
+func GetAdminUserGroups(c *gin.Context) {
+	groupsMap := ratio_setting.GetUserGroupsCopy()
+	names := make([]string, 0, len(groupsMap))
+	for name := range groupsMap {
+		names = append(names, name)
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		if a == "default" && b != "default" {
+			return -1
+		}
+		if b == "default" && a != "default" {
+			return 1
+		}
+		if a < b {
+			return -1
+		}
+		if a > b {
+			return 1
+		}
+		return 0
+	})
+
+	items := make([]AdminUserGroupItem, 0, len(names))
+	for _, name := range names {
+		cfg := groupsMap[name]
+		items = append(items, AdminUserGroupItem{
+			Name:                  name,
+			Description:           cfg.Description,
+			DiscountRatio:         cfg.DiscountRatio,
+			TopupRatio:            cfg.TopupRatio,
+			DefaultPricingGroup:   cfg.DefaultPricingGroup,
+			ExtraPricingGroups:    cfg.ExtraPricingGroups,
+			ExcludedPricingGroups: cfg.ExcludedPricingGroups,
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    items,
 	})
 }
 
@@ -33,11 +88,16 @@ func GetUserGroups(c *gin.Context) {
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
 	groupIcons := setting.GetGroupIconsCopy()
 	for groupName := range ratio_setting.GetGroupRatioCopy() {
-		// UserUsableGroups contains the groups that the user can use
+		// UserUsableGroups contains the pricing groups that the user can use
 		if desc, ok := userUsableGroups[groupName]; ok {
+			resolved := ratio_setting.ResolveGroupRatio(userGroup, groupName)
 			entry := map[string]any{
-				"ratio": service.GetUserGroupRatio(userGroup, groupName),
-				"desc":  desc,
+				"ratio":               resolved.EffectiveRatio,
+				"base_ratio":          resolved.PricingGroupRatio,
+				"user_discount_ratio": resolved.UserGroupDiscount,
+				"is_override":         resolved.HasSpecialRatio,
+				"ratio_mode":          resolved.Mode,
+				"desc":                desc,
 			}
 			if icon := groupIcons[groupName]; icon != "" {
 				entry["icon"] = icon

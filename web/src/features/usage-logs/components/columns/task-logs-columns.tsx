@@ -33,6 +33,7 @@ import { cn } from '@/lib/utils'
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
 import type { TaskLog } from '../../types'
 import { TaskDetailsDialog } from '../dialogs/task-details-dialog'
+import { ModelBadge } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
 import { TaskArtifactsCell } from '../task-artifacts'
 import { TaskMediaBadges } from '../task-media-badges'
@@ -42,6 +43,80 @@ import {
   createChannelColumn,
   createProgressColumn,
 } from './column-helpers'
+
+const TASK_PLATFORM_MODEL_FALLBACK: Record<
+  string,
+  { name: string; providerHint?: string }
+> = {
+  mj: { name: 'Midjourney', providerHint: 'midjourney' },
+  midjourney: { name: 'Midjourney', providerHint: 'midjourney' },
+  openai: { name: 'OpenAI', providerHint: 'openai/' },
+  openai_image: { name: 'OpenAI', providerHint: 'openai/' },
+  sora: { name: 'Sora', providerHint: 'sora' },
+  suno: { name: 'Suno', providerHint: 'suno' },
+  sunoapi: { name: 'Suno', providerHint: 'suno' },
+  kling: { name: 'Kling', providerHint: 'kling' },
+  veo: { name: 'Veo', providerHint: 'veo' },
+  runway: { name: 'Runway', providerHint: 'runway' },
+  luma: { name: 'Luma', providerHint: 'luma' },
+  vidu: { name: 'Vidu', providerHint: 'vidu' },
+  jimeng: { name: 'Jimeng', providerHint: 'jimeng' },
+  jimeng_video: { name: 'Jimeng', providerHint: 'jimeng' },
+  wan: { name: 'Wan', providerHint: 'wan-2.1' },
+  hailuo: { name: 'Hailuo', providerHint: 'hailuo' },
+  minimax_video: { name: 'MiniMax', providerHint: 'minimax' },
+  doubao_video: { name: 'Doubao', providerHint: 'doubao' },
+  seedream: { name: 'Seedream', providerHint: 'seedream' },
+  imagen: { name: 'Imagen', providerHint: 'imagen' },
+}
+
+function resolveTaskModel(log: TaskLog): {
+  modelName: string
+  actualModel?: string
+  providerHint?: string
+} | null {
+  const originModel = log.properties?.origin_model_name?.trim() || ''
+  const upstreamModel = log.properties?.upstream_model_name?.trim() || ''
+  const platformKey = (log.platform || '').trim().toLowerCase()
+  const platformFallback = TASK_PLATFORM_MODEL_FALLBACK[platformKey]
+  const providerHint =
+    platformFallback?.providerHint || platformKey || undefined
+
+  if (originModel) {
+    return {
+      modelName: originModel,
+      actualModel:
+        upstreamModel && upstreamModel !== originModel
+          ? upstreamModel
+          : undefined,
+      providerHint,
+    }
+  }
+
+  if (upstreamModel) {
+    return {
+      modelName: upstreamModel,
+      providerHint,
+    }
+  }
+
+  if (platformFallback) {
+    return {
+      modelName: platformFallback.name,
+      providerHint: platformFallback.providerHint,
+    }
+  }
+
+  const rawPlatform = (log.platform || '').trim()
+  if (rawPlatform) {
+    return {
+      modelName: rawPlatform,
+      providerHint,
+    }
+  }
+
+  return null
+}
 
 function TaskDetailsCell(props: {
   log: TaskLog
@@ -213,22 +288,55 @@ export function useTaskLogsColumns(
 
     columns.push(
       {
+        id: 'model',
+        header: t('Model'),
+        accessorFn: (row) => resolveTaskModel(row)?.modelName ?? '',
+        cell: ({ row }) => {
+          const model = resolveTaskModel(row.original)
+          if (!model) {
+            return <span className='text-muted-foreground/60 text-xs'>-</span>
+          }
+          return (
+            <ModelBadge
+              modelName={model.modelName}
+              actualModel={model.actualModel}
+              providerHint={model.providerHint}
+            />
+          )
+        },
+        meta: { label: t('Model') },
+      },
+      {
         accessorKey: 'media_type',
         header: t('Media Type'),
-        cell: ({ row }) => <TaskMediaBadges log={row.original} />,
-        size: 130,
+        cell: ({ row }) => {
+          const log = row.original
+          const actionLabel = log.action
+            ? t(taskActionMapper.getLabel(log.action))
+            : ''
+          return (
+            <div className='flex min-w-0 flex-col items-start gap-0.5'>
+              <TaskMediaBadges log={log} className='-ml-1.5' />
+              {actionLabel ? (
+                <span className='text-muted-foreground max-w-[140px] truncate text-[11px] leading-tight'>
+                  {actionLabel}
+                </span>
+              ) : null}
+            </div>
+          )
+        },
+        size: 140,
       },
       {
         accessorKey: 'task_id',
         header: t('Task ID'),
         cell: ({ row }) => {
-          const log = row.original
           const taskId = row.getValue('task_id') as string
           if (!taskId) {
             return <span className='text-muted-foreground/60 text-xs'>-</span>
           }
           return (
-            <div className='flex max-w-[170px] flex-col gap-0.5'>
+            <div className='flex max-w-[170px] items-center'>
               <StatusBadge
                 label={taskId}
                 copyText={taskId}
@@ -236,9 +344,6 @@ export function useTaskLogsColumns(
                 size='sm'
                 className='border-border/60 bg-muted/30 !text-foreground max-w-full truncate rounded-md border px-1.5 py-0.5 font-mono'
               />
-              <span className='text-muted-foreground/60 truncate text-[11px]'>
-                {t(log.platform)} · {t(taskActionMapper.getLabel(log.action))}
-              </span>
             </div>
           )
         },

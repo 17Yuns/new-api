@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  flexRender,
   getCoreRowModel,
   useReactTable,
   type VisibilityState,
@@ -27,36 +28,101 @@ import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
+import type { TaskLog } from '../../types'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { useTaskLogsColumns } from '../columns/task-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
 import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
 
 const longName = 'enterprise-production-failover-2026-without-any-short-alias'
-function TaskFixture() {
+const taskSamples: TaskLog[] = [
+  {
+    id: 1,
+    user_id: 7,
+    task_id: 'task-sync',
+    platform: 'openai',
+    action: 'audio_speech',
+    submit_time: 100,
+    group: 'default',
+    channel_id: 0,
+    quota: 10,
+    media_type: 'audio',
+    sync: true,
+    result_discarded: true,
+    status: 'SUCCESS',
+  },
+  {
+    id: 2,
+    user_id: 7,
+    task_id: 'task-sora',
+    platform: 'sora',
+    action: 'text_to_video',
+    submit_time: 200,
+    group: 'openai',
+    channel_id: 0,
+    quota: 420000,
+    media_type: 'video',
+    status: 'SUCCESS',
+    properties: {
+      origin_model_name: 'sora-2-pro',
+      upstream_model_name: 'sora-2-pro',
+    },
+  },
+  {
+    id: 3,
+    user_id: 7,
+    task_id: 'task-mj',
+    platform: 'mj',
+    action: 'IMAGINE',
+    submit_time: 300,
+    group: '',
+    channel_id: 0,
+    quota: 95000,
+    media_type: 'image',
+    status: 'SUCCESS',
+    source: 'mjproxy',
+  },
+]
+
+function TaskFixture(props: { mode?: 'mobile' | 'table'; data?: TaskLog[] }) {
   const columns = useTaskLogsColumns(false, false)
   // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     columns,
-    data: [
-      {
-        id: 1,
-        user_id: 7,
-        task_id: 'task-sync',
-        platform: 'openai',
-        action: 'audio_speech',
-        submit_time: 100,
-        group: 'default',
-        channel_id: 0,
-        quota: 10,
-        media_type: 'audio',
-        sync: true,
-        result_discarded: true,
-        status: 'SUCCESS',
-      },
-    ],
+    data: props.data ?? [taskSamples[0]],
     getCoreRowModel: getCoreRowModel(),
   })
+  if (props.mode === 'table') {
+    return (
+      <table>
+        <thead>
+          {table.getHeaderGroups().map((group) => (
+            <tr key={group.id}>
+              {group.headers.map((header) => (
+                <th key={header.id}>
+                  {flexRender(
+                    header.column.columnDef.header,
+                    header.getContext()
+                  )}
+                </th>
+              ))}
+            </tr>
+          ))}
+        </thead>
+        <tbody>
+          {table.getRowModel().rows.map((row) => (
+            <tr key={row.id} data-task-id={row.original.task_id}>
+              {row.getVisibleCells().map((cell) => (
+                <td key={cell.id} data-col={cell.column.id}>
+                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    )
+  }
   return <UsageLogsMobileList table={table} logCategory='task' />
 }
 
@@ -70,10 +136,53 @@ it('shows media type and synchronous delivery on the task card and in details', 
   )
   expect(screen.getByText('Audio')).toBeVisible()
   expect(screen.getByText('Sync')).toBeVisible()
+  expect(screen.getByText('Text to Speech')).toBeVisible()
+  expect(screen.getByLabelText('OpenAI')).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'View details' }))
   const dialog = within(await screen.findByRole('dialog'))
   expect(dialog.getByText('Audio')).toBeVisible()
   expect(dialog.getByText('Sync')).toBeVisible()
+})
+
+it('separates model with logo, media type with action, and standalone task id in the task table', () => {
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <UsageLogsProvider>
+        <TaskFixture mode='table' data={taskSamples} />
+      </UsageLogsProvider>
+    </QueryClientProvider>
+  )
+
+  const soraRow = container.querySelector(
+    'tr[data-task-id="task-sora"]'
+  ) as HTMLElement
+  const soraModelCell = soraRow.querySelector(
+    'td[data-col="model"]'
+  ) as HTMLElement
+  const soraMediaCell = soraRow.querySelector(
+    'td[data-col="media_type"]'
+  ) as HTMLElement
+  const soraIdCell = soraRow.querySelector(
+    'td[data-col="task_id"]'
+  ) as HTMLElement
+
+  expect(within(soraModelCell).getByText('sora-2-pro')).toBeVisible()
+  expect(within(soraModelCell).getByLabelText('OpenAI')).toBeVisible()
+  expect(within(soraMediaCell).getByText('Video')).toBeVisible()
+  expect(within(soraMediaCell).getByText('Text to Video')).toBeVisible()
+  expect(soraIdCell).toHaveTextContent(/^task-sora$/)
+
+  const mjRow = container.querySelector(
+    'tr[data-task-id="task-mj"]'
+  ) as HTMLElement
+  const mjModelCell = mjRow.querySelector('td[data-col="model"]') as HTMLElement
+  const mjMediaCell = mjRow.querySelector(
+    'td[data-col="media_type"]'
+  ) as HTMLElement
+  expect(within(mjModelCell).getByText('Midjourney')).toBeVisible()
+  expect(within(mjModelCell).getByLabelText('Midjourney')).toBeVisible()
+  expect(within(mjMediaCell).getByText('Image')).toBeVisible()
+  expect(within(mjMediaCell).getByText('Image Generation')).toBeVisible()
 })
 
 const log = usageLogSchema.parse({

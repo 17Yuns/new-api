@@ -154,6 +154,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, true, all[3]["success"])
 
 			t.Run("usage statistics", verifyLogStatsUserScope)
+			t.Run("relay IP preferences", verifyRelayLogIPPreferences)
 
 			t.Run("database outage", func(t *testing.T) {
 				verifyDatabaseOutageResponses(t, query)
@@ -166,10 +167,10 @@ func verifyLogStatsUserScope(t *testing.T) {
 	const username = "usage%"
 	now := time.Now().Unix()
 	logs := []model.Log{
-		{UserId: 41, Username: "before-rename", Type: model.LogTypeConsume, CreatedAt: now - 300, Quota: 11},
-		{UserId: 41, Username: username, Type: model.LogTypeConsume, CreatedAt: now, Quota: 2, PromptTokens: 3, CompletionTokens: 4},
+		{UserId: 41, Username: "before-rename", Type: model.LogTypeConsume, CreatedAt: now - 300, Quota: 11, Ip: "203.0.113.10"},
+		{UserId: 41, Username: username, Type: model.LogTypeConsume, CreatedAt: now, Quota: 2, PromptTokens: 3, CompletionTokens: 4, Ip: "203.0.113.21", ChannelId: 9},
 		{UserId: 42, Username: "usage-team", Type: model.LogTypeConsume, CreatedAt: now - 300, Quota: 23},
-		{UserId: 42, Username: "usage-team", Type: model.LogTypeConsume, CreatedAt: now, Quota: 5, PromptTokens: 8, CompletionTokens: 2},
+		{UserId: 42, Username: "usage-team", Type: model.LogTypeConsume, CreatedAt: now, Quota: 5, PromptTokens: 8, CompletionTokens: 2, Ip: "203.0.113.10"},
 	}
 	require.NoError(t, model.LOG_DB.Create(&logs).Error)
 
@@ -188,6 +189,84 @@ func verifyLogStatsUserScope(t *testing.T) {
 	admin := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, "username=usage%25")[0]
 	require.Equal(t, true, admin["success"])
 	assert.Equal(t, map[string]any{"quota": 30.0, "rpm": 2.0, "tpm": 17.0}, admin["data"])
+
+	own = callLogHandler(t, selfStat, 41, common.RoleCommonUser, "ip=203.0.113.10")[0]
+	require.Equal(t, true, own["success"])
+	assert.Equal(t, map[string]any{"quota": 11.0, "rpm": 0.0, "tpm": 0.0}, own["data"])
+	own = callLogHandler(t, selfStat, 41, common.RoleCommonUser, "channel=9&ip=203.0.113.%25")[0]
+	require.Equal(t, true, own["success"])
+	assert.Equal(t, map[string]any{"quota": 2.0, "rpm": 1.0, "tpm": 7.0}, own["data"])
+	admin = callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, "ip=203.0.113.1%25&username=usage%25")[0]
+	require.Equal(t, true, admin["success"])
+	assert.Equal(t, map[string]any{"quota": 5.0, "rpm": 1.0, "tpm": 10.0}, admin["data"])
+	billing := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, "ip=203.0.113.10&scope=billing")[0]
+	require.Equal(t, true, billing["success"])
+	assert.Equal(t, map[string]any{"quota": 0.0, "rpm": 0.0, "tpm": 0.0}, billing["data"])
+}
+
+func verifyRelayLogIPPreferences(t *testing.T) {
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}))
+	previousConsume, previousExport := common.LogConsumeEnabled, common.DataExportEnabled
+	common.LogConsumeEnabled, common.DataExportEnabled = true, false
+	t.Cleanup(func() { common.LogConsumeEnabled, common.DataExportEnabled = previousConsume, previousExport })
+
+	for _, tc := range []struct {
+		id              int
+		setting, wantIP string
+	}{
+		{71, "", ""},
+		{72, `{"record_ip_log":false}`, ""},
+		{73, `{"record_ip_log":true}`, "203.0.113.42"},
+	} {
+		user := model.User{
+			Id:       tc.id,
+			Username: fmt.Sprintf("log-owner-%d", tc.id),
+			AffCode:  fmt.Sprintf("log%d", tc.id),
+			Setting:  tc.setting,
+		}
+		require.NoError(t, model.DB.Create(&user).Error)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Request.RemoteAddr = "203.0.113.42:443"
+		c.Request.Header.Set("User-Agent", "curl/8.10.1")
+		c.Set("id", tc.id)
+		user.ToBaseUser().WriteContext(c)
+		model.RecordConsumeLog(c, tc.id, model.RecordConsumeLogParams{ModelName: "gpt-a"})
+		model.RecordErrorLog(c, tc.id, 0, "gpt-a", "", "upstream failed", 0, 0, false, "", nil)
+		logs, _, err := model.GetUserLogs(tc.id, model.LogFilter{}, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, logs, 2)
+		for _, log := range logs {
+			assert.Equal(t, tc.wantIP, log.Ip, "user %d log type %d", tc.id, log.Type)
+			assert.Contains(t, log.Other, `"client_info"`)
+		}
+	}
+
+	c, _ := newChannelTestContext(t.Context(), "/v1/chat/completions")
+	c.Set("id", 73)
+	model.RecordConsumeLog(c, 73, model.RecordConsumeLogParams{TokenName: "Model test"})
+	logs, _, err := model.GetUserLogs(73, model.LogFilter{TokenName: "Model test"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	assert.Empty(t, logs[0].Ip)
+	other, err := common.StrToMap(logs[0].Other)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"key": "channel_test", "name": "Channel Test", "category": "app"}, other["client_info"])
+
+	// A long-running request may finish after the owner has turned off IP logging.
+	stream, _ := gin.CreateTestContext(httptest.NewRecorder())
+	stream.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	stream.Request.RemoteAddr = "203.0.113.42:443"
+	stream.Set("id", 73)
+	owner, err := model.GetUserById(73, false)
+	require.NoError(t, err)
+	owner.ToBaseUser().WriteContext(stream)
+	require.NoError(t, model.DB.Model(owner).Update("setting", `{"record_ip_log":false}`).Error)
+	model.RecordConsumeLog(stream, 73, model.RecordConsumeLogParams{TokenName: "stream", IsStream: true})
+	logs, _, err = model.GetUserLogs(73, model.LogFilter{TokenName: "stream"}, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	assert.Empty(t, logs[0].Ip)
 }
 
 // Return the same transport error a driver reports during an outage, including
@@ -214,7 +293,7 @@ func verifyDatabaseOutageResponses(t *testing.T, query string) {
 	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		model.DB = unavailable
 		// The log query succeeds, then reading the channel names fails.
-		assert.Equal(t, want, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query)[0])
+		assert.Equal(t, want, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&channel=9")[0])
 		assert.Equal(t, want, callLogHandler(t, GetUserQuotaDates, 1, common.RoleCommonUser, query)[0])
 		assert.Equal(t, want, callLogHandler(t, GetDashboardPerfMetricsSummary, 3, common.RoleAdminUser, query)[0])
 	}

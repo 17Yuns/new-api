@@ -234,7 +234,13 @@ const MODEL_PROVIDER_RULES: readonly ModelProviderRule[] = [
   },
   { name: 'Kling', icon: 'Kling.Color', keywords: ['kling'] },
   { name: 'Vidu', icon: 'Vidu.Color', keywords: ['vidu'] },
-  { name: 'Suno', icon: 'Suno', keywords: ['suno'] },
+  { name: 'Suno', icon: 'Suno', keywords: ['suno', 'chirp-'] },
+  {
+    name: 'Runway',
+    icon: 'Runway',
+    keywords: ['runway', 'gen-3', 'gen-4', 'gen3a', 'gen4_'],
+  },
+  { name: 'Luma', icon: 'Luma.Color', keywords: ['luma'] },
   { name: 'Jimeng', icon: 'Jimeng.Color', keywords: ['jimeng'] },
 ]
 

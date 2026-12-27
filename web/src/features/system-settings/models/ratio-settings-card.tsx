@@ -133,6 +133,7 @@ const createModelSchema = (t: Translate) =>
 
 const createGroupSchema = (t: Translate) =>
   z.object({
+    UserGroups: createJsonStringField(t).optional(),
     GroupRatio: createJsonStringField(t),
     TopupGroupRatio: createJsonStringField(t),
     UserUsableGroups: createJsonStringField(t),
@@ -261,6 +262,7 @@ export function RatioSettingsCard({
   }
 
   const groupNormalizedDefaults = useRef({
+    UserGroups: normalizeJsonString(groupDefaults.UserGroups ?? '{}'),
     GroupRatio: normalizeJsonString(groupDefaults.GroupRatio),
     TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
     UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
@@ -302,6 +304,7 @@ export function RatioSettingsCard({
     mode: 'onChange',
     defaultValues: {
       ...groupDefaults,
+      UserGroups: formatJsonForTextarea(groupDefaults.UserGroups ?? '{}'),
       GroupRatio: formatJsonForTextarea(groupDefaults.GroupRatio),
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
@@ -352,6 +355,7 @@ export function RatioSettingsCard({
 
   useEffect(() => {
     groupNormalizedDefaults.current = {
+      UserGroups: normalizeJsonString(groupDefaults.UserGroups ?? '{}'),
       GroupRatio: normalizeJsonString(groupDefaults.GroupRatio),
       TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
       UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
@@ -367,6 +371,7 @@ export function RatioSettingsCard({
 
     groupForm.reset({
       ...groupDefaults,
+      UserGroups: formatJsonForTextarea(groupDefaults.UserGroups ?? '{}'),
       GroupRatio: formatJsonForTextarea(groupDefaults.GroupRatio),
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
@@ -433,6 +438,7 @@ export function RatioSettingsCard({
     async (values: GroupFormValues) => {
       const normalized = {
         GroupRatio: normalizeJsonString(values.GroupRatio),
+        UserGroups: normalizeJsonString(values.UserGroups ?? '{}'),
         TopupGroupRatio: normalizeJsonString(values.TopupGroupRatio),
         UserUsableGroups: normalizeJsonString(values.UserUsableGroups),
         GroupIcons: normalizeJsonString(values.GroupIcons ?? '{}'),
@@ -445,8 +451,11 @@ export function RatioSettingsCard({
         ),
       }
 
-      // Map form field names to API keys (most are 1:1, except GroupSpecialUsableGroup)
+      // Map form field names to API keys; GroupRatio is intentionally ordered
+      // before UserGroups so newly created pricing groups exist when backend
+      // validates user_group_setting.groups default_pricing_group references.
       const apiKeyMap: Record<string, string> = {
+        UserGroups: 'user_group_setting.groups',
         GroupSpecialUsableGroup:
           'group_ratio_setting.group_special_usable_group',
       }

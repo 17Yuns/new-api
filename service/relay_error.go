@@ -101,6 +101,14 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if emptyFailure {
 		other.SetPublic("empty_failure", true)
 	}
+	if relayInfo != nil {
+		if relayInfo.ReasoningEffort != "" {
+			other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
+		}
+		if reasoningInfo := relayInfo.EffectiveReasoningInfo(); reasoningInfo != nil {
+			other.SetPublic("reasoning_info", reasoningInfo)
+		}
+	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
 	AppendResponseModelLogInfo(relayInfo, other)

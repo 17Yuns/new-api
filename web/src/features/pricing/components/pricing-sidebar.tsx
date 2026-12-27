@@ -28,6 +28,7 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 import { cn } from '@/lib/utils'
 
 import {
@@ -69,6 +70,7 @@ export interface PricingSidebarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  groupIcons?: Record<string, string>
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -96,7 +98,11 @@ function FilterChip(props: {
       size='sm'
       onClick={props.onClick}
       aria-pressed={props.active}
-      className='h-auto max-w-full gap-1.5 px-2 py-1 text-xs'
+      className={cn(
+        'h-auto max-w-full gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors',
+        props.active &&
+          'border-foreground/30 bg-foreground text-background hover:bg-foreground/90'
+      )}
       title={props.option.label}
     >
       {props.option.icon && (
@@ -106,9 +112,9 @@ function FilterChip(props: {
       {(props.option.suffix || props.option.count != null) && (
         <span
           className={cn(
-            'rounded-md px-1.5 py-0.5 text-[12px]',
+            'rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums',
             props.active
-              ? 'bg-background text-foreground'
+              ? 'bg-background/20 text-background'
               : 'bg-muted text-muted-foreground'
           )}
         >
@@ -200,11 +206,18 @@ export const PricingSidebar = memo(function PricingSidebar(
       value: FILTER_ALL,
       label: t('All Groups'),
     },
-    ...props.groups.map((group) => ({
-      value: group,
-      label: group,
-      suffix: formatGroupRatio(props.groupRatios?.[group]),
-    })),
+    ...props.groups.map((group) => {
+      const iconName =
+        props.groupIcons?.[group]?.trim() ||
+        resolveModelProvider(`${group}/`)?.icon ||
+        resolveModelProvider(group)?.icon
+      return {
+        value: group,
+        label: group,
+        suffix: formatGroupRatio(props.groupRatios?.[group]),
+        icon: iconName ? getLobeIcon(iconName, 14) : undefined,
+      }
+    }),
   ]
 
   const quotaOptions: FilterOption[] = [

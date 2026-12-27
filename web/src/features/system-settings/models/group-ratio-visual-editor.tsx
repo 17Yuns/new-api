@@ -87,15 +87,37 @@ import { safeJsonParse } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 
 export type GroupSettingsSection =
+  | 'user-groups'
   | 'pricing'
   | 'overrides'
   | 'visibility'
   | 'auto'
 
+type UserGroupConfigJson = {
+  description?: string
+  discount_ratio?: number
+  topup_ratio?: number
+  default_pricing_group?: string
+  extra_pricing_groups?: string[]
+  excluded_pricing_groups?: string[]
+}
+
+type UserGroupRow = {
+  _id: string
+  name: string
+  description: string
+  discountRatio: string
+  topupRatio: string
+  defaultPricingGroup: string
+  extraPricingGroups: string[]
+  excludedPricingGroups: string[]
+}
+
 type GroupRatioVisualEditorProps = {
   section: GroupSettingsSection
   onSectionChange: (section: GroupSettingsSection) => void
   defaultUseAutoGroupField: ReactNode
+  userGroups?: string
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
@@ -112,7 +134,6 @@ type GroupPricingRow = {
   name: string
   icon: string
   ratio: string
-  topupRatio: string
   selectable: boolean
   description: string
 }
@@ -174,28 +195,100 @@ function parseNestedRatioMap(
   })
 }
 
+function parseUserGroupsMap(
+  value: string
+): Record<string, UserGroupConfigJson> {
+  return safeJsonParse<Record<string, UserGroupConfigJson>>(value, {
+    fallback: {},
+    silent: true,
+  })
+}
+
+let userGroupRowIdCounter = 0
+function createUserGroupRowId() {
+  userGroupRowIdCounter += 1
+  return `ugr_${userGroupRowIdCounter}`
+}
+
+function buildUserGroupRows(
+  userGroups: string,
+  topupGroupRatio: string
+): UserGroupRow[] {
+  const map = parseUserGroupsMap(userGroups)
+  const topupMap = parseRatioMap(topupGroupRatio)
+  const names = Object.keys(map)
+  if (names.length === 0) return []
+  return names.map((name) => {
+    const cfg = map[name] ?? {}
+    const topup =
+      cfg.topup_ratio ?? (Object.hasOwn(topupMap, name) ? topupMap[name] : 1)
+    return {
+      _id: createUserGroupRowId(),
+      name,
+      description: String(cfg.description ?? ''),
+      discountRatio: String(normalizeRatio(cfg.discount_ratio ?? 1)),
+      topupRatio: String(normalizeRatio(topup)),
+      defaultPricingGroup: String(cfg.default_pricing_group ?? 'default'),
+      extraPricingGroups: Array.isArray(cfg.extra_pricing_groups)
+        ? cfg.extra_pricing_groups
+        : [],
+      excludedPricingGroups: Array.isArray(cfg.excluded_pricing_groups)
+        ? cfg.excluded_pricing_groups
+        : [],
+    }
+  })
+}
+
+function serializeUserGroupRows(rows: UserGroupRow[]) {
+  const userGroups: Record<string, UserGroupConfigJson> = {}
+  const topupGroupRatio: Record<string, number> = {}
+  for (const row of rows) {
+    const name = row.name.trim()
+    if (!name) continue
+    const discountRatio = normalizeRatio(row.discountRatio)
+    const topupRatio = normalizeRatio(row.topupRatio)
+    const entry: UserGroupConfigJson = {
+      description: row.description.trim(),
+      discount_ratio: discountRatio,
+      topup_ratio: topupRatio,
+      default_pricing_group: row.defaultPricingGroup.trim() || 'default',
+    }
+    if (row.extraPricingGroups.length > 0) {
+      entry.extra_pricing_groups = row.extraPricingGroups
+    }
+    if (row.excludedPricingGroups.length > 0) {
+      entry.excluded_pricing_groups = row.excludedPricingGroups
+    }
+    userGroups[name] = entry
+    topupGroupRatio[name] = topupRatio
+  }
+  return {
+    UserGroups: JSON.stringify(userGroups, null, 2),
+    TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
+  }
+}
+
+function userGroupSignature(rows: UserGroupRow[]): string {
+  return JSON.stringify(
+    parseUserGroupsMap(serializeUserGroupRows(rows).UserGroups)
+  )
+}
+
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string,
   groupIcons: string
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
-  const topupMap = parseRatioMap(topupGroupRatio)
   const iconMap = parseUsableMap(groupIcons)
-  const names = new Set([
-    ...Object.keys(ratioMap),
-    ...Object.keys(usableMap),
-    ...Object.keys(topupMap),
-  ])
+  const names = new Set([...Object.keys(ratioMap), ...Object.keys(usableMap)])
 
   return [...names].map((name) => ({
     _id: createGroupPricingId(),
     name,
     icon: String(iconMap[name] ?? ''),
     ratio: String(normalizeRatio(ratioMap[name])),
-    topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
     selectable: Object.hasOwn(usableMap, name),
     description: String(usableMap[name] ?? ''),
   }))
@@ -204,7 +297,6 @@ function buildGroupPricingRows(
 function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   const groupRatio: Record<string, number> = {}
   const userUsableGroups: Record<string, string> = {}
-  const topupGroupRatio: Record<string, number> = {}
   const groupIcons: Record<string, string> = {}
 
   for (const row of rows) {
@@ -213,10 +305,6 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
     groupRatio[name] = normalizeRatio(row.ratio)
     if (row.selectable) {
       userUsableGroups[name] = row.description
-    }
-    const topup = row.topupRatio.trim()
-    if (topup !== '' && Number.isFinite(Number(topup))) {
-      topupGroupRatio[name] = Number(topup)
     }
     const icon = row.icon.trim()
     if (icon !== '') {
@@ -227,7 +315,6 @@ function serializeGroupPricingRows(rows: GroupPricingRow[]) {
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
-    TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
     GroupIcons: JSON.stringify(groupIcons, null, 2),
   }
 }
@@ -237,7 +324,6 @@ function groupPricingSignature(rows: GroupPricingRow[]): string {
   return JSON.stringify({
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
-    topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
     groupIcons: parseUsableMap(serialized.GroupIcons),
   })
 }
@@ -245,15 +331,17 @@ function groupPricingSignature(rows: GroupPricingRow[]): string {
 function sourceGroupPricingSignature(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string,
   groupIcons: string
 ): string {
   return JSON.stringify({
     groupRatio: parseRatioMap(groupRatio),
     userUsableGroups: parseUsableMap(userUsableGroups),
-    topupGroupRatio: parseRatioMap(topupGroupRatio),
     groupIcons: parseUsableMap(groupIcons),
   })
+}
+
+function roundRatioProduct(a: number, b: number): number {
+  return Math.round(a * b * 1_000_000) / 1_000_000
 }
 
 function GroupIconPicker(props: {
@@ -429,6 +517,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   section,
   onSectionChange,
   defaultUseAutoGroupField,
+  userGroups = '{}',
   groupRatio,
   topupGroupRatio,
   userUsableGroups,
@@ -443,20 +532,31 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [detailGroup, setDetailGroup] = useState<string | null>(null)
 
+  const userGroupMap = useMemo(
+    () => parseUserGroupsMap(userGroups),
+    [userGroups]
+  )
+  const userGroupNames = useMemo(
+    () => Object.keys(userGroupMap),
+    [userGroupMap]
+  )
+  const userDiscountByName = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const [name, cfg] of Object.entries(userGroupMap)) {
+      map.set(name, normalizeRatio(cfg?.discount_ratio ?? 1))
+    }
+    return map
+  }, [userGroupMap])
+
   const registry = useMemo<RegistryEntry[]>(() => {
     const ratioMap = parseRatioMap(groupRatio)
     const usableMap = parseUsableMap(userUsableGroups)
-    const topupMap = parseRatioMap(topupGroupRatio)
-    const names = new Set([
-      ...Object.keys(ratioMap),
-      ...Object.keys(usableMap),
-      ...Object.keys(topupMap),
-    ])
+    const names = new Set([...Object.keys(ratioMap), ...Object.keys(usableMap)])
     return [...names].map((name) => ({
       name,
       ratio: normalizeRatio(ratioMap[name]),
     }))
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+  }, [groupRatio, userUsableGroups])
 
   const registryNames = useMemo(
     () => registry.map((entry) => entry.name),
@@ -511,6 +611,9 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
     >
       <div className='min-w-0 overflow-x-auto pb-1'>
         <TabsList aria-label={t('Group settings')} className='w-full min-w-max'>
+          <TabsTrigger value='user-groups' className='px-3'>
+            {t('User groups')}
+          </TabsTrigger>
           <TabsTrigger value='pricing' className='px-3'>
             {t('Pricing groups')}
           </TabsTrigger>
@@ -525,11 +628,18 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           </TabsTrigger>
         </TabsList>
       </div>
+      <TabsContent value='user-groups' keepMounted>
+        <UserGroupsTable
+          userGroups={userGroups}
+          topupGroupRatio={topupGroupRatio}
+          pricingGroupNames={registryNames}
+          onChange={onChange}
+        />
+      </TabsContent>
       <TabsContent value='pricing' keepMounted>
         <GroupPricingTable
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
-          topupGroupRatio={topupGroupRatio}
           groupIcons={groupIcons}
           onChange={onChange}
           onShowDetail={setDetailGroup}
@@ -538,6 +648,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       <TabsContent value='overrides' keepMounted>
         <GroupOverrideRules
           registry={registry}
+          userGroupNames={userGroupNames}
+          userDiscountByName={userDiscountByName}
           groupGroupRatio={groupGroupRatio}
           onChange={onChange}
         />
@@ -546,6 +658,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         <GroupSpecialUsableRulesEditor
           value={groupSpecialUsableGroup}
           groupOptions={registryNames}
+          userGroupOptions={userGroupNames}
           onChange={(value) => onChange('GroupSpecialUsableGroup', value)}
         />
       </TabsContent>
@@ -632,10 +745,294 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   )
 })
 
+type UserGroupsTableProps = {
+  userGroups: string
+  topupGroupRatio: string
+  pricingGroupNames: string[]
+  onChange: (field: string, value: string) => void
+}
+
+function UserGroupsTable({
+  userGroups,
+  topupGroupRatio,
+  pricingGroupNames,
+  onChange,
+}: UserGroupsTableProps) {
+  const { t } = useTranslation()
+  const [search, setSearch] = useState('')
+  const [rows, setRows] = useState<UserGroupRow[]>(() =>
+    buildUserGroupRows(userGroups, topupGroupRatio)
+  )
+
+  const incomingSignature = JSON.stringify(parseUserGroupsMap(userGroups))
+  const [prevSignature, setPrevSignature] = useState(incomingSignature)
+  if (prevSignature !== incomingSignature) {
+    setPrevSignature(incomingSignature)
+    if (userGroupSignature(rows) !== incomingSignature) {
+      setRows(buildUserGroupRows(userGroups, topupGroupRatio))
+    }
+  }
+
+  const emitRows = useCallback(
+    (nextRows: UserGroupRow[]) => {
+      setRows(nextRows)
+      const serialized = serializeUserGroupRows(nextRows)
+      onChange('UserGroups', serialized.UserGroups)
+      onChange('TopupGroupRatio', serialized.TopupGroupRatio)
+    },
+    [onChange]
+  )
+
+  const updateRow = useCallback(
+    (
+      id: string,
+      field:
+        | 'name'
+        | 'description'
+        | 'discountRatio'
+        | 'topupRatio'
+        | 'defaultPricingGroup',
+      value: string
+    ) => {
+      emitRows(
+        rows.map((row) => (row._id === id ? { ...row, [field]: value } : row))
+      )
+    },
+    [emitRows, rows]
+  )
+
+  const addRow = useCallback(() => {
+    setSearch('')
+    const existingNames = new Set(rows.map((row) => row.name))
+    let index = 1
+    let name = `tier_${index}`
+    while (existingNames.has(name)) {
+      index += 1
+      name = `tier_${index}`
+    }
+    emitRows([
+      ...rows,
+      {
+        _id: createUserGroupRowId(),
+        name,
+        description: '',
+        discountRatio: '1',
+        topupRatio: '1',
+        defaultPricingGroup: pricingGroupNames.includes('default')
+          ? 'default'
+          : (pricingGroupNames[0] ?? 'default'),
+        extraPricingGroups: [],
+        excludedPricingGroups: [],
+      },
+    ])
+  }, [emitRows, pricingGroupNames, rows])
+
+  const removeRow = useCallback(
+    (id: string) => {
+      emitRows(rows.filter((row) => row._id !== id))
+    },
+    [emitRows, rows]
+  )
+
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const row of rows) {
+      const name = row.name.trim()
+      if (!name) continue
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([name]) => name)
+  }, [rows])
+
+  const query = search.trim().toLowerCase()
+  const visibleRows = rows.filter(
+    (row) =>
+      !query ||
+      row.name.toLowerCase().includes(query) ||
+      row.description.toLowerCase().includes(query)
+  )
+
+  return (
+    <Card className={sectionCardClassName}>
+      <CardHeader className={sectionHeaderClassName}>
+        <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
+          <div>
+            <CardTitle>{t('User groups')}</CardTitle>
+            <CardDescription>
+              {t(
+                'Membership tiers assigned to users. Effective billing ratio = user group discount × pricing group ratio (unless overridden).'
+              )}
+            </CardDescription>
+          </div>
+          <Button onClick={addRow} size='sm' className='sm:self-start'>
+            <Plus className='mr-2 h-4 w-4' />
+            {t('Add user group')}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <div className='flex min-w-0 flex-col gap-4'>
+          <InputGroup className='max-w-sm'>
+            <InputGroupAddon>
+              <Search aria-hidden='true' />
+            </InputGroupAddon>
+            <InputGroupInput
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              aria-label={t('Search user groups')}
+              placeholder={t('Search user groups')}
+            />
+            {search && (
+              <InputGroupAddon align='inline-end'>
+                <InputGroupButton
+                  size='icon-xs'
+                  aria-label={t('Clear search')}
+                  onClick={() => setSearch('')}
+                >
+                  <X aria-hidden='true' />
+                </InputGroupButton>
+              </InputGroupAddon>
+            )}
+          </InputGroup>
+
+          <StaticDataTable
+            tableClassName='min-w-[820px]'
+            tableProps={{ 'aria-label': t('User groups') }}
+            data={visibleRows}
+            getRowKey={(row) => row._id}
+            emptyClassName='text-muted-foreground h-20 text-sm'
+            emptyContent={
+              <EmptyState
+                className='min-h-40'
+                title={
+                  query
+                    ? t('No results found')
+                    : t('No user groups yet. Add a user group to get started.')
+                }
+              />
+            }
+            columns={[
+              {
+                id: 'name',
+                header: t('User group name'),
+                className: 'min-w-36',
+                cell: (row) => (
+                  <Input
+                    value={row.name}
+                    disabled={row.name === 'default'}
+                    aria-label={t('User group name')}
+                    onChange={(event) =>
+                      updateRow(row._id, 'name', event.target.value)
+                    }
+                    aria-invalid={duplicateNames.includes(row.name.trim())}
+                  />
+                ),
+              },
+              {
+                id: 'discount-ratio',
+                header: t('Discount ratio'),
+                className: 'w-32',
+                cell: (row) => (
+                  <Input
+                    type='number'
+                    min={0}
+                    step={0.0001}
+                    value={row.discountRatio}
+                    aria-label={t('Discount ratio')}
+                    onChange={(event) =>
+                      updateRow(row._id, 'discountRatio', event.target.value)
+                    }
+                  />
+                ),
+              },
+              {
+                id: 'topup-ratio',
+                header: t('Top-up ratio'),
+                className: 'w-32',
+                cell: (row) => (
+                  <Input
+                    type='number'
+                    min={0.0001}
+                    step={0.0001}
+                    value={row.topupRatio}
+                    aria-label={t('Top-up ratio')}
+                    onChange={(event) =>
+                      updateRow(row._id, 'topupRatio', event.target.value)
+                    }
+                  />
+                ),
+              },
+              {
+                id: 'default-pricing-group',
+                header: t('Default pricing group'),
+                className: 'w-44',
+                cell: (row) => (
+                  <GroupNameSelect
+                    className='w-full'
+                    options={pricingGroupNames}
+                    value={row.defaultPricingGroup || null}
+                    placeholder={t('Select a group')}
+                    onValueChange={(value) =>
+                      updateRow(row._id, 'defaultPricingGroup', value)
+                    }
+                  />
+                ),
+              },
+              {
+                id: 'description',
+                header: t('Description'),
+                className: 'min-w-48',
+                cell: (row) => (
+                  <Input
+                    value={row.description}
+                    aria-label={t('Description')}
+                    placeholder={t('Group description')}
+                    onChange={(event) =>
+                      updateRow(row._id, 'description', event.target.value)
+                    }
+                  />
+                ),
+              },
+              {
+                id: 'actions',
+                header: t('Actions'),
+                className: 'text-right',
+                cellClassName: 'text-right',
+                cell: (row) => (
+                  <div className='flex justify-end gap-1'>
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      disabled={row.name === 'default'}
+                      onClick={() => removeRow(row._id)}
+                      aria-label={t('Delete')}
+                    >
+                      <Trash2 className='h-4 w-4' />
+                    </Button>
+                  </div>
+                ),
+              },
+            ]}
+          />
+
+          {duplicateNames.length > 0 && (
+            <p className='text-destructive text-sm'>
+              {t('Duplicate group names: {{names}}', {
+                names: duplicateNames.join(', '),
+              })}
+            </p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
-  topupGroupRatio: string
   groupIcons: string
   onChange: (field: string, value: string) => void
   onShowDetail: (name: string) => void
@@ -644,7 +1041,6 @@ type GroupPricingTableProps = {
 function GroupPricingTable({
   groupRatio,
   userUsableGroups,
-  topupGroupRatio,
   groupIcons,
   onChange,
   onShowDetail,
@@ -652,32 +1048,19 @@ function GroupPricingTable({
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(
-      groupRatio,
-      userUsableGroups,
-      topupGroupRatio,
-      groupIcons
-    )
+    buildGroupPricingRows(groupRatio, userUsableGroups, groupIcons)
   )
 
   const incomingSignature = sourceGroupPricingSignature(
     groupRatio,
     userUsableGroups,
-    topupGroupRatio,
     groupIcons
   )
   const [prevSignature, setPrevSignature] = useState(incomingSignature)
   if (prevSignature !== incomingSignature) {
     setPrevSignature(incomingSignature)
     if (groupPricingSignature(rows) !== incomingSignature) {
-      setRows(
-        buildGroupPricingRows(
-          groupRatio,
-          userUsableGroups,
-          topupGroupRatio,
-          groupIcons
-        )
-      )
+      setRows(buildGroupPricingRows(groupRatio, userUsableGroups, groupIcons))
     }
   }
 
@@ -687,7 +1070,6 @@ function GroupPricingTable({
       const serialized = serializeGroupPricingRows(nextRows)
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
-      onChange('TopupGroupRatio', serialized.TopupGroupRatio)
       onChange('GroupIcons', serialized.GroupIcons)
     },
     [onChange]
@@ -721,7 +1103,6 @@ function GroupPricingTable({
         name,
         icon: '',
         ratio: '1',
-        topupRatio: '',
         selectable: true,
         description: '',
       },
@@ -764,7 +1145,7 @@ function GroupPricingTable({
             <CardTitle>{t('Pricing groups')}</CardTitle>
             <CardDescription>
               {t(
-                'All group names live here. Ratio applies when calls are billed as this group; top-up ratio applies to users whose account is in this group.'
+                'Channel and model pricing pools. Base ratio here multiplies with the user group discount ratio unless overridden.'
               )}
             </CardDescription>
           </div>
@@ -871,24 +1252,6 @@ function GroupPricingTable({
                 ),
               },
               {
-                id: 'topup-ratio',
-                header: t('Top-up ratio'),
-                className: 'w-28',
-                cell: (row) => (
-                  <Input
-                    type='number'
-                    min={0}
-                    step={0.0001}
-                    value={row.topupRatio}
-                    aria-label={t('Top-up ratio')}
-                    placeholder={t('Not set')}
-                    onChange={(event) =>
-                      updateRow(row._id, 'topupRatio', event.target.value)
-                    }
-                  />
-                ),
-              },
-              {
                 id: 'selectable',
                 header: t('User selectable'),
                 className: 'w-28 text-center',
@@ -974,12 +1337,16 @@ type GroupOverride = {
 
 type GroupOverrideRulesProps = {
   registry: RegistryEntry[]
+  userGroupNames: string[]
+  userDiscountByName: Map<string, number>
   groupGroupRatio: string
   onChange: (field: string, value: string) => void
 }
 
 function GroupOverrideRules({
   registry,
+  userGroupNames,
+  userDiscountByName,
   groupGroupRatio,
   onChange,
 }: GroupOverrideRulesProps) {
@@ -996,6 +1363,10 @@ function GroupOverrideRules({
   const registryNames = useMemo(
     () => registry.map((entry) => entry.name),
     [registry]
+  )
+  const selectableUserGroupNames = useMemo(
+    () => (userGroupNames.length > 0 ? userGroupNames : registryNames),
+    [userGroupNames, registryNames]
   )
 
   const baseRatioByName = useMemo(() => {
@@ -1094,7 +1465,7 @@ function GroupOverrideRules({
         <CardTitle>{t('Special ratio rules')}</CardTitle>
         <CardDescription>
           {t(
-            'Each rule reads as a sentence: users of one group pay a special ratio when billed as another group. Without a rule, the billing group base ratio applies.'
+            'Override the effective billing ratio for a specific (user group, pricing group) pair. Without an override, effective ratio = user group discount × pricing group ratio.'
           )}
         </CardDescription>
       </CardHeader>
@@ -1143,10 +1514,12 @@ function GroupOverrideRules({
                         <span className='min-w-0 truncate font-semibold'>
                           {userGroupData.userGroup}
                         </span>
-                        {!registryNames.includes(userGroupData.userGroup) && (
+                        {!selectableUserGroupNames.includes(
+                          userGroupData.userGroup
+                        ) && (
                           <AlertTriangle
                             className='text-destructive h-4 w-4'
-                            aria-label={t('Not in pricing table')}
+                            aria-label={t('Not in user groups')}
                           />
                         )}
                         <span className='text-muted-foreground text-sm'>
@@ -1218,15 +1591,35 @@ function GroupOverrideRules({
                                   const baseRatio = baseRatioByName.get(
                                     override.targetGroup
                                   )
+                                  const userDiscount =
+                                    userDiscountByName.get(
+                                      userGroupData.userGroup
+                                    ) ?? 1
+                                  const defaultEffective =
+                                    baseRatio !== undefined
+                                      ? roundRatioProduct(
+                                          userDiscount,
+                                          baseRatio
+                                        )
+                                      : undefined
                                   return (
                                     <span className='inline-flex items-center gap-1.5'>
                                       {override.ratio}
-                                      {baseRatio !== undefined &&
-                                        baseRatio !== override.ratio && (
+                                      {defaultEffective !== undefined &&
+                                        defaultEffective !== override.ratio && (
                                           <span className='text-muted-foreground text-xs'>
-                                            {t('(instead of {{ratio}})', {
-                                              ratio: baseRatio,
-                                            })}
+                                            {userDiscount !== 1
+                                              ? t(
+                                                  '(instead of {{ratio}} = {{discount}} × {{base}})',
+                                                  {
+                                                    ratio: defaultEffective,
+                                                    discount: userDiscount,
+                                                    base: baseRatio,
+                                                  }
+                                                )
+                                              : t('(instead of {{ratio}})', {
+                                                  ratio: defaultEffective,
+                                                })}
                                           </span>
                                         )}
                                     </span>
@@ -1300,7 +1693,7 @@ function GroupOverrideRules({
             <Label>{t('User group name')}</Label>
             <GroupNameSelect
               className='w-full'
-              options={registryNames}
+              options={selectableUserGroupNames}
               value={userGroupInput}
               placeholder={t('Select a group')}
               onValueChange={setUserGroupInput}
@@ -1315,6 +1708,11 @@ function GroupOverrideRules({
         onSave={handleOverrideSave}
         editData={overrideEditData}
         userGroup={overrideUserGroup}
+        userDiscount={
+          overrideUserGroup
+            ? (userDiscountByName.get(overrideUserGroup) ?? 1)
+            : 1
+        }
         groupOptions={registryNames}
         baseRatioByName={baseRatioByName}
       />
@@ -1328,6 +1726,7 @@ type GroupOverrideDialogProps = {
   onSave: (targetGroup: string, ratio: number, oldTargetGroup?: string) => void
   editData: GroupOverride | null
   userGroup: string | null
+  userDiscount: number
   groupOptions: string[]
   baseRatioByName: Map<string, number>
 }
@@ -1338,6 +1737,7 @@ function GroupOverrideDialog({
   onSave,
   editData,
   userGroup,
+  userDiscount,
   groupOptions,
   baseRatioByName,
 }: GroupOverrideDialogProps) {
@@ -1359,6 +1759,28 @@ function GroupOverrideDialog({
   }
 
   const baseRatio = targetGroup ? baseRatioByName.get(targetGroup) : undefined
+  const defaultEffective =
+    baseRatio !== undefined
+      ? roundRatioProduct(userDiscount, baseRatio)
+      : undefined
+  let ratioHint: string
+  if (defaultEffective !== undefined && userDiscount !== 1) {
+    ratioHint = t('(instead of {{ratio}} = {{discount}} × {{base}})', {
+      ratio: defaultEffective,
+      discount: userDiscount,
+      base: baseRatio,
+    })
+  } else if (defaultEffective !== undefined) {
+    ratioHint = t('(instead of {{ratio}})', { ratio: defaultEffective })
+  } else {
+    ratioHint = t(
+      'Multiplier applied when {{userGroup}} uses {{targetGroup}}',
+      {
+        userGroup: userGroup || t('this user group'),
+        targetGroup: targetGroup || t('this token group'),
+      }
+    )
+  }
 
   const handleSave = () => {
     if (!targetGroup || !ratio.trim()) return
@@ -1422,19 +1844,11 @@ function GroupOverrideDialog({
                 setRatio(val)
               }
             }}
-            placeholder={baseRatio === undefined ? '0.9' : String(baseRatio)}
+            placeholder={
+              defaultEffective === undefined ? '0.9' : String(defaultEffective)
+            }
           />
-          <p className='text-muted-foreground text-xs'>
-            {baseRatio !== undefined
-              ? t('(instead of {{ratio}})', { ratio: baseRatio })
-              : t(
-                  'Multiplier applied when {{userGroup}} uses {{targetGroup}}',
-                  {
-                    userGroup: userGroup || t('this user group'),
-                    targetGroup: targetGroup || t('this token group'),
-                  }
-                )}
-          </p>
+          <p className='text-muted-foreground text-xs'>{ratioHint}</p>
         </div>
       </div>
     </Dialog>

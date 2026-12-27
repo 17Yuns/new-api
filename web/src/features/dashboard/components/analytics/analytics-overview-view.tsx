@@ -107,7 +107,8 @@ export function AnalyticsOverviewView(props: AnalyticsOverviewViewProps) {
   const [metric, setMetric] = useState<TrendMetric>('quota')
   const [visual, setVisual] = useState<TrendVisual>('bar')
   const [grouping, setGrouping] = useState<TrendGrouping>('model')
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const language = i18n.resolvedLanguage || i18n.language
+  const locale = toIntlLocale(language)
   const { config: currencyConfig } = getCurrencyDisplay()
   const quotaPerUnit = currencyConfig.quotaPerUnit || 500000
 
@@ -138,6 +139,11 @@ export function AnalyticsOverviewView(props: AnalyticsOverviewViewProps) {
   const dailyAvgQuota = safeDivide(totalQuota, Math.max(1, props.rangeDays))
   const avgQuotaPerReq = safeDivide(totalQuota, Math.max(1, totalCount))
   const avgTokensPerReq = safeDivide(totalTokens, Math.max(1, totalCount))
+  const rangeMinutes = Math.max(1, props.rangeDays * 1440)
+  const avgRpm = safeDivide(totalCount, rangeMinutes)
+  const avgTpm = safeDivide(totalTokens, rangeMinutes)
+  const avgRpmDisplay =
+    avgRpm >= 10 ? formatNumber(Math.round(avgRpm), locale) : avgRpm.toFixed(2)
 
   const { chartSpec, topModels } = useMemo(() => {
     const timeTimestamps = new Map<string, number>()
@@ -233,14 +239,15 @@ export function AnalyticsOverviewView(props: AnalyticsOverviewViewProps) {
       }
     }
 
+    const tooltipLocale = toIntlLocale(language)
     const formatTooltipVal = (raw: number) => {
       if (metric === 'quota') {
         return formatQuota(Math.round(raw * quotaPerUnit))
       }
       if (metric === 'tokens' || metric === 'cache') {
-        return formatCompactNumber(raw, locale)
+        return formatCompactNumber(raw, tooltipLocale)
       }
-      return formatNumber(Math.round(raw), locale)
+      return formatNumber(Math.round(raw), tooltipLocale)
     }
 
     const axes = [
@@ -331,7 +338,7 @@ export function AnalyticsOverviewView(props: AnalyticsOverviewViewProps) {
     visual,
     grouping,
     quotaPerUnit,
-    locale,
+    language,
     t,
   ])
 
@@ -441,11 +448,20 @@ export function AnalyticsOverviewView(props: AnalyticsOverviewViewProps) {
         <DeltaBadge current={totalCount} previous={prevStats.totalCount} />
       ),
       footer: (
-        <span className='text-muted-foreground text-xs tabular-nums'>
-          {t('Avg / req')}{' '}
-          <strong className='text-foreground/85 font-mono font-medium'>
-            {formatQuota(Math.round(avgQuotaPerReq))}
-          </strong>
+        <span className='text-muted-foreground flex flex-wrap items-center gap-x-2 text-xs tabular-nums'>
+          <span>
+            {t('Average RPM')}{' '}
+            <strong className='text-foreground/85 font-mono font-medium'>
+              {avgRpmDisplay}
+            </strong>
+          </span>
+          <span className='text-border'>·</span>
+          <span>
+            {t('Avg / req')}{' '}
+            <strong className='text-foreground/85 font-mono font-medium'>
+              {formatQuota(Math.round(avgQuotaPerReq))}
+            </strong>
+          </span>
         </span>
       ),
     },
@@ -458,11 +474,20 @@ export function AnalyticsOverviewView(props: AnalyticsOverviewViewProps) {
         <DeltaBadge current={totalTokens} previous={prevStats.totalTokens} />
       ),
       footer: (
-        <span className='text-muted-foreground text-xs tabular-nums'>
-          {t('Avg tokens / req')}{' '}
-          <strong className='text-foreground/85 font-mono font-medium'>
-            {formatCompactNumber(Math.round(avgTokensPerReq), locale)}
-          </strong>
+        <span className='text-muted-foreground flex flex-wrap items-center gap-x-2 text-xs tabular-nums'>
+          <span>
+            {t('Average TPM')}{' '}
+            <strong className='text-foreground/85 font-mono font-medium'>
+              {formatCompactNumber(Math.round(avgTpm), locale)}
+            </strong>
+          </span>
+          <span className='text-border'>·</span>
+          <span>
+            {t('Avg tokens / req')}{' '}
+            <strong className='text-foreground/85 font-mono font-medium'>
+              {formatCompactNumber(Math.round(avgTokensPerReq), locale)}
+            </strong>
+          </span>
         </span>
       ),
     },

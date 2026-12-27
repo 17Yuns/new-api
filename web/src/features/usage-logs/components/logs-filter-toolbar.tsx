@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
-import { ChevronDown, Loader2 } from 'lucide-react'
+import {
+  ChevronDown,
+  Loader2,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react'
 import { useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -80,13 +86,34 @@ export function LogsFilterField(props: LogsFilterFieldProps) {
   )
 }
 
-export function LogsFilterInput(props: ComponentProps<typeof Input>) {
+interface LogsFilterInputProps extends ComponentProps<typeof Input> {
+  icon?: ReactNode
+}
+
+export function LogsFilterInput(props: LogsFilterInputProps) {
+  const { icon, className, ...inputProps } = props
+  const inputClassName = cn(
+    'border-border/80 bg-background/80 hover:bg-background h-8 min-w-0 rounded-lg text-sm leading-5 shadow-none transition-colors',
+    icon && 'pl-8',
+    className
+  )
+
+  if (!icon) {
+    return (
+      <Input {...inputProps} autoComplete='off' className={inputClassName} />
+    )
+  }
+
   return (
-    <Input
-      {...props}
-      autoComplete='off'
-      className={cn('h-8 min-w-0 text-sm leading-5', props.className)}
-    />
+    <div className='relative min-w-0'>
+      <span
+        className='text-muted-foreground/70 pointer-events-none absolute top-1/2 left-2.5 flex -translate-y-1/2 items-center [&>svg]:size-3.5'
+        aria-hidden='true'
+      >
+        {icon}
+      </span>
+      <Input {...inputProps} autoComplete='off' className={inputClassName} />
+    </div>
   )
 }
 
@@ -114,27 +141,28 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   const advancedToggle = hasAdvancedFilters ? (
     <Button
       type='button'
-      variant='ghost'
+      variant='outline'
       onClick={() => setAdvancedOpen((open) => !open)}
       aria-expanded={advancedOpen}
       className={cn(
-        'text-muted-foreground hover:text-foreground gap-1 px-2',
-        props.hasAdvancedActiveFilters &&
-          !advancedOpen &&
-          'text-primary hover:text-primary'
+        'border-border/80 bg-background/80 hover:bg-accent text-muted-foreground hover:text-foreground h-8 gap-1.5 rounded-lg px-2.5 text-xs font-medium shadow-none transition-colors',
+        (advancedOpen || props.hasAdvancedActiveFilters) &&
+          'border-primary/30 bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary'
       )}
     >
+      <SlidersHorizontal className='size-3.5' aria-hidden='true' />
       {advancedOpen ? t('Collapse') : t('Expand')}
       {activeAdvancedCount > 0 && (
-        <Badge className='ml-0.5 size-5 justify-center p-0 text-[10px]'>
+        <Badge className='bg-primary/15 text-primary hover:bg-primary/15 ml-0.5 h-4 min-w-4 justify-center rounded-full px-1 text-[10px] font-semibold'>
           {activeAdvancedCount}
         </Badge>
       )}
       <ChevronDown
         className={cn(
-          'size-3.5 transition-transform duration-200',
+          'size-3.5 opacity-75 transition-transform duration-200',
           advancedOpen && 'rotate-180'
         )}
+        aria-hidden='true'
       />
     </Button>
   ) : null
@@ -245,51 +273,66 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   return (
     <div
       className={cn(
-        'bg-card/50 rounded-lg border p-2.5 sm:p-3',
+        'bg-card border-border/80 overflow-hidden rounded-xl border shadow-[0_1px_2px_rgba(20,20,19,0.03)]',
         props.className
       )}
     >
-      <div className='flex flex-wrap items-start gap-2'>
-        <div className='grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'>
+      <div className='flex flex-wrap items-center gap-2 p-2.5 sm:px-3.5 sm:py-2.5'>
+        <div className='grid min-w-[min(100%,42rem)] flex-1 grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]'>
           {props.primaryFilters}
         </div>
-        {advancedToggle && (
-          <div className='flex shrink-0 items-center justify-end'>
-            {advancedToggle}
-          </div>
-        )}
-      </div>
 
-      {advancedOpen && props.advancedFilters && (
-        <div className='mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'>
-          {props.advancedFilters}
-        </div>
-      )}
-
-      <div className='mt-2 flex flex-wrap items-center gap-2'>
-        {props.stats}
-        <div className='ms-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
+        <div className='ms-auto flex flex-wrap items-center justify-end gap-1.5'>
+          {advancedToggle}
+          {advancedToggle && (
+            <span
+              className='bg-border/80 mx-0.5 hidden h-4 w-px sm:block'
+              aria-hidden='true'
+            />
+          )}
           {props.actionStart}
           <Button
             type='button'
             variant='outline'
             onClick={props.onReset}
             disabled={!props.hasActiveFilters}
+            className='border-border/80 bg-background/80 hover:bg-accent text-muted-foreground hover:text-foreground h-8 gap-1.5 rounded-lg px-2.5 text-xs font-medium shadow-none'
           >
+            <RotateCcw className='size-3.5' aria-hidden='true' />
             {t('Reset')}
           </Button>
           <Button
             type='button'
             onClick={props.onSearch}
             disabled={props.searchLoading}
+            aria-busy={props.searchLoading}
+            className='h-8 gap-1.5 rounded-lg px-3 text-xs font-medium shadow-xs'
           >
-            {props.searchLoading && <Loader2 className='animate-spin' />}
+            {props.searchLoading ? (
+              <Loader2 className='size-3.5 animate-spin' aria-hidden='true' />
+            ) : (
+              <Search className='size-3.5' aria-hidden='true' />
+            )}
             {t('Search')}
           </Button>
           {props.actionEnd}
           <DataTableViewOptions table={props.table} />
         </div>
       </div>
+
+      {advancedOpen && props.advancedFilters && (
+        <div className='border-border/70 bg-muted/25 border-t px-2.5 py-2.5 sm:px-3.5'>
+          <div className='grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))]'>
+            {props.advancedFilters}
+          </div>
+        </div>
+      )}
+
+      {props.stats && (
+        <div className='border-border/70 bg-muted/15 border-t px-2.5 py-2 sm:px-3.5'>
+          {props.stats}
+        </div>
+      )}
     </div>
   )
 }

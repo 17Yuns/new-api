@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi } from '@tanstack/react-router'
-import { Loader2 } from 'lucide-react'
+import { Download, Loader2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -55,6 +55,7 @@ export function ExportLogsDialog() {
   const { status } = useStatus()
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
+  const [openedAtMs, setOpenedAtMs] = useState(0)
   const [exportedCount, setExportedCount] = useState<number | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -67,7 +68,7 @@ export function ExportLogsDialog() {
   if (startMs !== undefined && endMs !== undefined) {
     if (endMs < startMs) {
       rangeError = t('End time must be after start time')
-    } else if (Math.min(endMs, Date.now()) - startMs > maxDays * DAY_MS) {
+    } else if (Math.min(endMs, openedAtMs) - startMs > maxDays * DAY_MS) {
       rangeError = t('The time range cannot exceed {{days}} days', {
         days: maxDays,
       })
@@ -79,6 +80,7 @@ export function ExportLogsDialog() {
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
+      setOpenedAtMs(Date.now())
       const defaults = getDefaultTimeRange()
       setRange({
         start: searchParams.startTime
@@ -142,7 +144,15 @@ export function ExportLogsDialog() {
       open={open}
       onOpenChange={handleOpenChange}
       trigger={
-        <Button type='button' variant='outline'>
+        <Button
+          type='button'
+          variant='outline'
+          className='border-border/80 bg-background/80 hover:bg-accent h-8 gap-1.5 rounded-lg px-2.5 text-xs font-medium shadow-none'
+        >
+          <Download
+            className='text-muted-foreground size-3.5'
+            aria-hidden='true'
+          />
           {t('Export')}
         </Button>
       }

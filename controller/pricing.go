@@ -43,29 +43,38 @@ func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
-	groupRatio := ratio_setting.GetGroupRatioCopy()
-	for group := range groupRatio {
+	allPricingRatios := ratio_setting.GetGroupRatioCopy()
+	groupRatio := make(map[string]float64, len(allPricingRatios))
+	baseGroupRatio := make(map[string]float64, len(allPricingRatios))
+	groupRatioMode := make(map[string]string, len(allPricingRatios))
+	for group := range allPricingRatios {
 		if _, ok := usableGroup[group]; !ok {
-			delete(groupRatio, group)
 			continue
 		}
-		if userGroup != "" {
-			if ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
-				groupRatio[group] = ratio
-			}
-		}
+		resolved := ratio_setting.ResolveGroupRatio(userGroup, group)
+		groupRatio[group] = resolved.EffectiveRatio
+		baseGroupRatio[group] = resolved.PricingGroupRatio
+		groupRatioMode[group] = resolved.Mode
+	}
+	userGroupDiscount := 1.0
+	if userGroup != "" {
+		userGroupDiscount = ratio_setting.GetUserGroupDiscountRatio(userGroup)
 	}
 
 	c.JSON(200, gin.H{
-		"success":            true,
-		"data":               pricing,
-		"vendors":            model.GetVendors(),
-		"group_ratio":        groupRatio,
-		"usable_group":       usableGroup,
-		"supported_endpoint": model.GetSupportedEndpointMap(),
-		"auto_groups":        service.GetUserAutoGroup(userGroup),
-		"model_order":        service.BuildModelSquareOrder(pricing),
-		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
+		"success":             true,
+		"data":                pricing,
+		"vendors":             model.GetVendors(),
+		"group_ratio":         groupRatio,
+		"base_group_ratio":    baseGroupRatio,
+		"group_ratio_mode":    groupRatioMode,
+		"user_group":          userGroup,
+		"user_group_discount": userGroupDiscount,
+		"usable_group":        usableGroup,
+		"supported_endpoint":  model.GetSupportedEndpointMap(),
+		"auto_groups":         service.GetUserAutoGroup(userGroup),
+		"model_order":         service.BuildModelSquareOrder(pricing),
+		"pricing_version":     "a42d372ccf0b5dd13ecf71203521f9d2",
 	})
 }
 

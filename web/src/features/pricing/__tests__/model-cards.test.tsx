@@ -840,4 +840,24 @@ describe('model cards', () => {
     expect(spans[0]).toHaveClass('bg-amber-500')
     vi.useRealTimers()
   })
+
+  it('opens details when clicking the card surface and displays context length when provided', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(
+      <ModelCard
+        model={pricingModel({
+          model_name: 'claude-sonnet-4-6',
+          vendor_name: 'Anthropic',
+          context_length: 200_000,
+          description: 'Balanced reasoning and coding model.',
+        })}
+        onClick={onClick}
+      />
+    )
+    expect(screen.getByText('200K')).toBeVisible()
+    await user.click(screen.getByText('Balanced reasoning and coding model.'))
+    expect(onClick).toHaveBeenCalledOnce()
+    expect(onClick).toHaveBeenCalledWith('claude-sonnet-4-6')
+  })
 })

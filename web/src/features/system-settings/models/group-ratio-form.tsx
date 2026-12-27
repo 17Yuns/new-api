@@ -66,6 +66,7 @@ import {
 } from './group-ratio-visual-editor'
 
 type GroupFormValues = {
+  UserGroups?: string
   GroupRatio: string
   TopupGroupRatio: string
   UserUsableGroups: string
@@ -168,6 +169,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           <GroupRatioVisualEditor
             section={section}
             onSectionChange={setSection}
+            userGroups={values.UserGroups ?? '{}'}
             groupRatio={values.GroupRatio ?? ''}
             topupGroupRatio={values.TopupGroupRatio ?? ''}
             userUsableGroups={values.UserUsableGroups ?? ''}
@@ -233,6 +235,31 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           />
         ) : (
           <SettingsForm onSubmit={form.handleSubmit(onSave)}>
+            <FormField
+              control={form.control}
+              name='UserGroups'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('User groups')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value ?? '{}'}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'JSON map of user group → membership discount ratio, top-up ratio, and default pricing group.'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
             <FormField
               control={form.control}
               name='GroupRatio'
@@ -520,21 +547,12 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
         <div className={sideDrawerFormClassName('gap-5')}>
           <section className='space-y-2'>
             <h3 className='text-sm font-semibold'>
-              {t('The two roles of a group')}
+              {t('User groups vs. pricing groups')}
             </h3>
             <div className='text-muted-foreground space-y-2 text-sm leading-6'>
               <p>
                 {t(
-                  'Every group name in the pricing table can be used in two places: on a user (the user group, assigned by admins) and on a token (the token group, chosen when creating the token). Same name pool, two different jobs.'
-                )}
-              </p>
-              <p>
-                <span className='text-foreground font-medium'>
-                  {t('Token group')}
-                </span>
-                {': '}
-                {t(
-                  'decides which channels are used and which base ratio applies.'
+                  'User groups and pricing groups are managed independently. User groups represent membership tiers; pricing groups represent channel and model routing pools.'
                 )}
               </p>
               <p>
@@ -543,7 +561,16 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                 </span>
                 {': '}
                 {t(
-                  'decides the top-up ratio, which groups the user can pick for tokens, and whether an override ratio applies.'
+                  'defines the member discount ratio (e.g. vip = 0.8), top-up ratio, default pricing group for tokens without an explicit group, and extra/hidden pricing groups.'
+                )}
+              </p>
+              <p>
+                <span className='text-foreground font-medium'>
+                  {t('Pricing group')}
+                </span>
+                {': '}
+                {t(
+                  'defines which channels and models serve the request and the channel base multiplier (e.g. claude = 1.3).'
                 )}
               </p>
             </div>
@@ -556,18 +583,18 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
             <ol className='text-muted-foreground list-decimal space-y-2 pl-5 text-sm leading-6'>
               <li>
                 <span className='text-foreground font-medium'>
-                  {t('Find the billing group.')}
+                  {t('Resolve the pricing group.')}
                 </span>{' '}
                 {t(
-                  'Use the group set on the token. If the token has no group, use the user group. The auto group tries the configured groups from top to bottom.'
+                  'Use the pricing group selected on the token. If the token has no group, route to the user group default pricing group. Auto tries configured pricing groups in order.'
                 )}
               </li>
               <li>
                 <span className='text-foreground font-medium'>
-                  {t('Find the ratio.')}
+                  {t('Calculate the effective ratio.')}
                 </span>{' '}
                 {t(
-                  'Look for a special ratio rule matching this user group and this billing group. If one exists, use its ratio. Otherwise use the billing group base ratio from the pricing table.'
+                  'If a special ratio override exists for this (user group, pricing group) pair, use that override directly. Otherwise multiply: user group discount × pricing group base ratio.'
                 )}
               </li>
               <li>
@@ -575,15 +602,10 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                   {t('Charge.')}
                 </span>{' '}
                 {t(
-                  'Cost = model price × that one ratio. Nothing else from the group settings enters the formula.'
+                  'Cost = model base price × effective ratio (e.g. vip 0.8 × claude 1.3 = 1.04).'
                 )}
               </li>
             </ol>
-            <p className='text-muted-foreground text-sm leading-6'>
-              {t(
-                'Common pitfall: the user group base ratio is NOT a personal discount. It only applies when the user group itself is the billing group.'
-              )}
-            </p>
           </section>
 
           <section className='space-y-3'>

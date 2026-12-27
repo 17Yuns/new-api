@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { logTokenName, parseLogOther, renderLogContent } from './format'
+import {
+  formatClientDisplay,
+  logTokenName,
+  parseLogOther,
+  renderLogContent,
+} from './format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -48,6 +53,7 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
     t('Cache Write'),
     t('Cost'),
     t('Duration'),
+    t('Client'),
     t('IP'),
     t('Request ID'),
     t('Details'),
@@ -88,6 +94,7 @@ export function getLogCsvRow(
     usage ? String(cacheWrite) : '',
     usage ? formatLogQuota(log.quota ?? 0) : '',
     isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
+    formatClientDisplay(other?.client_info, true, t),
     log.ip ?? '',
     log.request_id ?? '',
     renderLogContent(other, t) ?? log.content ?? '',

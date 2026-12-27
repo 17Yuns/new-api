@@ -38,6 +38,7 @@ import { DetailRow } from './dialogs/log-detail-layout'
 interface ModelBadgeProps {
   modelName: string
   actualModel?: string
+  providerHint?: string
   responseModel?: LogOtherData['response_model']
   className?: string
   wrapText?: boolean
@@ -45,7 +46,9 @@ interface ModelBadgeProps {
 }
 
 function ModelBadgeContent(props: ModelBadgeProps & { copyable: boolean }) {
-  const provider = resolveModelProvider(props.modelName)
+  const provider =
+    resolveModelProvider(props.modelName) ??
+    (props.providerHint ? resolveModelProvider(props.providerHint) : null)
 
   return (
     <StatusBadge

@@ -55,6 +55,12 @@ interface TimingMetricsCellProps {
   completionTokens: number
   frtMs?: number
   isStream: boolean
+  streamMeta?: {
+    isTask?: boolean
+    isSyncTask?: boolean
+    tokensPerSecond?: number | null
+    streamStatus?: LogOtherData['stream_status']
+  }
   className?: string
   /**
    * `bar` (default) draws a full-height color segment beside the labels,
@@ -83,6 +89,113 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const firstTokenLabel =
     firstTokenSeconds == null ? t('N/A') : formatUseTime(firstTokenSeconds)
   const totalTimeLabel = formatUseTime(props.useTimeSec)
+
+  if (props.streamMeta) {
+    const { isTask, isSyncTask, tokensPerSecond, streamStatus } =
+      props.streamMeta
+    const showStreamError =
+      props.isStream && streamStatus && streamStatus.status !== 'ok'
+    let streamLabel = props.isStream ? t('Stream') : t('Non-stream')
+    if (isTask) {
+      streamLabel = isSyncTask ? t('Sync') : t('Async')
+    }
+    const tpsLabel =
+      tokensPerSecond != null ? `${Math.round(tokensPerSecond)} t/s` : null
+
+    return (
+      <div className={cn('flex items-stretch gap-2', props.className)}>
+        <span
+          aria-hidden
+          className={cn(
+            'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
+            !showFirstToken && barColorMap[totalTimeVariant]
+          )}
+        >
+          {showFirstToken && (
+            <>
+              <span className={cn('flex-1', barColorMap[firstTokenVariant])} />
+              <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
+            </>
+          )}
+        </span>
+        <div className='flex min-h-8 min-w-0 flex-col justify-center gap-0.5 text-xs leading-tight'>
+          <div className='flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 font-medium',
+                props.isStream ? 'text-info' : 'text-muted-foreground'
+              )}
+            >
+              {streamLabel}
+              {showStreamError && (
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <CircleAlert className='text-destructive size-3' />
+                      }
+                    />
+                    <TooltipContent>
+                      <div className='space-y-0.5 text-xs'>
+                        <p>
+                          {t('Stream Status')}: {t('Error')}
+                        </p>
+                        <p>{streamStatus?.end_reason || 'unknown'}</p>
+                        {(streamStatus?.error_count ?? 0) > 0 && (
+                          <p>
+                            {t('Soft Errors')}: {streamStatus?.error_count}
+                          </p>
+                        )}
+                      </div>
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              )}
+            </span>
+            {tpsLabel && (
+              <>
+                <span className='text-muted-foreground/40' aria-hidden='true'>
+                  ·
+                </span>
+                <span className='text-muted-foreground/75 font-mono tabular-nums'>
+                  {tpsLabel}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className='flex items-baseline gap-1.5 whitespace-nowrap'>
+            {showFirstToken && (
+              <>
+                <span className='text-muted-foreground shrink-0'>
+                  {t('First token')}
+                </span>
+                <span
+                  className={cn(
+                    'tabular-nums',
+                    textColorMap[firstTokenVariant]
+                  )}
+                >
+                  {firstTokenLabel}
+                </span>
+                <span className='text-muted-foreground/40' aria-hidden='true'>
+                  ·
+                </span>
+              </>
+            )}
+            <span className='text-muted-foreground shrink-0'>
+              {t('Duration')}
+            </span>
+            <span
+              className={cn('tabular-nums', textColorMap[totalTimeVariant])}
+            >
+              {totalTimeLabel}
+            </span>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const labels = (
     <div

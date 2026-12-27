@@ -35,6 +35,8 @@ import { positiveIntegerSchema } from '../../utils/numeric-field'
 import { GroupRatioForm } from '../group-ratio-form'
 
 const defaults = {
+  UserGroups:
+    '{"default":{"description":"Default tier","discount_ratio":1,"topup_ratio":1,"default_pricing_group":"default"},"vip":{"description":"VIP tier","discount_ratio":0.8,"topup_ratio":1.2,"default_pricing_group":"default"}}',
   GroupRatio: '{"default":1,"vip":0.8}',
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
@@ -47,6 +49,7 @@ const defaults = {
 }
 
 const schema = z.object({
+  UserGroups: z.string().optional(),
   GroupRatio: z.string(),
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
@@ -371,5 +374,35 @@ describe('group settings workspace', () => {
     expect(JSON.parse(saved.GroupIcons ?? '{}')).toEqual({
       vip: 'Claude.Color',
     })
+  })
+
+  it('edits user groups independently and shows multiplied default in override rules', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(
+      <Fixture
+        onSave={onSave}
+        initial={{
+          GroupRatio: '{"default":1,"claude":1.3}',
+          UserUsableGroups: '{"default":"Default","claude":"Claude"}',
+          GroupGroupRatio: '{"vip":{"claude":0.9}}',
+        }}
+      />
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'User groups' }))
+    const userGroupsTable = screen.getByRole('table', { name: 'User groups' })
+    const vipRow = within(userGroupsTable)
+      .getByDisplayValue('vip')
+      .closest('tr')
+    if (!vipRow) throw new Error('Expected vip user group row')
+    const [discountInput] = within(vipRow).getAllByRole('spinbutton')
+    expect(discountInput).toHaveValue(0.8)
+
+    await user.click(screen.getByRole('tab', { name: 'Special ratio rules' }))
+    await user.click(screen.getByRole('button', { name: 'Rules for vip' }))
+    expect(
+      screen.getByText('(instead of 1.04 = 0.8 × 1.3)')
+    ).toBeInTheDocument()
   })
 })

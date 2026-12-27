@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,31 +15,93 @@ import (
 func GetUserUsableGroups(userGroup string) map[string]string {
 	groupsCopy := setting.GetUserUsableGroupsCopy()
 	if userGroup != "" {
-		specialSettings, b := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup)
-		if b {
-			// 处理特殊可用分组
+		removedBySpecial := make(map[string]struct{})
+		if specialSettings, ok := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup); ok {
+			// 处理兼容层特殊可用分组
 			for specialGroup, desc := range specialSettings {
 				if after, ok := strings.CutPrefix(specialGroup, "-:"); ok {
-					// 移除分组
-					groupToRemove := after
-					delete(groupsCopy, groupToRemove)
+					delete(groupsCopy, after)
+					removedBySpecial[after] = struct{}{}
 				} else if after, ok := strings.CutPrefix(specialGroup, "+:"); ok {
-					// 添加分组
-					groupToAdd := after
-					groupsCopy[groupToAdd] = desc
+					groupsCopy[after] = desc
+					delete(removedBySpecial, after)
 				} else {
-					// 直接添加分组
 					groupsCopy[specialGroup] = desc
+					delete(removedBySpecial, specialGroup)
 				}
 			}
 		}
-		// 如果userGroup不在UserUsableGroups中，返回UserUsableGroups + userGroup。
-		// 描述是英文源文本，由 web 控制台翻译；管理员配置的描述原样显示。
-		if _, ok := groupsCopy[userGroup]; !ok {
-			groupsCopy[userGroup] = "User group"
+
+		userGroupCfg, hasUserGroupCfg := ratio_setting.GetUserGroupConfig(userGroup)
+		if hasUserGroupCfg {
+			for _, extra := range userGroupCfg.ExtraPricingGroups {
+				if _, exists := groupsCopy[extra]; !exists {
+					groupsCopy[extra] = setting.GetUsableGroupDescription(extra)
+				}
+			}
+			for _, excluded := range userGroupCfg.ExcludedPricingGroups {
+				delete(groupsCopy, excluded)
+			}
+			if userGroupCfg.DefaultPricingGroup != "" &&
+				ratio_setting.ContainsGroupRatio(userGroupCfg.DefaultPricingGroup) &&
+				!slices.Contains(userGroupCfg.ExcludedPricingGroups, userGroupCfg.DefaultPricingGroup) {
+				if _, removed := removedBySpecial[userGroupCfg.DefaultPricingGroup]; !removed {
+					if _, exists := groupsCopy[userGroupCfg.DefaultPricingGroup]; !exists {
+						groupsCopy[userGroupCfg.DefaultPricingGroup] = setting.GetUsableGroupDescription(userGroupCfg.DefaultPricingGroup)
+					}
+				}
+			}
+		}
+
+		// 兼容旧配置：仅当同名分组本身是真实存在的定价分组且未被显式排除时，才默认允许使用。
+		if ratio_setting.ContainsGroupRatio(userGroup) {
+			excluded := hasUserGroupCfg && slices.Contains(userGroupCfg.ExcludedPricingGroups, userGroup)
+			_, removed := removedBySpecial[userGroup]
+			if !excluded && !removed {
+				if _, ok := groupsCopy[userGroup]; !ok {
+					groupsCopy[userGroup] = "User group"
+				}
+			}
 		}
 	}
 	return groupsCopy
+}
+
+// ResolveDefaultPricingGroup returns the pricing group to route a request to
+// when a token or caller does not specify an explicit pricing group.
+func ResolveDefaultPricingGroup(userGroup string) (string, bool) {
+	usable := GetUserUsableGroups(userGroup)
+	isUsablePricingGroup := func(name string) bool {
+		if name == "" || name == "auto" {
+			return false
+		}
+		_, ok := usable[name]
+		return ok && ratio_setting.ContainsGroupRatio(name)
+	}
+
+	if cfg, ok := ratio_setting.GetUserGroupConfig(userGroup); ok {
+		if isUsablePricingGroup(cfg.DefaultPricingGroup) {
+			return cfg.DefaultPricingGroup, true
+		}
+	}
+	if isUsablePricingGroup(userGroup) {
+		return userGroup, true
+	}
+	if isUsablePricingGroup("default") {
+		return "default", true
+	}
+
+	candidates := make([]string, 0, len(usable))
+	for name := range usable {
+		if isUsablePricingGroup(name) {
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", false
+	}
+	slices.Sort(candidates)
+	return candidates[0], true
 }
 
 func GroupInUserUsableGroups(userGroup, groupName string) bool {
@@ -122,13 +185,9 @@ func GetGroupsEnabledModels(groups []string) []string {
 	return models
 }
 
-// GetUserGroupRatio 获取用户使用某个分组的倍率
+// GetUserGroupRatio 获取用户在某个定价分组下的最终生效倍率
 // userGroup 用户分组
-// group 需要获取倍率的分组
+// group 定价分组
 func GetUserGroupRatio(userGroup, group string) float64 {
-	ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group)
-	if ok {
-		return ratio
-	}
-	return ratio_setting.GetGroupRatio(group)
+	return ratio_setting.ResolveGroupRatio(userGroup, group).EffectiveRatio
 }

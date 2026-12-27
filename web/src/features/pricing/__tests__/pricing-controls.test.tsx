@@ -410,4 +410,25 @@ describe('pricing controls', () => {
     await user.keyboard('{Escape}')
     expect(await screen.findByRole('button', { name: /Filter/ })).toHaveFocus()
   })
+
+  it('displays removable active filter chips and clears them from the toolbar', async () => {
+    const props = {
+      ...toolbarProps(),
+      quotaTypeFilter: 'token',
+      endpointTypeFilter: 'anthropic',
+      tagFilter: 'Vision',
+      hasActiveFilters: true,
+      activeFilterCount: 3,
+    }
+    const user = userEvent.setup()
+    render(<PricingToolbar {...props} />)
+    await user.click(screen.getByRole('button', { name: 'Token-based' }))
+    expect(props.onQuotaTypeChange).toHaveBeenCalledWith('all')
+    await user.click(screen.getByRole('button', { name: 'Anthropic' }))
+    expect(props.onEndpointTypeChange).toHaveBeenCalledWith('all')
+    await user.click(screen.getByRole('button', { name: 'Vision' }))
+    expect(props.onTagChange).toHaveBeenCalledWith('all')
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(props.onClearFilters).toHaveBeenCalledOnce()
+  })
 })

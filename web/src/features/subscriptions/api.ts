@@ -233,7 +233,17 @@ export async function updateBillingPreference(
   return res.data
 }
 
-export async function getGroups(): Promise<ApiResponse<string[]>> {
-  const res = await api.get('/api/group')
+export type SubscriptionUserGroupOption = {
+  name: string
+  description?: string
+  discount_ratio: number
+  topup_ratio: number
+  default_pricing_group: string
+}
+
+export async function getUserGroupOptions(): Promise<
+  ApiResponse<SubscriptionUserGroupOption[]>
+> {
+  const res = await api.get('/api/user_group/')
   return res.data
 }

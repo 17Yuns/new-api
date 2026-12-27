@@ -1,7 +1,9 @@
 package model
 
 import (
+	"errors"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -193,6 +195,171 @@ func InitOptionMap() {
 	common.OptionMapRWMutex.Unlock()
 	if err := LoadOptionsFromDatabase(); err != nil {
 		common.SysError(common.LogText("failed to load options from database: %s", err.Error()))
+		return
+	}
+	ensureUserGroupsBootstrapped()
+}
+
+// ensureUserGroupsBootstrapped migrates legacy deployments or seeds fresh
+// deployments with an explicit user_group_setting.groups row exactly once.
+func ensureUserGroupsBootstrapped() {
+	if DB == nil || !DB.Migrator().HasTable(&Option{}) {
+		return
+	}
+	var existing Option
+	err := DB.Where(Option{Key: ratio_setting.UserGroupOptionKey}).First(&existing).Error
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return
+	}
+
+	groupCol := commonGroupCol
+	if groupCol == "" {
+		groupCol = "`group`"
+	}
+
+	discovered := make(map[string]struct{})
+	hasNonDefaultDBGroups := false
+
+	if DB.Migrator().HasTable(&User{}) {
+		var userGroups []string
+		if err := DB.Model(&User{}).Distinct(groupCol).Pluck(groupCol, &userGroups).Error; err == nil {
+			for _, raw := range userGroups {
+				name := strings.TrimSpace(raw)
+				if name == "" || name == "auto" || name == "all" {
+					continue
+				}
+				discovered[name] = struct{}{}
+				if name != "default" {
+					hasNonDefaultDBGroups = true
+				}
+			}
+		}
+	}
+
+	if DB.Migrator().HasTable(&SubscriptionPlan{}) {
+		var upgradeGroups, downgradeGroups []string
+		if err := DB.Model(&SubscriptionPlan{}).Distinct("upgrade_group").Pluck("upgrade_group", &upgradeGroups).Error; err == nil {
+			for _, raw := range upgradeGroups {
+				name := strings.TrimSpace(raw)
+				if name == "" || name == "auto" || name == "all" {
+					continue
+				}
+				discovered[name] = struct{}{}
+				if name != "default" {
+					hasNonDefaultDBGroups = true
+				}
+			}
+		}
+		if err := DB.Model(&SubscriptionPlan{}).Distinct("downgrade_group").Pluck("downgrade_group", &downgradeGroups).Error; err == nil {
+			for _, raw := range downgradeGroups {
+				name := strings.TrimSpace(raw)
+				if name == "" || name == "auto" || name == "all" {
+					continue
+				}
+				discovered[name] = struct{}{}
+				if name != "default" {
+					hasNonDefaultDBGroups = true
+				}
+			}
+		}
+	}
+
+	var legacyOptionCount int64
+	_ = DB.Model(&Option{}).Where(Option{Key: "GroupRatio"}).
+		Or(Option{Key: "GroupGroupRatio"}).
+		Or(Option{Key: "TopupGroupRatio"}).
+		Count(&legacyOptionCount).Error
+
+	var bootstrapGroups map[string]ratio_setting.UserGroupConfig
+	if legacyOptionCount > 0 || hasNonDefaultDBGroups {
+		// Legacy upgrade: create separated user groups with DiscountRatio=1 so
+		// existing pricing/override billing never double-discounts silently.
+		topupRatios := common.GetTopupGroupRatioCopy()
+		for name := range topupRatios {
+			trimmed := strings.TrimSpace(name)
+			if trimmed != "" && trimmed != "auto" && trimmed != "all" {
+				discovered[trimmed] = struct{}{}
+			}
+		}
+		for name := range ratio_setting.GetGroupRatioSetting().GroupGroupRatio.ReadAll() {
+			trimmed := strings.TrimSpace(name)
+			if trimmed != "" && trimmed != "auto" && trimmed != "all" {
+				discovered[trimmed] = struct{}{}
+			}
+		}
+		specialUsable := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.ReadAll()
+		for name := range specialUsable {
+			trimmed := strings.TrimSpace(name)
+			if trimmed != "" && trimmed != "auto" && trimmed != "all" {
+				discovered[trimmed] = struct{}{}
+			}
+		}
+		discovered["default"] = struct{}{}
+
+		usableDescs := setting.GetUserUsableGroupsCopy()
+		bootstrapGroups = make(map[string]ratio_setting.UserGroupConfig, len(discovered))
+		for name := range discovered {
+			topupRatio := topupRatios[name]
+			if topupRatio <= 0 {
+				topupRatio = 1
+			}
+			defaultPricing := "default"
+			if ratio_setting.ContainsGroupRatio(name) {
+				defaultPricing = name
+			}
+			desc := strings.TrimSpace(usableDescs[name])
+			if desc == "" {
+				if name == "default" {
+					desc = "Default user group"
+				} else {
+					desc = name
+				}
+			}
+			var extra, excluded []string
+			if rules, ok := specialUsable[name]; ok {
+				for ruleKey := range rules {
+					if target, ok := strings.CutPrefix(ruleKey, "-:"); ok {
+						excluded = append(excluded, target)
+					} else if target, ok := strings.CutPrefix(ruleKey, "+:"); ok {
+						extra = append(extra, target)
+					} else if ruleKey != "" {
+						extra = append(extra, ruleKey)
+					}
+				}
+				slices.Sort(extra)
+				slices.Sort(excluded)
+			}
+			bootstrapGroups[name] = ratio_setting.UserGroupConfig{
+				Description:           desc,
+				DiscountRatio:         1,
+				TopupRatio:            topupRatio,
+				DefaultPricingGroup:   defaultPricing,
+				ExtraPricingGroups:    extra,
+				ExcludedPricingGroups: excluded,
+			}
+		}
+	} else {
+		bootstrapGroups = ratio_setting.GetUserGroupsCopy()
+	}
+
+	encodedBytes, err := common.Marshal(bootstrapGroups)
+	if err != nil {
+		common.SysError(common.LogText("failed to marshal bootstrapped user groups: %s", err.Error()))
+		return
+	}
+	record := Option{
+		Key:   ratio_setting.UserGroupOptionKey,
+		Value: string(encodedBytes),
+	}
+	if err := DB.FirstOrCreate(&record, Option{Key: ratio_setting.UserGroupOptionKey}).Error; err != nil {
+		common.SysError(common.LogText("failed to persist bootstrapped user groups: %s", err.Error()))
+		return
+	}
+	if err := updateOptionMap(ratio_setting.UserGroupOptionKey, record.Value); err != nil {
+		common.SysError(common.LogText("failed to load bootstrapped user groups: %s", err.Error()))
 	}
 }
 
@@ -213,13 +380,25 @@ func LoadOptionsFromDatabase() error {
 		}
 	}()
 	passkeyOptions := make(map[string]string)
+	var deferredUserGroups string
+	hasDeferredUserGroups := false
 	for _, option := range options {
 		if IsPasskeyDomainOption(option.Key) {
 			passkeyOptions[option.Key] = option.Value
 			continue
 		}
+		if option.Key == ratio_setting.UserGroupOptionKey {
+			deferredUserGroups = option.Value
+			hasDeferredUserGroups = true
+			continue
+		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
+			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
+		}
+	}
+	if hasDeferredUserGroups {
+		if err := updateOptionMap(ratio_setting.UserGroupOptionKey, deferredUserGroups); err != nil {
 			common.SysLog(common.LogText("failed to update option map: %s", err.Error()))
 		}
 	}
@@ -285,6 +464,19 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
+	}
+	if key == ratio_setting.UserGroupOptionKey {
+		_, err := ratio_setting.ValidateUserGroupsJSON(value, true)
+		return err
+	}
+	if key == "GroupRatio" {
+		return ratio_setting.CheckGroupRatio(value)
+	}
+	if key == "GroupGroupRatio" {
+		return ratio_setting.CheckGroupGroupRatio(value)
+	}
+	if key == "TopupGroupRatio" {
+		return common.CheckTopupGroupRatio(value)
 	}
 	return nil
 }
@@ -674,10 +866,19 @@ func updateOptionMap(key string, value string) (err error) {
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
 	case "GroupRatio":
 		err = ratio_setting.UpdateGroupRatioByJSONString(value)
+		if err == nil {
+			InvalidatePricingCache()
+		}
 	case "GroupGroupRatio":
 		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
+		if err == nil {
+			InvalidatePricingCache()
+		}
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
+		if err == nil {
+			InvalidatePricingCache()
+		}
 	case "GroupIcons":
 		err = setting.UpdateGroupIconsByJSONString(value)
 	case "CompletionRatio":
@@ -724,6 +925,16 @@ func updateOptionMap(key string, value string) (err error) {
 func handleConfigUpdate(key, value string) bool {
 	if key == operation_setting.ToolPriceOptionKey {
 		operation_setting.LoadToolPricesFromJSONString(value)
+		return true
+	}
+	if key == ratio_setting.UserGroupOptionKey {
+		if err := ratio_setting.UpdateUserGroupsByJSONString(value); err != nil {
+			common.SysError(common.LogText("failed to update user groups: %s", err.Error()))
+			return true
+		}
+		common.OptionMap[key] = ratio_setting.UserGroups2JSONString()
+		common.OptionMap["TopupGroupRatio"] = common.TopupGroupRatio2JSONString()
+		InvalidatePricingCache()
 		return true
 	}
 

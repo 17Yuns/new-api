@@ -42,6 +42,7 @@ const getModelDefaults = (settings: BillingSettings) => ({
 })
 
 const getGroupDefaults = (settings: BillingSettings) => ({
+  UserGroups: settings['user_group_setting.groups'],
   TopupGroupRatio: settings.TopupGroupRatio,
   GroupRatio: settings.GroupRatio,
   UserUsableGroups: settings.UserUsableGroups,

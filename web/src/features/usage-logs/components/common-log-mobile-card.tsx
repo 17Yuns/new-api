@@ -32,13 +32,22 @@ import dayjs from '@/lib/dayjs'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
-import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
+import {
+  formatClientDisplay,
+  formatModelName,
+  formatReasoningDisplay,
+  logTokenName,
+  parseLogOther,
+  resolveReasoningInfo,
+} from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
   isTimingLogType,
 } from '../lib/utils'
+import { ClientBadge } from './client-badge'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
+import { ReasoningBadge } from './reasoning-badge'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -49,6 +58,9 @@ type FieldName =
   | 'channel'
   | 'token'
   | 'group'
+  | 'reasoning'
+  | 'client'
+  | 'ip'
   | 'time'
 type LogField = {
   label: string
@@ -70,6 +82,8 @@ export function CommonLogMobileCard<TData>(props: {
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
+  const reasoningInfo = resolveReasoningInfo(other)
+  const reasoningLabel = formatReasoningDisplay(reasoningInfo, t)
   const config = getLogTypeConfig(log.type, other)
   const group = log.group || other?.group || ''
   const groupRatio =
@@ -116,13 +130,40 @@ export function CommonLogMobileCard<TData>(props: {
       visible: displayable && props.cells.has('token_name') && !!group,
       sensitive: true,
     },
+    reasoning: {
+      label: t('Reasoning Effort'),
+      value: reasoningLabel,
+      visible: displayable && props.cells.has('reasoning') && !!reasoningLabel,
+    },
+    client: {
+      label: t('Client'),
+      value: formatClientDisplay(other?.client_info, true, t),
+      visible:
+        displayable &&
+        props.cells.has('client') &&
+        !!formatClientDisplay(other?.client_info, false, t),
+    },
+    ip: {
+      label: t('IP'),
+      value: log.ip,
+      visible: displayable && props.cells.has('ip') && !!log.ip,
+      sensitive: true,
+    },
   }
   const selected = selectedField ? fields[selectedField] : undefined
   const activeField =
     selected?.visible && (!selected.sensitive || context.sensitiveVisible)
       ? selected
       : undefined
-  const metadata: FieldName[] = ['user', 'channel', 'token', 'group']
+  const metadata: FieldName[] = [
+    'user',
+    'channel',
+    'token',
+    'group',
+    'reasoning',
+    'client',
+    'ip',
+  ]
   const visibleMetadata = metadata.filter((id) => fields[id].visible)
   const costCell = props.cells.get('quota')
   const contentCell = props.cells.get('content')
@@ -188,7 +229,8 @@ export function CommonLogMobileCard<TData>(props: {
         {timing &&
           (props.cells.has('use_time') || props.cells.has('is_stream')) && (
             <div className='col-start-2 flex min-w-0 flex-col items-end gap-1 [overflow-wrap:anywhere]'>
-              {props.cells.has('is_stream') && (
+              {(props.cells.has('is_stream') ||
+                props.cells.has('use_time')) && (
                 <StreamTpsCell
                   compact
                   className='min-h-5 max-w-full min-w-0 justify-end'
@@ -239,7 +281,30 @@ export function CommonLogMobileCard<TData>(props: {
                   className='border-border/60 bg-muted/30 text-foreground max-w-full rounded-md border px-1.5 py-0.5 text-sm'
                 />
               )
+            } else if (id === 'reasoning') {
+              fieldContent = (
+                <ReasoningBadge
+                  reasoningInfo={reasoningInfo}
+                  disableTooltip
+                  className='max-w-full'
+                />
+              )
+            } else if (id === 'client') {
+              fieldContent = (
+                <ClientBadge
+                  clientInfo={other?.client_info}
+                  disableTooltip
+                  className='max-w-full'
+                />
+              )
+            } else if (id === 'ip') {
+              fieldContent = (
+                <span className='truncate font-mono text-xs tabular-nums'>
+                  {field.value}
+                </span>
+              )
             }
+            const canRevealField = !field.sensitive || context.sensitiveVisible
             return (
               <div key={id} className='flex min-w-0 items-center gap-2'>
                 <span className='text-muted-foreground max-w-[40%] shrink-0 text-xs [overflow-wrap:anywhere]'>
@@ -262,7 +327,7 @@ export function CommonLogMobileCard<TData>(props: {
                     field.label
                   )}
                 </span>
-                {context.sensitiveVisible ? (
+                {canRevealField ? (
                   <Button
                     variant='ghost'
                     aria-label={`${field.label}: ${field.value}`}
@@ -371,6 +436,14 @@ export function CommonLogMobileCard<TData>(props: {
                   channelCell.column.columnDef.cell,
                   channelCell.getContext()
                 )}
+              </div>
+            )}
+            {selectedField === 'client' && other?.client_info?.user_agent && (
+              <div className='space-y-2'>
+                <p className='text-muted-foreground'>{t('User Agent')}</p>
+                <p className='font-mono text-sm [overflow-wrap:anywhere]'>
+                  {other.client_info.user_agent}
+                </p>
               </div>
             )}
             {selectedField === 'user' && (

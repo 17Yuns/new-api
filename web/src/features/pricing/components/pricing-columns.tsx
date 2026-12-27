@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import {
   BadgeCell,
   BadgeListCell,
@@ -27,6 +28,7 @@ import {
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 
 import { parseTags } from '../lib/filters'
 import type { PricingModel } from '../types'
@@ -55,19 +57,41 @@ export function usePricingColumns(
       ),
       cell: ({ row }) => {
         const model = row.original
-        const modelIconKey = model.icon || model.vendor_icon
-        const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 14) : null
+        const resolved = resolveModelProvider(model.model_name || '')
+        const modelIconKey = model.icon || model.vendor_icon || resolved?.icon
+        const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 16) : null
 
         return (
-          <div className='flex max-w-full min-w-0 items-center gap-2'>
-            {modelIcon}
-            <span className='truncate font-mono text-sm font-medium'>
-              {model.model_name}
+          <div className='group/model flex max-w-full min-w-0 items-center gap-2.5'>
+            <span className='border-border/65 bg-background flex size-7 shrink-0 items-center justify-center rounded-lg border shadow-2xs'>
+              {modelIcon ?? (
+                <span className='text-muted-foreground text-xs font-semibold'>
+                  {model.model_name?.charAt(0).toUpperCase() || '?'}
+                </span>
+              )}
+            </span>
+            <div className='flex min-w-0 flex-1 flex-col'>
+              <span className='text-foreground truncate font-mono text-[13.5px] font-medium'>
+                {model.model_name}
+              </span>
+              {model.description && (
+                <span className='text-muted-foreground max-w-[260px] truncate text-[11px]'>
+                  {model.description}
+                </span>
+              )}
+            </div>
+            <span onClick={(e) => e.stopPropagation()}>
+              <CopyButton
+                value={model.model_name}
+                tooltip={t('Copy model name')}
+                className='text-muted-foreground size-6 rounded-md opacity-0 transition-opacity group-hover/model:opacity-100 focus-visible:opacity-100'
+                iconClassName='size-3'
+              />
             </span>
           </div>
         )
       },
-      minSize: 200,
+      minSize: 220,
     },
 
     // Type column
@@ -91,18 +115,18 @@ export function usePricingColumns(
       cell: ({ row }) => (
         <ModelPriceCell model={row.original} options={options} />
       ),
-      size: 180,
+      size: 185,
       enableSorting: false,
     },
 
-    // Cached price column (Vercel AI Gateway style)
+    // Cached price column
     {
       id: 'cached_price',
       header: t('Cached'),
       cell: ({ row }) => (
         <CachedPriceCell model={row.original} options={options} />
       ),
-      size: 110,
+      size: 115,
       enableSorting: false,
     },
 
@@ -116,21 +140,18 @@ export function usePricingColumns(
           return <span className='text-muted-foreground/50 text-xs'>—</span>
         }
         const vendorIcon = model.vendor_icon
-          ? getLobeIcon(model.vendor_icon, 12)
+          ? getLobeIcon(model.vendor_icon, 14)
           : null
         return (
           <BadgeCell className='gap-1.5'>
             {vendorIcon}
-            <StatusBadge
-              label={model.vendor_name}
-              autoColor={model.vendor_name}
-              size='sm'
-              copyable={false}
-            />
+            <span className='text-foreground/85 truncate text-xs font-medium'>
+              {model.vendor_name}
+            </span>
           </BadgeCell>
         )
       },
-      size: 130,
+      size: 135,
       enableSorting: false,
     },
 
@@ -146,9 +167,10 @@ export function usePricingColumns(
               <StatusBadge
                 key={tag}
                 label={tag}
-                autoColor={tag}
+                variant='neutral'
                 size='sm'
                 copyable={false}
+                className='border-border/60 bg-muted/45 !text-foreground/80 rounded-md border px-1.5 text-[11px]'
               />
             ))}
           />
@@ -170,15 +192,16 @@ export function usePricingColumns(
               <StatusBadge
                 key={ep}
                 label={ep}
-                autoColor={ep}
+                variant='neutral'
                 size='sm'
                 copyable={false}
+                className='border-border/60 bg-muted/45 !text-foreground/80 rounded-md border px-1.5 font-mono text-[11px]'
               />
             ))}
           />
         )
       },
-      size: 130,
+      size: 135,
       enableSorting: false,
     },
 
@@ -197,7 +220,7 @@ export function usePricingColumns(
           />
         )
       },
-      size: 130,
+      size: 135,
       enableSorting: false,
     },
   ]

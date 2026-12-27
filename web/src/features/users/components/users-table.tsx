@@ -35,7 +35,7 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
-import { getGroups, getUsers, searchUsers } from '../api'
+import { getAdminUserGroups, getUsers, searchUsers } from '../api'
 import {
   USER_STATUS,
   getUserStatusOptions,
@@ -101,9 +101,9 @@ export function UsersTable() {
       | string[]
       | undefined) ?? []
 
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
+  const { data: userGroupsData } = useQuery({
+    queryKey: ['admin-user-groups'],
+    queryFn: async () => requireServerSuccess(await getAdminUserGroups()),
     staleTime: 5 * 60 * 1000,
   })
 
@@ -245,9 +245,9 @@ export function UsersTable() {
           {
             columnId: 'group',
             title: t('User Group'),
-            options: (groupsData?.data ?? []).map((group) => ({
-              label: group,
-              value: group,
+            options: (userGroupsData?.data ?? []).map((group) => ({
+              label: group.name,
+              value: group.name,
             })),
             singleSelect: true,
             translateOptionLabels: false,

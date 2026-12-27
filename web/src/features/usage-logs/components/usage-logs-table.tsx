@@ -33,7 +33,11 @@ import {
 } from '@/features/subscriptions/api'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { createServerError } from '@/lib/server-error-message'
+import { getUserGroups } from '@/lib/api'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -101,6 +105,28 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const { data: groupMeta } = useQuery({
+    queryKey: ['user-groups'],
+    enabled: logCategory === 'common' && userId != null,
+    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    select: (res) => {
+      const ratios: Record<string, number> = {}
+      const icons: Record<string, string> = {}
+      if (!res.success || !res.data) return { ratios, icons }
+      for (const [group, info] of Object.entries(res.data)) {
+        const numericRatio =
+          typeof info.ratio === 'number' ? info.ratio : Number(info.ratio)
+        if (Number.isFinite(numericRatio)) {
+          ratios[group] = numericRatio
+        }
+        if (typeof info.icon === 'string' && info.icon.trim()) {
+          icons[group] = info.icon.trim()
+        }
+      }
+      return { ratios, icons }
+    },
+  })
+
   const { data: showBillingSource = false } = useQuery({
     queryKey: ['usage-log-billing-source', isAdmin, userId],
     enabled: logCategory === 'common' && userId != null,
@@ -146,6 +172,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       { columnId: 'model_name', searchKey: 'model', type: 'string' as const },
       { columnId: 'token_name', searchKey: 'token', type: 'string' as const },
       { columnId: 'group', searchKey: 'group', type: 'string' as const },
+      { columnId: 'ip', searchKey: 'ip', type: 'string' as const },
       ...(isAdmin
         ? [
             {
@@ -206,7 +233,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     logCategory,
     isAdmin,
     isRoot,
-    showBillingSource
+    showBillingSource,
+    groupMeta
   )
   const isLoadingData = isLoading || (isFetching && !data)
 

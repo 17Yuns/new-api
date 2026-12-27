@@ -100,6 +100,18 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	}
 }
 
+func appendGroupRatioBreakdown(info hosttypes.GroupRatioInfo, other *model.LogOther) {
+	if other == nil || info.Mode == "" {
+		return
+	}
+	other.SetPublic("group_ratio_mode", info.Mode)
+	if info.UserGroup != "" {
+		other.SetPublic("user_group", info.UserGroup)
+	}
+	other.SetPublic("user_group_discount", info.UserGroupDiscount)
+	other.SetPublic("pricing_group_ratio", info.PricingGroupRatio)
+}
+
 func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelRatio, groupRatio, completionRatio float64,
 	cacheTokens int, cacheRatio float64, modelPrice float64, userGroupRatio float64) *model.LogOther {
 	MarkRequestPolicySuccess(ctx, relayInfo.StreamStatus)
@@ -111,9 +123,13 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("cache_ratio", cacheRatio)
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
+	appendGroupRatioBreakdown(relayInfo.PriceData.GroupRatioInfo, other)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
+	}
+	if reasoningInfo := relayInfo.EffectiveReasoningInfo(); reasoningInfo != nil {
+		other.SetPublic("reasoning_info", reasoningInfo)
 	}
 	if relayInfo.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)
@@ -344,6 +360,7 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData hosttypes.P
 	if priceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", priceData.GroupRatioInfo.GroupSpecialRatio)
 	}
+	appendGroupRatioBreakdown(priceData.GroupRatioInfo, other)
 	appendRequestPath(nil, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
 	return other

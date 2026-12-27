@@ -86,7 +86,7 @@ import {
   createUser,
   updateUser,
   getUser,
-  getGroups,
+  getAdminUserGroups,
   getPermissionCatalog,
 } from '../api'
 import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
@@ -122,14 +122,14 @@ export function UsersMutateDrawer({
   // routine edits of an administrator do not require step-up verification.
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
 
-  // Fetch groups
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
+  // Fetch user groups
+  const { data: userGroupsData } = useQuery({
+    queryKey: ['admin-user-groups'],
+    queryFn: async () => requireServerSuccess(await getAdminUserGroups()),
     staleTime: 5 * 60 * 1000,
   })
 
-  const groups = groupsData?.data || []
+  const userGroups = userGroupsData?.data || []
 
   // Permission catalog is owned by the backend; fetched once and reused.
   const { data: permissionCatalog = EMPTY_PERMISSION_CATALOG } = useQuery({
@@ -437,9 +437,12 @@ export function UsersMutateDrawer({
                         <FormLabel>{t('Group')}</FormLabel>
                         <FormControl>
                           <Combobox
-                            options={groups.map((group) => ({
-                              value: group,
-                              label: group,
+                            options={userGroups.map((group) => ({
+                              value: group.name,
+                              label:
+                                group.discount_ratio !== 1
+                                  ? `${group.name} (${group.discount_ratio}x)`
+                                  : group.name,
                             }))}
                             onValueChange={field.onChange}
                             value={field.value}

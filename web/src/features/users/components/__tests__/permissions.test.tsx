@@ -71,8 +71,20 @@ function renderPermissions(viewerRole: number, allowed?: boolean) {
         },
       }
     }
-    if (url === '/api/group/') {
-      return { data: { success: true, data: ['default'] } }
+    if (url === '/api/user_group/') {
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              name: 'default',
+              discount_ratio: 1,
+              topup_ratio: 1,
+              default_pricing_group: 'default',
+            },
+          ],
+        },
+      }
     }
     if (url === '/api/verify/methods') {
       return {

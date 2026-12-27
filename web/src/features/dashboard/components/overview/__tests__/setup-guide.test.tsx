@@ -80,6 +80,14 @@ beforeEach(() => {
       case '/api/data/self':
         return { data: { success: true, data: [] } }
       default:
+        if (url.startsWith('/api/log/self/stat')) {
+          return {
+            data: {
+              success: true,
+              data: { quota: 2500000, rpm: 12, tpm: 48500 },
+            },
+          }
+        }
         throw new Error(`Unexpected dashboard request: ${url}`)
     }
   })
@@ -233,6 +241,15 @@ describe('overview setup guide', () => {
       await screen.findByRole('button', { name: 'Setup guide' })
     ).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText(/Setup progress:/)).not.toBeInTheDocument()
+  })
+
+  it('shows live usage, RPM, and TPM telemetry in the dashboard overview', async () => {
+    await renderOverview()
+
+    expect(await screen.findByText('RPM')).toBeVisible()
+    expect(screen.getByText('TPM')).toBeVisible()
+    expect(await screen.findByText('12')).toBeVisible()
+    expect(screen.getByTitle('48,500')).toBeVisible()
   })
 
   it('does not show a completed setup entry when the key lookup fails', async () => {

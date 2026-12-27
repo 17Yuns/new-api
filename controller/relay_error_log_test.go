@@ -45,10 +45,12 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 		require.NoError(t, sqlDB.Close())
 	})
 
-	require.NoError(t, database.Create(&model.User{Id: 7, Username: "log-owner", Group: "default"}).Error)
+	require.NoError(t, database.Create(&model.User{Id: 7, Username: "log-owner", Group: "default", Setting: `{"record_ip_log":true}`}).Error)
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx.Request.RemoteAddr = "203.0.113.42:54321"
+	ctx.Request.Header.Set("User-Agent", "claude-cli/2.1.76 (external, cli)")
 	ctx.Set("id", 7)
 	ctx.Set("username", "log-owner")
 	ctx.Set("token_name", "test-token")
@@ -74,9 +76,15 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 	var stored model.Log
 	require.NoError(t, database.First(&stored).Error)
 	assert.Equal(t, channelSnapshot.ChannelId, stored.ChannelId)
+	assert.Equal(t, "203.0.113.42", stored.Ip)
 	storedOther, err := common.StrToMap(stored.Other)
 	require.NoError(t, err)
 	assert.Equal(t, float64(http.StatusBadGateway), storedOther["status_code"])
+	clientInfo, ok := storedOther["client_info"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "claude_code", clientInfo["key"])
+	assert.Equal(t, "Claude Code", clientInfo["name"])
+	assert.Equal(t, "2.1.76", clientInfo["version"])
 	for _, key := range []string{"channel_id", "channel_name", "channel_type"} {
 		assert.NotContains(t, storedOther, key)
 	}
@@ -84,14 +92,16 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 	require.True(t, ok)
 	assert.Equal(t, []any{"101"}, adminInfo["use_channel"])
 
-	logs, total, err := model.GetUserLogs(7, model.LogFilter{Type: model.LogTypeError}, 0, 10)
+	logs, total, err := model.GetUserLogs(7, model.LogFilter{Type: model.LogTypeError, Ip: "203.0.113.42"}, 0, 10)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Len(t, logs, 1)
 	assert.Equal(t, channelSnapshot.ChannelId, logs[0].ChannelId)
+	assert.Equal(t, "203.0.113.42", logs[0].Ip)
 	assert.Empty(t, logs[0].ChannelName)
 	userOther, err := common.StrToMap(logs[0].Other)
 	require.NoError(t, err)
+	assert.Contains(t, userOther, "client_info")
 	assert.NotContains(t, userOther, "admin_info")
 	for _, key := range []string{"channel_id", "channel_name", "channel_type"} {
 		assert.NotContains(t, userOther, key)

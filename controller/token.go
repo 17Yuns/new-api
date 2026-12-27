@@ -333,11 +333,23 @@ func AddToken(c *gin.Context) {
 		common.ApiErrorT(c, "Maximum number of tokens reached ({{max}})", map[string]any{"max": maxTokens})
 		return
 	}
+	token.Group = strings.TrimSpace(token.Group)
 	if token.Group == "auto" {
 		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
 			return
 		}
 	} else {
+		if token.Group != "" {
+			userGroup, groupErr := getTokenRequestUserGroup(c)
+			if groupErr != nil {
+				common.ApiError(c, groupErr)
+				return
+			}
+			if !service.IsUserSelectableGroup(userGroup, token.Group) {
+				common.ApiErrorT(c, "Group {{group}} is unavailable or unauthorized", map[string]any{"group": token.Group})
+				return
+			}
+		}
 		token.CrossGroupRetry = false
 		_ = token.SetAutoGroups(nil)
 	}
@@ -458,6 +470,18 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.AllowIps = token.AllowIps
 		if request.AllowUserQuotaQuery != nil {
 			cleanToken.AllowUserQuotaQuery = *request.AllowUserQuotaQuery
+		}
+		token.Group = strings.TrimSpace(token.Group)
+		if token.Group != "" && token.Group != "auto" && token.Group != previous.Group {
+			userGroup, groupErr := getTokenRequestUserGroup(c)
+			if groupErr != nil {
+				common.ApiError(c, groupErr)
+				return
+			}
+			if !service.IsUserSelectableGroup(userGroup, token.Group) {
+				common.ApiErrorT(c, "Group {{group}} is unavailable or unauthorized", map[string]any{"group": token.Group})
+				return
+			}
 		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry

@@ -100,6 +100,17 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	return rootUser.Id, nil
 }
 
+func newChannelTestContext(ctx context.Context, requestPath string) (*gin.Context, *httptest.ResponseRecorder) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
+	// The synthetic request has no client. Discard httptest's placeholder address.
+	c.Request.RemoteAddr = ""
+	common.SetContextKey(c, constant.ContextKeyIsChannelTest, true)
+	c.Request.Header.Set("Content-Type", "application/json")
+	return c, w
+}
+
 func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
 	if ctx == nil {
 		ctx = context.Background()
@@ -125,9 +136,6 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
 		}
 	}
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-
 	testModel = strings.TrimSpace(testModel)
 	if testModel == "" {
 		if channel.TestModel != nil && *channel.TestModel != "" {
@@ -193,7 +201,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	if isStream && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
 	}
-	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
+	c, w := newChannelTestContext(ctx, requestPath)
 
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
@@ -205,8 +213,6 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	cache.WriteContext(c)
 	c.Set("id", testUserID)
 
-	//c.Request.Header.Set("Authorization", "Bearer "+channel.Key)
-	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("channel", channel.Type)
 	c.Set("base_url", channel.GetBaseURL())
 	group, _ := model.GetUserGroup(testUserID, false)

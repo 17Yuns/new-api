@@ -17,13 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronRight } from 'lucide-react'
-import { memo, useMemo, type ReactNode } from 'react'
+import { memo, useMemo, type MouseEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -56,6 +57,105 @@ export interface ModelCardProps {
   perf?: ModelPerfBadgeData
 }
 
+function formatCompactContext(tokens?: number): string | null {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return null
+  if (tokens >= 1_000_000) {
+    const val = tokens / 1_000_000
+    return `${Number.isInteger(val) ? val : val.toFixed(1)}M`
+  }
+  if (tokens >= 1_000) {
+    const val = tokens / 1_000
+    return `${Number.isInteger(val) ? val : val.toFixed(0)}K`
+  }
+  return String(tokens)
+}
+
+type VendorCardTheme = {
+  surface: string
+  accent: string
+  iconBox: string
+}
+
+function getVendorCardTheme(vendorKey?: string): VendorCardTheme {
+  const key = (vendorKey || '').toLowerCase()
+  if (key.includes('anthropic') || key.includes('claude')) {
+    return {
+      surface:
+        'bg-gradient-to-br from-orange-500/[0.055] via-card via-45% to-card dark:from-orange-500/[0.11]',
+      accent: 'from-orange-500/75 via-amber-500/45 to-transparent',
+      iconBox:
+        'border-orange-500/20 bg-orange-500/[0.08] dark:border-orange-400/25 dark:bg-orange-500/[0.14]',
+    }
+  }
+  if (key.includes('openai') || key.includes('gpt') || key.includes('sora')) {
+    return {
+      surface:
+        'bg-gradient-to-br from-emerald-500/[0.05] via-card via-45% to-card dark:from-emerald-500/[0.10]',
+      accent: 'from-emerald-500/70 via-teal-500/40 to-transparent',
+      iconBox:
+        'border-emerald-500/20 bg-emerald-500/[0.08] dark:border-emerald-400/25 dark:bg-emerald-500/[0.14]',
+    }
+  }
+  if (key.includes('google') || key.includes('gemini') || key.includes('veo')) {
+    return {
+      surface:
+        'bg-gradient-to-br from-sky-500/[0.055] via-card via-45% to-card dark:from-sky-500/[0.11]',
+      accent: 'from-sky-500/75 via-blue-500/40 to-transparent',
+      iconBox:
+        'border-sky-500/20 bg-sky-500/[0.08] dark:border-sky-400/25 dark:bg-sky-500/[0.14]',
+    }
+  }
+  if (key.includes('deepseek')) {
+    return {
+      surface:
+        'bg-gradient-to-br from-indigo-500/[0.055] via-card via-45% to-card dark:from-indigo-500/[0.11]',
+      accent: 'from-indigo-500/75 via-blue-500/40 to-transparent',
+      iconBox:
+        'border-indigo-500/20 bg-indigo-500/[0.08] dark:border-indigo-400/25 dark:bg-indigo-500/[0.14]',
+    }
+  }
+  if (key.includes('qwen') || key.includes('wan') || key.includes('alibaba')) {
+    return {
+      surface:
+        'bg-gradient-to-br from-violet-500/[0.055] via-card via-45% to-card dark:from-violet-500/[0.11]',
+      accent: 'from-violet-500/75 via-purple-500/40 to-transparent',
+      iconBox:
+        'border-violet-500/20 bg-violet-500/[0.08] dark:border-violet-400/25 dark:bg-violet-500/[0.14]',
+    }
+  }
+  if (key.includes('xai') || key.includes('grok')) {
+    return {
+      surface:
+        'bg-gradient-to-br from-zinc-500/[0.05] via-card via-45% to-card dark:from-zinc-400/[0.09]',
+      accent: 'from-zinc-500/60 via-zinc-400/30 to-transparent',
+      iconBox: 'border-border/75 bg-muted/40',
+    }
+  }
+  return {
+    surface: 'bg-card',
+    accent: 'from-foreground/20 via-foreground/10 to-transparent',
+    iconBox: 'border-border/70 bg-background',
+  }
+}
+
+const TOKEN_PRICE_DOT_CLASS: Record<PriceType, string> = {
+  input: 'bg-sky-500/80',
+  output: 'bg-violet-500/80',
+  cache: 'bg-emerald-500/80',
+  create_cache: 'bg-amber-500/80',
+  image: 'bg-pink-500/80',
+  audio_input: 'bg-teal-500/80',
+  audio_output: 'bg-cyan-500/80',
+}
+
+function formatCompactRatio(ratio: number | undefined): string | null {
+  if (ratio == null || !Number.isFinite(ratio)) return null
+  const formatted = Number.isInteger(ratio)
+    ? ratio.toString()
+    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+  return `${formatted}x`
+}
+
 export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t, i18n } = useTranslation()
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
@@ -69,9 +169,19 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const tags = parseTags(props.model.tags)
   const groups = props.model.enable_groups || []
   const endpoints = props.model.supported_endpoint_types || []
-  const modelIconKey = props.model.icon || props.model.vendor_icon
-  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
+  const resolvedProvider = resolveModelProvider(props.model.model_name || '')
+  const modelIconKey =
+    props.model.icon || props.model.vendor_icon || resolvedProvider?.icon
+  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 24) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
+  const contextBadge = formatCompactContext(props.model.context_length)
+  const vendorTheme = getVendorCardTheme(
+    props.model.vendor_name || resolvedProvider?.name
+  )
+  const activeGroupRatio =
+    props.selectedGroup && props.selectedGroup !== 'all'
+      ? formatCompactRatio(model.group_ratio?.[props.selectedGroup])
+      : null
   const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(model)
   const billingTime = useBillingTime(model.billing_expr)
   const currency = useSystemConfigStore((state) => state.config.currency)
@@ -109,15 +219,27 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [model, dynamicPriceOptions, currency]
   )
+
+  const handleCardClick = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null
+    if (target?.closest('button, a, [role="button"], input')) {
+      return
+    }
+    props.onClick(props.model.model_name || '')
+  }
+
   let priceSummary: ReactNode
+  let useDividedGrid = false
+  let dividedGridCols = 'grid-cols-2'
+
   if (dynamicSummary) {
     const cacheReadEntries = dynamicSummary.secondaryEntries.filter(
       (entry) => entry.field === 'cacheReadPrice' && entry.unit === 'token'
     )
     if (dynamicSummary.isSpecialExpression) {
       priceSummary = (
-        <div className='col-span-full min-w-0'>
-          <span className='text-warning'>
+        <div className='col-span-full min-w-0 px-3 py-2.5'>
+          <span className='text-warning text-xs font-medium'>
             {t('Special billing expression')}
           </span>
           <code className='text-muted-foreground mt-1 line-clamp-2 block font-mono text-xs break-all'>
@@ -129,17 +251,39 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       dynamicSummary.primaryEntries.length > 0 ||
       cacheReadEntries.length > 0
     ) {
+      const displayEntries = [
+        dynamicSummary.primaryEntries.slice(
+          0,
+          dynamicSummary.providerCount ? 2 : undefined
+        ),
+        cacheReadEntries,
+      ].flat()
+      const hasFooterNotes = Boolean(
+        dynamicSummary.isTimePricing ||
+        dynamicSummary.isMixedBilling ||
+        cardExamplePrice ||
+        (dynamicSummary.isTaskUsage &&
+          dynamicSummary.tierCount > 1 &&
+          dynamicSummary.tier?.label &&
+          !dynamicSummary.primaryEntries.some((entry) => entry.formattedRange))
+      )
+      useDividedGrid =
+        !dynamicSummary.isTaskUsage &&
+        displayEntries.length >= 2 &&
+        displayEntries.length <= 3
+      dividedGridCols =
+        displayEntries.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+
       priceSummary = (
         <>
-          {[
-            dynamicSummary.primaryEntries.slice(
-              0,
-              dynamicSummary.providerCount ? 2 : undefined
-            ),
-            cacheReadEntries,
-          ]
-            .flat()
-            .map((entry) => {
+          <div
+            className={cn(
+              useDividedGrid
+                ? cn('divide-border/50 grid divide-x', dividedGridCols)
+                : 'grid grid-cols-[repeat(auto-fit,minmax(88px,1fr))] gap-x-3 gap-y-2 px-3 py-2.5'
+            )}
+          >
+            {displayEntries.map((entry) => {
               const unitLabelKey = getDynamicPriceUnitLabelKey(entry)
               const unitLabel = taskUsageUnitLabel(
                 entry,
@@ -160,18 +304,19 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 <div
                   key={entry.key}
                   className={cn(
-                    'flex min-w-0 flex-col gap-1',
+                    'flex min-w-0 flex-col gap-0.5',
+                    useDividedGrid && 'px-3 py-2.5',
                     dynamicSummary.isTaskUsage && 'col-span-full'
                   )}
                 >
                   {label && (
-                    <span className='text-muted-foreground text-xs break-words whitespace-normal'>
+                    <span className='text-muted-foreground text-[11px] font-medium break-words whitespace-normal'>
                       {label}
                     </span>
                   )}
-                  <span className='flex flex-wrap items-baseline gap-x-1 font-mono text-sm font-semibold tabular-nums'>
+                  <span className='text-foreground flex flex-wrap items-baseline gap-x-1 font-mono text-[15px] font-bold tracking-tight tabular-nums'>
                     <span>{entry.formattedRange ?? entry.formatted}</span>
-                    <span className='text-muted-foreground text-xs font-normal whitespace-nowrap'>
+                    <span className='text-muted-foreground text-[11px] font-normal whitespace-nowrap'>
                       {' '}
                       / {unitLabel}
                     </span>
@@ -179,47 +324,48 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 </div>
               )
             })}
-          {dynamicSummary.isTimePricing && (
-            <span className='text-muted-foreground col-span-full text-xs'>
-              {t('Current period price')}
-            </span>
+          </div>
+          {hasFooterNotes && (
+            <div className='border-border/50 text-muted-foreground flex flex-col gap-0.5 border-t px-3 py-1.5 text-[11px]'>
+              {dynamicSummary.isTimePricing && (
+                <span>{t('Current period price')}</span>
+              )}
+              {dynamicSummary.isMixedBilling && (
+                <span>{t('Token or per-call pricing')}</span>
+              )}
+              {cardExamplePrice && (
+                <span className='break-words'>
+                  {cardExamplePrice.label} ≈ {cardExamplePrice.formatted}
+                </span>
+              )}
+              {dynamicSummary.isTaskUsage &&
+                dynamicSummary.tierCount > 1 &&
+                dynamicSummary.tier?.label &&
+                !dynamicSummary.primaryEntries.some(
+                  (entry) => entry.formattedRange
+                ) && (
+                  <span className='break-words'>
+                    ({dynamicSummary.tier.label})
+                  </span>
+                )}
+            </div>
           )}
-          {dynamicSummary.isMixedBilling && (
-            <span className='text-muted-foreground col-span-full text-xs'>
-              {t('Token or per-call pricing')}
-            </span>
-          )}
-          {cardExamplePrice && (
-            <span className='text-muted-foreground col-span-full text-xs break-words'>
-              {cardExamplePrice.label} ≈ {cardExamplePrice.formatted}
-            </span>
-          )}
-          {dynamicSummary.isTaskUsage &&
-            dynamicSummary.tierCount > 1 &&
-            dynamicSummary.tier?.label &&
-            !dynamicSummary.primaryEntries.some(
-              (entry) => entry.formattedRange
-            ) && (
-              <span className='text-muted-foreground col-span-full text-xs break-words'>
-                ({dynamicSummary.tier.label})
-              </span>
-            )}
         </>
       )
     } else {
       priceSummary = (
-        <span className='text-muted-foreground col-span-full'>
+        <div className='text-muted-foreground px-3 py-2.5 text-xs'>
           {dynamicSummary.hasUnconfiguredProviders
             ? t('Usage-based billing · price not configured')
             : t('Dynamic Pricing')}
-        </span>
+        </div>
       )
     }
   } else if (isUnconfiguredTaskUsage) {
     priceSummary = (
-      <span className='text-muted-foreground col-span-full'>
+      <div className='text-muted-foreground px-3 py-2.5 text-xs'>
         {t('Usage-based billing · price not configured')}
-      </span>
+      </div>
     )
   } else if (isTokenBased) {
     const prices: { type: PriceType; label: string }[] = [
@@ -229,30 +375,51 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         ? [{ type: 'cache' as const, label: t('Cached') }]
         : []),
     ]
-    priceSummary = prices.map((price) => (
-      <div key={price.type} className='flex min-w-0 flex-col gap-1'>
-        <span className='text-muted-foreground text-xs'>{price.label}</span>
-        <span className='font-mono text-sm font-semibold tabular-nums'>
-          {formatPrice(
-            model,
-            price.type,
-            tokenUnit,
-            showRechargePrice,
-            priceRate,
-            usdExchangeRate,
-            props.selectedGroup
-          )}
-          <span className='text-muted-foreground text-xs font-normal'>
-            {' '}
-            / {tokenUnitLabel}
-          </span>
-        </span>
+    priceSummary = (
+      <div
+        className={cn(
+          'divide-border/50 grid divide-x',
+          prices.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+        )}
+      >
+        {prices.map((price) => (
+          <div
+            key={price.type}
+            className='flex min-w-0 flex-col gap-0.5 px-3 py-2.5'
+          >
+            <span className='text-muted-foreground inline-flex items-center gap-1.5 text-[11px] font-medium'>
+              <span
+                aria-hidden='true'
+                className={cn(
+                  'size-1.5 shrink-0 rounded-full',
+                  TOKEN_PRICE_DOT_CLASS[price.type]
+                )}
+              />
+              {price.label}
+            </span>
+            <span className='text-foreground font-mono text-[15px] font-bold tracking-tight tabular-nums'>
+              {formatPrice(
+                model,
+                price.type,
+                tokenUnit,
+                showRechargePrice,
+                priceRate,
+                usdExchangeRate,
+                props.selectedGroup
+              )}
+              <span className='text-muted-foreground text-[11px] font-normal'>
+                {' '}
+                / {tokenUnitLabel}
+              </span>
+            </span>
+          </div>
+        ))}
       </div>
-    ))
+    )
   } else {
     priceSummary = (
-      <div className='col-span-full flex min-w-0 flex-col gap-1'>
-        <span className='font-mono text-sm font-semibold tabular-nums'>
+      <div className='flex min-w-0 flex-col gap-0.5 px-3 py-2.5'>
+        <span className='text-foreground font-mono text-[15px] font-bold tracking-tight tabular-nums'>
           {formatRequestPrice(
             model,
             showRechargePrice,
@@ -260,7 +427,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             usdExchangeRate,
             props.selectedGroup
           )}
-          <span className='text-muted-foreground text-xs font-normal'>
+          <span className='text-muted-foreground text-[11px] font-normal'>
             {' '}
             / {t('request')}
           </span>
@@ -270,11 +437,28 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='hover:ring-foreground/20 h-full min-w-0 gap-3 transition-colors'>
-      <CardHeader className='flex flex-row items-start gap-3'>
+    <Card
+      onClick={handleCardClick}
+      className={cn(
+        'group border-border/75 hover:border-foreground/25 relative h-full min-w-0 cursor-pointer gap-0 overflow-hidden rounded-2xl border py-0 ring-0 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.16)] dark:hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.6)]',
+        vendorTheme.surface
+      )}
+    >
+      <div
+        aria-hidden='true'
+        className={cn(
+          'pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r opacity-80 transition-opacity group-hover:opacity-100',
+          vendorTheme.accent
+        )}
+      />
+
+      <CardHeader className='flex flex-row items-start gap-3 px-4 pt-4 pb-2.5'>
         <div
           aria-hidden
-          className='bg-muted/50 flex size-10 shrink-0 items-center justify-center rounded-lg'
+          className={cn(
+            'flex size-11 shrink-0 items-center justify-center rounded-xl border shadow-2xs transition-transform duration-200 group-hover:scale-[1.03]',
+            vendorTheme.iconBox
+          )}
         >
           {modelIcon || (
             <span className='text-muted-foreground text-sm font-bold'>
@@ -284,30 +468,47 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         </div>
         <div className='min-w-0 flex-1'>
           <h3
-            className='line-clamp-2 font-mono text-[15px] leading-snug font-semibold [overflow-wrap:anywhere]'
+            className='text-foreground line-clamp-2 font-mono text-[15.5px] leading-snug font-semibold tracking-[-0.015em] [overflow-wrap:anywhere]'
             title={props.model.model_name}
           >
             {props.model.model_name}
           </h3>
-          {props.model.vendor_name && (
-            <p
-              className='text-muted-foreground mt-1 truncate text-xs'
-              title={props.model.vendor_name}
-            >
-              {props.model.vendor_name}
-            </p>
+          {(props.model.vendor_name || contextBadge) && (
+            <div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
+              {props.model.vendor_name && (
+                <p
+                  className='text-muted-foreground truncate font-medium'
+                  title={props.model.vendor_name}
+                >
+                  {props.model.vendor_name}
+                </p>
+              )}
+              {contextBadge && (
+                <span className='border-border/70 bg-background/80 text-muted-foreground rounded-md border px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium tabular-nums'>
+                  {contextBadge}
+                </span>
+              )}
+            </div>
           )}
         </div>
         <CopyButton
           value={props.model.model_name}
           tooltip={t('Copy model name')}
-          className='size-7'
+          className='text-muted-foreground hover:bg-background/80 hover:text-foreground size-7 shrink-0 rounded-lg'
           iconClassName='size-3.5'
         />
       </CardHeader>
-      <CardContent className='flex flex-1 flex-col gap-3'>
+
+      <CardContent className='flex flex-1 flex-col gap-3 px-4 pt-0 pb-3.5'>
         <div className='flex min-w-0 flex-col gap-1.5'>
-          <p className='text-muted-foreground line-clamp-2 text-[13px] leading-5 break-words'>
+          <p
+            className={cn(
+              'line-clamp-2 leading-5 break-words',
+              props.model.description
+                ? 'text-muted-foreground text-[13px]'
+                : 'text-muted-foreground/50 text-xs'
+            )}
+          >
             {props.model.description || t('No description available.')}
           </p>
           {tags.length > 0 && (
@@ -316,56 +517,71 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
               aria-label={t('Tags')}
               className='text-muted-foreground flex min-w-0 items-baseline gap-1.5 text-xs'
             >
-              <span className='shrink-0'>{t('Tags')}</span>
-              <span className='truncate' title={tags.join(', ')}>
+              <span className='text-muted-foreground/80 shrink-0 text-[11px]'>
+                {t('Tags')}
+              </span>
+              <span
+                className='border-border/60 bg-background/70 text-foreground/80 truncate rounded-md border px-1.5 py-0.5 text-[11px]'
+                title={tags.join(', ')}
+              >
                 {tags.slice(0, 2).join(', ')}
               </span>
               {tags.length > 2 && (
-                <span className='shrink-0' title={tags.slice(2).join(', ')}>
+                <span
+                  className='text-muted-foreground shrink-0 text-[11px]'
+                  title={tags.slice(2).join(', ')}
+                >
                   +{tags.length - 2}
                 </span>
               )}
             </div>
           )}
         </div>
+
         <div
           role='group'
           aria-label={t('Pricing')}
-          className='mt-auto flex min-w-0 flex-col gap-1.5'
+          className='border-border/65 bg-background/80 dark:bg-muted/25 mt-auto overflow-hidden rounded-xl border'
         >
-          <ModelBillingModeBadge model={props.model} appearance='caption' />
-          {dynamicSummary?.providerCount && (
-            <span className='text-muted-foreground text-xs break-words'>
-              {t('{{count}} providers', {
-                count: dynamicSummary.providerCount,
-              })}
-              {dynamicSummary.hasUnconfiguredProviders &&
-                ` · ${t('Not configured for some providers')}`}
-            </span>
-          )}
-          <div className='grid grid-cols-[repeat(auto-fit,minmax(88px,1fr))] gap-x-3 gap-y-2'>
-            {priceSummary}
+          <div className='border-border/50 bg-muted/35 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5'>
+            <ModelBillingModeBadge model={props.model} appearance='caption' />
+            <div className='flex items-center gap-1.5'>
+              {activeGroupRatio && props.selectedGroup && (
+                <span className='border-border/70 bg-background/90 text-foreground/85 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-medium tabular-nums'>
+                  {props.selectedGroup} · {activeGroupRatio}
+                </span>
+              )}
+              {dynamicSummary?.providerCount && (
+                <span className='text-muted-foreground text-[11px] break-words'>
+                  {t('{{count}} providers', {
+                    count: dynamicSummary.providerCount,
+                  })}
+                  {dynamicSummary.hasUnconfiguredProviders &&
+                    ` · ${t('Not configured for some providers')}`}
+                </span>
+              )}
+            </div>
           </div>
+          {priceSummary}
         </div>
+
         {(groups.length > 0 || endpoints.length > 0) && (
-          <dl
-            className={cn(
-              'grid min-w-0 grid-cols-2 gap-3 text-xs',
-              (groups.length === 0 || endpoints.length === 0) && 'grid-cols-1'
-            )}
-          >
+          <dl className='flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-xs'>
             {groups.length > 0 && (
-              <div className='flex min-w-0 items-baseline gap-1.5'>
-                <dt className='text-muted-foreground shrink-0'>
+              <div className='flex min-w-0 items-center gap-1.5'>
+                <dt className='text-muted-foreground shrink-0 text-[11px]'>
                   {t('Groups')}
                 </dt>
-                <dd className='flex min-w-0 items-baseline gap-1'>
-                  <span className='truncate' title={groups.join(', ')}>
+                <dd className='flex min-w-0 items-center gap-1'>
+                  <span
+                    className='border-border/60 bg-muted/45 text-foreground/85 max-w-[140px] truncate rounded-md border px-1.5 py-0.5 text-[11px] font-medium'
+                    title={groups.join(', ')}
+                  >
                     {groups[0]}
                   </span>
                   {groups.length > 1 && (
                     <span
-                      className='text-muted-foreground shrink-0'
+                      className='text-muted-foreground shrink-0 font-mono text-[11px] tabular-nums'
                       title={groups.slice(1).join(', ')}
                     >
                       +{groups.length - 1}
@@ -375,17 +591,20 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
               </div>
             )}
             {endpoints.length > 0 && (
-              <div className='flex min-w-0 items-baseline gap-1.5'>
-                <dt className='text-muted-foreground shrink-0'>
+              <div className='flex min-w-0 items-center gap-1.5'>
+                <dt className='text-muted-foreground shrink-0 text-[11px]'>
                   {t('Endpoints')}
                 </dt>
-                <dd className='flex min-w-0 items-baseline gap-1'>
-                  <span className='truncate' title={endpoints.join(', ')}>
+                <dd className='flex min-w-0 items-center gap-1'>
+                  <span
+                    className='border-border/60 bg-muted/45 text-foreground/80 max-w-[170px] truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px]'
+                    title={endpoints.join(', ')}
+                  >
                     {endpoints.slice(0, 2).join(', ')}
                   </span>
                   {endpoints.length > 2 && (
                     <span
-                      className='text-muted-foreground shrink-0'
+                      className='text-muted-foreground shrink-0 font-mono text-[11px] tabular-nums'
                       title={endpoints.slice(2).join(', ')}
                     >
                       +{endpoints.length - 2}
@@ -397,18 +616,20 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           </dl>
         )}
       </CardContent>
-      <CardFooter className='mt-auto border-0 bg-transparent pt-0'>
-        <ModelPerfBadge
-          perf={props.perf}
-          className='border-border/60 border-t pt-2'
-        >
+
+      <CardFooter className='border-border/60 bg-muted/20 mt-auto border-t px-4 py-2.5'>
+        <ModelPerfBadge perf={props.perf}>
           <Button
             variant='ghost'
             size='sm'
+            className='bg-background/85 text-foreground/80 ring-border/65 group-hover:bg-foreground group-hover:text-background h-7 shrink-0 gap-0.5 rounded-lg px-2.5 text-xs font-medium shadow-2xs ring-1 transition-all group-hover:ring-0'
             onClick={() => props.onClick(props.model.model_name || '')}
           >
             {t('Details')}
-            <ChevronRight aria-hidden className='size-3.5' />
+            <ChevronRight
+              aria-hidden
+              className='size-3.5 transition-transform group-hover:translate-x-0.5'
+            />
           </Button>
         </ModelPerfBadge>
       </CardFooter>

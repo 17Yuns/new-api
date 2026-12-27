@@ -59,6 +59,7 @@ beforeEach(() => {
 })
 
 function Fixture() {
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: [],
     columns: [],
@@ -187,6 +188,7 @@ it('keeps all quick actions visible without opening a menu', async () => {
 })
 
 function LoadingFixture(props: { loading: boolean; onSearch: () => void }) {
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: [],
     columns: [],
@@ -229,6 +231,7 @@ it('keeps Search visible while loading and prevents repeated searches', async ()
 
 it('places the end action between Search and View on desktop', () => {
   function DesktopFixture() {
+    // eslint-disable-next-line react-hooks/incompatible-library
     const table = useReactTable({
       data: [],
       columns: [],
@@ -252,21 +255,21 @@ it('places the end action between Search and View on desktop', () => {
   expect(names.slice(-4)).toEqual(['Reset', 'Search', 'Export', 'View'])
 })
 
-it('collapses only date and statistics while keeping the right-hand quick actions visible', async () => {
+it('collapses the pinned date range while keeping the right-hand quick actions visible and omits dashboard stats', async () => {
   await renderMobileFilter()
   const user = userEvent.setup()
   const date =
     screen
       .getByRole('button', { name: /^\d{4}-\d{2}/ })
       .getAttribute('aria-label') ?? ''
-  expect(await screen.findByText('Usage')).toBeVisible()
+  expect(screen.queryByText('RPM')).not.toBeInTheDocument()
+  expect(screen.queryByText('TPM')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Collapse' }))
   expect(screen.getByRole('button', { name: 'Expand' })).toHaveAttribute(
     'aria-expanded',
     'false'
   )
   expect(screen.queryByRole('button', { name: date })).not.toBeInTheDocument()
-  expect(screen.queryByText('Usage')).not.toBeInTheDocument()
   const actions = screen.getByRole('group', { name: 'Actions' })
   for (const name of ['Hide', 'Filter', 'Search', 'Export', 'View']) {
     expect(within(actions).getByRole('button', { name })).toBeVisible()
@@ -280,7 +283,6 @@ it('collapses only date and statistics while keeping the right-hand quick action
     'true'
   )
   expect(screen.getByRole('button', { name: date })).toBeVisible()
-  expect(await screen.findByText('Usage')).toBeVisible()
 })
 
 it.each([

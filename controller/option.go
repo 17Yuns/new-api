@@ -280,6 +280,24 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case "GroupGroupRatio":
+		err = ratio_setting.CheckGroupGroupRatio(option.Value.(string))
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case "TopupGroupRatio":
+		err = common.CheckTopupGroupRatio(option.Value.(string))
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	case ratio_setting.UserGroupOptionKey:
+		_, err = ratio_setting.ValidateUserGroupsJSON(option.Value.(string), true)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "gemini.safety_settings":
 		err = model_setting.ValidateGeminiSafetySettings(option.Value.(string))
 		if err != nil {
@@ -431,6 +449,24 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 		}
 		return
+	}
+	// Legacy TopupGroupRatio updates stay synchronized with user_group_setting.groups.
+	if option.Key == "TopupGroupRatio" {
+		userGroups := ratio_setting.GetUserGroupsCopy()
+		topupRatios := common.GetTopupGroupRatioCopy()
+		changed := false
+		for name, ratio := range topupRatios {
+			if cfg, ok := userGroups[name]; ok && cfg.TopupRatio != ratio {
+				cfg.TopupRatio = ratio
+				userGroups[name] = cfg
+				changed = true
+			}
+		}
+		if changed {
+			if encoded, marshalErr := common.Marshal(userGroups); marshalErr == nil {
+				_ = model.UpdateOption(ratio_setting.UserGroupOptionKey, string(encoded))
+			}
+		}
 	}
 	// 出于安全考虑只记录被修改的配置项名称，不记录配置值（可能含密钥等敏感信息）。
 	recordManageAudit(c, "option.update", map[string]any{

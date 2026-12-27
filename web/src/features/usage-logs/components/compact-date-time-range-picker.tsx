@@ -129,14 +129,14 @@ export function CompactDateTimeRangePicker({
             variant='outline'
             aria-label={label}
             className={cn(
-              'w-full justify-start gap-2 px-2.5 text-sm leading-5 font-normal tabular-nums',
+              'border-border/80 bg-background/80 hover:bg-background h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-[13px] leading-5 font-normal tabular-nums shadow-none transition-colors',
               !start && !end && 'text-muted-foreground',
               className
             )}
           />
         }
       >
-        <CalendarDays className='text-muted-foreground size-4 shrink-0' />
+        <CalendarDays className='text-muted-foreground/80 size-3.5 shrink-0' />
         <span className='hidden truncate sm:block'>{label}</span>
         <span className='min-w-0 [overflow-wrap:anywhere] whitespace-normal sm:hidden'>
           {mobileLabel}

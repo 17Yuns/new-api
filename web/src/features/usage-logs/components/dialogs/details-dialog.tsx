@@ -85,7 +85,8 @@ import {
   isViolationFeeLog,
   getFirstResponseTimeColor,
   getResponseTimeColor,
-  getReasoningEffortVariant,
+  formatReasoningModeLabel,
+  resolveReasoningInfo,
   logTokenName,
   renderAuditContent,
   renderLogContent,
@@ -97,8 +98,10 @@ import {
   isTimingLogType,
 } from '../../lib/utils'
 import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
+import { ClientBadge } from '../client-badge'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
+import { ReasoningBadge } from '../reasoning-badge'
 import {
   RequestPluginAdminSteps,
   RequestPluginRecord,
@@ -246,9 +249,22 @@ function BillingBreakdown(props: {
   const isUserGR = userGR != null && Number.isFinite(userGR) && userGR !== -1
   const effectiveGR = isUserGR ? userGR : other.group_ratio
   if (effectiveGR != null && Number.isFinite(effectiveGR)) {
+    const userDiscount = other.user_group_discount
+    const pricingRatio = other.pricing_group_ratio
+    const hasMultiplyBreakdown =
+      !isUserGR &&
+      other.group_ratio_mode === 'multiply' &&
+      userDiscount != null &&
+      pricingRatio != null &&
+      Number.isFinite(userDiscount) &&
+      Number.isFinite(pricingRatio) &&
+      userDiscount !== 1
+    const breakdownText = hasMultiplyBreakdown
+      ? `${formatRatio(effectiveGR)}x (${other.user_group ? `${other.user_group} ` : ''}${formatRatio(userDiscount)}x × ${formatRatio(pricingRatio)}x)`
+      : `${formatRatio(effectiveGR)}x`
     rows.push({
       label: isUserGR ? t('User Exclusive Ratio') : t('Group Ratio'),
-      value: `${formatRatio(effectiveGR)}x`,
+      value: breakdownText,
     })
   }
 
@@ -679,9 +695,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const useChannel = other?.admin_info?.use_channel
   const channelChain =
     useChannel && useChannel.length > 0 ? useChannel.join(' → ') : undefined
-  const reasoningEffortVariant = getReasoningEffortVariant(
-    other?.reasoning_effort
-  )
+  const reasoningInfo = resolveReasoningInfo(other)
 
   return (
     <Dialog
@@ -775,6 +789,39 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   {props.log.ip}
                 </span>
               }
+              mono
+            />
+          )}
+
+          {other?.client_info && (
+            <DetailRow
+              label={t('Client')}
+              value={
+                <ClientBadge
+                  clientInfo={other.client_info}
+                  showVersion
+                  disableTooltip
+                />
+              }
+            />
+          )}
+
+          {other?.client_info?.originator && (
+            <DetailRow
+              label='Originator'
+              value={other.client_info.originator}
+              mono
+            />
+          )}
+
+          {other?.client_info?.referer && (
+            <DetailRow label='Referer' value={other.client_info.referer} mono />
+          )}
+
+          {!isLogin && other?.client_info?.user_agent && (
+            <DetailRow
+              label={t('User Agent')}
+              value={other.client_info.user_agent}
               mono
             />
           )}
@@ -1175,18 +1222,36 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Reasoning effort */}
-        {other?.reasoning_effort && (
-          <DetailRow
-            label={t('Reasoning Effort')}
-            value={
-              <StatusBadge
-                label={other.reasoning_effort}
-                variant={reasoningEffortVariant}
-                size='sm'
-                copyable={false}
+        {reasoningInfo && (
+          <>
+            <DetailRow
+              label={t('Reasoning Effort')}
+              value={
+                <ReasoningBadge reasoningInfo={reasoningInfo} disableTooltip />
+              }
+            />
+            {reasoningInfo.mode && (
+              <DetailRow
+                label={t('Mode')}
+                value={formatReasoningModeLabel(reasoningInfo.mode, t)}
               />
-            }
-          />
+            )}
+            {reasoningInfo.deadline && (
+              <DetailRow
+                label={t('Deadline')}
+                value={reasoningInfo.deadline}
+                mono
+              />
+            )}
+            {typeof reasoningInfo.budget_tokens === 'number' &&
+              reasoningInfo.budget_tokens > 0 && (
+                <DetailRow
+                  label={t('Thinking Budget')}
+                  value={`${reasoningInfo.budget_tokens.toLocaleString()} ${t('Tokens')}`}
+                  mono
+                />
+              )}
+          </>
         )}
 
         {/* System prompt override */}

@@ -196,6 +196,216 @@ func TestGenRelayInfoCapturesRequestReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestGenRelayInfoCapturesModelSpecificReasoningInfo(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	intPtr := func(v int) *int { return &v }
+	tests := []struct {
+		name         string
+		path         string
+		relayFormat  types.RelayFormat
+		request      dto.Request
+		wantMode     string
+		wantEffort   string
+		wantBudget   *int
+		wantDeadline string
+	}{
+		{
+			name:        "OpenAI Responses xhigh effort",
+			path:        "/v1/responses",
+			relayFormat: types.RelayFormatOpenAIResponses,
+			request:     &dto.OpenAIResponsesRequest{Model: "gpt-5.4", Reasoning: &dto.Reasoning{Effort: "xhigh"}},
+			wantEffort:  "xhigh",
+		},
+		{
+			name:        "OpenAI Responses ultra effort",
+			path:        "/v1/responses",
+			relayFormat: types.RelayFormatOpenAIResponses,
+			request:     &dto.OpenAIResponsesRequest{Model: "gpt-6.3-astra", Reasoning: &dto.Reasoning{Effort: "ultra"}},
+			wantEffort:  "ultra",
+		},
+		{
+			name:        "OpenAI Responses ultra mode",
+			path:        "/v1/responses",
+			relayFormat: types.RelayFormatOpenAIResponses,
+			request:     &dto.OpenAIResponsesRequest{Model: "gpt-6.3-astra", Reasoning: &dto.Reasoning{Mode: json.RawMessage(`"ultra"`)}},
+			wantMode:    "ultra",
+		},
+		{
+			name:        "OpenAI Responses pro mode with xhigh effort",
+			path:        "/v1/responses",
+			relayFormat: types.RelayFormatOpenAIResponses,
+			request: &dto.OpenAIResponsesRequest{
+				Model:     "gpt-6.2-astra",
+				Reasoning: &dto.Reasoning{Mode: json.RawMessage(`"pro"`), Effort: "xhigh"},
+			},
+			wantMode:   "pro",
+			wantEffort: "xhigh",
+		},
+		{
+			name:        "OpenAI GPT-6.3 Astra experimental persistent reasoning with deadline",
+			path:        "/v1/responses",
+			relayFormat: types.RelayFormatOpenAIResponses,
+			request: &dto.OpenAIResponsesRequest{
+				Model:     "gpt-6.3-astra",
+				Reasoning: &dto.Reasoning{Experimental: json.RawMessage(`{"persistent":{"deadline":"24h"}}`)},
+			},
+			wantMode:     "persistent",
+			wantDeadline: "24h",
+		},
+		{
+			name:        "OpenAI Responses direct persistent reasoning object",
+			path:        "/v1/responses",
+			relayFormat: types.RelayFormatOpenAIResponses,
+			request: &dto.OpenAIResponsesRequest{
+				Model:     "gpt-6.3-astra",
+				Reasoning: &dto.Reasoning{Persistent: json.RawMessage(`{"deadline":"12h"}`)},
+			},
+			wantMode:     "persistent",
+			wantDeadline: "12h",
+		},
+		{
+			name:        "Claude adaptive thinking with effort",
+			path:        "/v1/messages",
+			relayFormat: types.RelayFormatClaude,
+			request: &dto.ClaudeRequest{
+				Model:        "claude-opus-4-6",
+				Thinking:     &dto.Thinking{Type: "adaptive"},
+				OutputConfig: json.RawMessage(`{"effort":"high"}`),
+			},
+			wantMode:   "adaptive",
+			wantEffort: "high",
+		},
+		{
+			name:        "Claude manual thinking budget",
+			path:        "/v1/messages",
+			relayFormat: types.RelayFormatClaude,
+			request: &dto.ClaudeRequest{
+				Model:    "claude-3-7-sonnet",
+				Thinking: &dto.Thinking{Type: "enabled", BudgetTokens: intPtr(16000)},
+			},
+			wantMode:   "enabled",
+			wantBudget: intPtr(16000),
+		},
+		{
+			name:        "Gemini 2.5 dynamic thinking budget",
+			path:        "/v1beta/models/gemini-2.5-pro:generateContent",
+			relayFormat: types.RelayFormatGemini,
+			request: &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{
+				ThinkingConfig: &dto.GeminiThinkingConfig{ThinkingBudget: intPtr(-1)},
+			}},
+			wantMode:   "dynamic",
+			wantBudget: intPtr(-1),
+		},
+		{
+			name:        "Gemini 2.5 fixed thinking budget",
+			path:        "/v1beta/models/gemini-2.5-flash:generateContent",
+			relayFormat: types.RelayFormatGemini,
+			request: &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{
+				ThinkingConfig: &dto.GeminiThinkingConfig{ThinkingBudget: intPtr(8192)},
+			}},
+			wantMode:   "enabled",
+			wantBudget: intPtr(8192),
+		},
+		{
+			name:        "Qwen enable_thinking with budget",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request: &dto.GeneralOpenAIRequest{
+				Model:          "qwen3-max",
+				EnableThinking: json.RawMessage(`true`),
+				ThinkingBudget: json.RawMessage(`4096`),
+			},
+			wantMode:   "enabled",
+			wantBudget: intPtr(4096),
+		},
+		{
+			name:        "Doubao auto thinking object",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request: &dto.GeneralOpenAIRequest{
+				Model:    "doubao-seed-1-6",
+				THINKING: json.RawMessage(`{"type":"auto"}`),
+			},
+			wantMode: "auto",
+		},
+		{
+			name:        "DeepSeek thinking disabled overrides reasoning_effort",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request: &dto.GeneralOpenAIRequest{
+				Model:           "deepseek-chat",
+				THINKING:        json.RawMessage(`{"type":"disabled"}`),
+				ReasoningEffort: "high",
+			},
+			wantMode:   "disabled",
+			wantEffort: "high",
+		},
+		{
+			name:        "Zhipu GLM and Doubao combined thinking enabled and reasoning_effort",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request: &dto.GeneralOpenAIRequest{
+				Model:           "glm-5",
+				THINKING:        json.RawMessage(`{"type":"enabled","clear_thinking":false}`),
+				ReasoningEffort: "max",
+			},
+			wantMode:   "enabled",
+			wantEffort: "max",
+		},
+		{
+			name:        "Gemini OpenAI-compatible extra_body thinking_config",
+			path:        "/v1/chat/completions",
+			relayFormat: types.RelayFormatOpenAI,
+			request: &dto.GeneralOpenAIRequest{
+				Model:     "gemini-3-flash",
+				ExtraBody: json.RawMessage(`{"google":{"thinking_config":{"thinking_level":"HIGH"}}}`),
+			},
+			wantEffort: "high",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", tt.path, nil)
+
+			info, err := GenRelayInfo(ctx, tt.relayFormat, tt.request, nil)
+			require.NoError(t, err)
+			effective := info.EffectiveReasoningInfo()
+			require.NotNil(t, effective)
+			assert.Equal(t, tt.wantMode, effective.Mode)
+			assert.Equal(t, tt.wantEffort, effective.Effort)
+			assert.Equal(t, tt.wantDeadline, effective.Deadline)
+			if tt.wantBudget != nil {
+				require.NotNil(t, effective.BudgetTokens)
+				assert.Equal(t, *tt.wantBudget, *effective.BudgetTokens)
+			} else {
+				assert.Nil(t, effective.BudgetTokens)
+			}
+		})
+	}
+
+	t.Run("ReasoningInfoFromJSON parses Responses persistent and ultra controls", func(t *testing.T) {
+		persistentInfo, ok := ReasoningInfoFromJSON(
+			types.RelayFormatOpenAIResponses,
+			[]byte(`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`),
+		)
+		require.True(t, ok)
+		require.NotNil(t, persistentInfo)
+		assert.Equal(t, "persistent", persistentInfo.Mode)
+		assert.Equal(t, "24h", persistentInfo.Deadline)
+
+		proInfo, ok := ReasoningInfoFromJSON(
+			types.RelayFormatOpenAIResponses,
+			[]byte(`{"model":"gpt-6.2-astra","reasoning":{"mode":"pro","effort":"ultra"}}`),
+		)
+		require.True(t, ok)
+		require.NotNil(t, proInfo)
+		assert.Equal(t, "pro", proInfo.Mode)
+		assert.Equal(t, "ultra", proInfo.Effort)
+	})
+}
+
 func TestGenRelayInfoKeepsOriginAndLeavesBillingUnset(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())

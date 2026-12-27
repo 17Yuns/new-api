@@ -201,11 +201,31 @@ export async function resetUserTwoFA(
   return res.data
 }
 
+export interface AdminUserGroupItem {
+  name: string
+  description?: string
+  discount_ratio: number
+  topup_ratio: number
+  default_pricing_group: string
+  extra_pricing_groups?: string[]
+  excluded_pricing_groups?: string[]
+}
+
 /**
- * Get all available groups
+ * Get all available pricing groups (channels / tokens / logs)
  */
 export async function getGroups(): Promise<ApiResponse<string[]>> {
   const res = await api.get('/api/group/')
+  return res.data
+}
+
+/**
+ * Get all available user groups (membership tiers for users & subscriptions)
+ */
+export async function getAdminUserGroups(): Promise<
+  ApiResponse<AdminUserGroupItem[]>
+> {
+  const res = await api.get('/api/user_group/')
   return res.data
 }
 

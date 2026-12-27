@@ -54,6 +54,7 @@ export interface CommonLogFilters extends CommonFilters {
   token?: string
   group?: string
   username?: string
+  ip?: string
   requestId?: string
   upstreamRequestId?: string
 }
@@ -201,6 +202,37 @@ export type RequestPluginAdminStep = {
   findings?: { rule: string; category?: string; count: number }[]
 }
 
+export interface LogClientInfo {
+  key?: string
+  name?: string
+  surface?: 'cli' | 'ide' | 'desktop' | 'sdk' | 'mcp' | 'web' | string
+  surface_tag?: string
+  version?: string
+  category?: 'harness' | 'app' | 'sdk' | 'tool' | 'browser' | string
+  user_agent?: string
+  originator?: string
+  title?: string
+  referer?: string
+}
+
+export interface LogReasoningInfo {
+  mode?:
+    | 'adaptive'
+    | 'enabled'
+    | 'disabled'
+    | 'auto'
+    | 'dynamic'
+    | 'between_tools'
+    | 'persistent'
+    | 'ultra'
+    | 'pro'
+    | string
+  effort?: string
+  budget_tokens?: number
+  deadline?: string
+  source?: string
+}
+
 export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
@@ -265,6 +297,7 @@ export interface LogOtherData {
   // Login audit fields (type=7); visible to the log owner
   login_method?: string
   user_agent?: string
+  client_info?: LogClientInfo
   request_path?: string
   request_conversion?: string[]
   ws?: boolean
@@ -286,6 +319,10 @@ export interface LogOtherData {
   model_price?: number
   group_ratio?: number
   user_group_ratio?: number
+  group_ratio_mode?: 'multiply' | 'override' | string
+  user_group?: string
+  user_group_discount?: number
+  pricing_group_ratio?: number
   cache_ratio?: number
   cache_creation_ratio?: number
   cache_creation_ratio_5m?: number
@@ -316,6 +353,7 @@ export interface LogOtherData {
   request_rules?: RequestRuleTrace[]
   usage_facts?: Record<string, string | number>
   reasoning_effort?: string
+  reasoning_info?: LogReasoningInfo
   image?: boolean
   image_ratio?: number
   image_output?: number
@@ -542,6 +580,7 @@ export interface GetLogsParams {
   end_timestamp?: number
   channel?: number
   group?: string
+  ip?: string
   request_id?: string
   upstream_request_id?: string
 }
@@ -557,18 +596,7 @@ export interface GetLogsResponse {
   }
 }
 
-export interface GetLogStatsParams {
-  type?: number
-  username?: string
-  token_name?: string
-  model_name?: string
-  start_timestamp?: number
-  end_timestamp?: number
-  channel?: number
-  group?: string
-  request_id?: string
-  upstream_request_id?: string
-}
+export type GetLogStatsParams = Omit<GetLogsParams, 'p' | 'page_size'>
 
 export interface GetLogStatsResponse {
   success: boolean

@@ -19,6 +19,11 @@ type GroupRatioInfo struct {
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool
+	UserGroup         string
+	UsingGroup        string
+	UserGroupDiscount float64
+	PricingGroupRatio float64
+	Mode              string
 }
 
 type PriceData struct {

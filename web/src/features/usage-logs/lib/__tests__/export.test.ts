@@ -42,6 +42,11 @@ const consumeLog: UsageLog = {
   group: 'default',
   ip: '203.0.113.9',
   other: JSON.stringify({
+    client_info: {
+      key: 'claude_code',
+      name: 'Claude Code',
+      version: '2.1.76',
+    },
     cache_tokens: 1906,
     cache_creation_tokens_5m: 10,
     cache_creation_tokens_1h: 5,
@@ -109,6 +114,7 @@ describe('usage log CSV export', () => {
       '15',
       '$0.5',
       '3s',
+      'Claude Code v2.1.76',
       '203.0.113.9',
       'req-1',
       '',

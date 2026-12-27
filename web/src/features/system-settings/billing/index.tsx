@@ -52,6 +52,7 @@ const defaultBillingSettings: BillingSettings = {
   'billing_setting.billing_expr': '{}',
   'billing_setting.plugin_billing_expr': '{}',
   'tool_price_setting.prices': '{}',
+  'user_group_setting.groups': '{}',
   TopupGroupRatio: '',
   GroupRatio: '',
   UserUsableGroups: '',

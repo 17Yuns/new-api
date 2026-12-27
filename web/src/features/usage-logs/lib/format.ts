@@ -31,10 +31,51 @@ import {
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
-import type { LogOtherData } from '../types'
+import type { LogClientInfo, LogOtherData, LogReasoningInfo } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
 export { normalizeTierLabel }
+
+export function formatClientSurface(
+  clientInfo?: LogClientInfo | null,
+  t?: (key: string) => string
+): string {
+  if (!clientInfo) return ''
+  const tag = clientInfo.surface_tag?.trim() || ''
+  switch (clientInfo.surface) {
+    case 'desktop':
+      return t ? t('Desktop') : 'Desktop'
+    case 'ide':
+      if (tag) return tag
+      return t ? t('Plugin') : 'Plugin'
+    case 'cli':
+      return tag || 'CLI'
+    case 'sdk':
+      return tag || 'SDK'
+    case 'mcp':
+      return tag || 'MCP'
+    case 'web':
+      return tag || 'Web'
+    default:
+      return tag
+  }
+}
+
+export function formatClientDisplay(
+  clientInfo?: LogClientInfo | null,
+  includeVersion = false,
+  t?: (key: string) => string
+): string {
+  if (!clientInfo) return ''
+  const name = clientInfo.name?.trim() || clientInfo.user_agent?.trim() || ''
+  if (!name) return ''
+  const surface = formatClientSurface(clientInfo, t)
+  const label = surface ? `${name} (${surface})` : name
+  if (includeVersion && clientInfo.version?.trim()) {
+    return `${label} v${clientInfo.version.trim()}`
+  }
+  return label
+}
 
 const PARAM_OVERRIDE_ACTION_MAP: Record<string, string> = {
   set: 'Set',
@@ -174,19 +215,156 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+export function formatThinkingBudgetCompact(budgetTokens: number): string {
+  if (!Number.isFinite(budgetTokens) || budgetTokens <= 0) return ''
+  if (budgetTokens >= 1024 && budgetTokens % 1024 === 0) {
+    return `${budgetTokens / 1024}K`
+  }
+  if (budgetTokens >= 1000 && budgetTokens % 1000 === 0) {
+    return `${budgetTokens / 1000}K`
+  }
+  if (budgetTokens >= 1000) {
+    return `${(budgetTokens / 1000).toFixed(1).replace(/\.0$/, '')}K`
+  }
+  return String(budgetTokens)
+}
+
+export function resolveReasoningInfo(
+  other?: LogOtherData | null
+): LogReasoningInfo | null {
+  if (!other) return null
+  const info = other.reasoning_info
+  const legacyEffort = other.reasoning_effort?.trim() || ''
+  if (
+    info &&
+    (info.mode?.trim() ||
+      info.effort?.trim() ||
+      info.budget_tokens !== undefined ||
+      info.deadline?.trim())
+  ) {
+    return {
+      ...info,
+      mode: info.mode?.trim().toLowerCase() || undefined,
+      effort: info.effort?.trim() || legacyEffort || undefined,
+      deadline: info.deadline?.trim() || undefined,
+    }
+  }
+  if (legacyEffort) {
+    return { effort: legacyEffort }
+  }
+  return null
+}
+
+export function formatReasoningModeLabel(
+  mode: string | undefined,
+  t: (key: string) => string
+): string {
+  switch (mode?.trim().toLowerCase()) {
+    case 'persistent':
+      return t('Persistent')
+    case 'ultra':
+      return 'Ultra'
+    case 'pro':
+      return 'Pro'
+    case 'adaptive':
+      return t('Adaptive')
+    case 'dynamic':
+      return t('Dynamic')
+    case 'auto':
+      return t('Auto')
+    case 'between_tools':
+      return t('Between Tools')
+    case 'enabled':
+      return t('On')
+    case 'disabled':
+      return t('Off')
+    default:
+      return mode?.trim() || ''
+  }
+}
+
+export function formatReasoningDisplay(
+  info: LogReasoningInfo | null,
+  t: (key: string) => string
+): string {
+  if (!info) return ''
+  const mode = info.mode?.trim().toLowerCase() || ''
+  const effort = info.effort?.trim() || ''
+  const effortLower = effort.toLowerCase()
+  const deadline = info.deadline?.trim() || ''
+  const budget =
+    typeof info.budget_tokens === 'number' &&
+    Number.isFinite(info.budget_tokens)
+      ? info.budget_tokens
+      : undefined
+
+  if (mode === 'disabled') {
+    return t('Off')
+  }
+  if (mode === 'persistent' || effortLower === 'persistent') {
+    return deadline ? `${t('Persistent')} · ${deadline}` : t('Persistent')
+  }
+  if (mode === 'ultra') {
+    return effort && effortLower !== 'none' && effortLower !== 'ultra'
+      ? `Ultra · ${effort}`
+      : 'Ultra'
+  }
+  if (mode === 'pro') {
+    return effort && effortLower !== 'none' ? `Pro · ${effort}` : 'Pro'
+  }
+  if (mode === 'between_tools') {
+    return effort && effortLower !== 'none'
+      ? `${t('Between Tools')} · ${effort}`
+      : t('Between Tools')
+  }
+  if (mode === 'adaptive') {
+    return effort && effortLower !== 'none'
+      ? `${t('Adaptive')} · ${effort}`
+      : t('Adaptive')
+  }
+  if (mode === 'dynamic' || (budget !== undefined && budget < 0)) {
+    return t('Dynamic')
+  }
+  if (mode === 'auto') {
+    return t('Auto')
+  }
+  if (budget !== undefined && budget === 0) {
+    return t('Off')
+  }
+  if (budget !== undefined && budget > 0) {
+    const budgetText = formatThinkingBudgetCompact(budget)
+    return effort && effortLower !== 'none'
+      ? `${effort} · ${budgetText}`
+      : budgetText
+  }
+  if (effort) {
+    return effort
+  }
+  if (mode === 'enabled') {
+    return t('On')
+  }
+  return ''
+}
+
 export function getReasoningEffortVariant(
   effort: string | undefined
 ): StatusBadgeProps['variant'] {
   switch (effort?.trim().toLowerCase()) {
+    case 'persistent':
+    case 'ultra':
+      return 'pink'
     case 'max':
+      return 'red'
     case 'xhigh':
+      return 'purple'
     case 'high':
       return 'orange'
     case 'medium':
       return 'yellow'
     case 'low':
-    case 'minimal':
       return 'green'
+    case 'minimal':
+      return 'teal'
     case 'none':
     default:
       return 'grey'

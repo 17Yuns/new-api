@@ -1,8 +1,9 @@
 package ratio_setting
 
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -11,17 +12,11 @@ import (
 
 var defaultGroupRatio = map[string]float64{
 	"default": 1,
-	"vip":     1,
-	"svip":    1,
 }
 
 var groupRatioMap = types.NewRWMap[string, float64]()
 
-var defaultGroupGroupRatio = map[string]map[string]float64{
-	"vip": {
-		"edit_this": 0.9,
-	},
-}
+var defaultGroupGroupRatio = map[string]map[string]float64{}
 
 var groupGroupRatioMap = types.NewRWMap[string, map[string]float64]()
 
@@ -107,13 +102,37 @@ func UpdateGroupGroupRatioByJSONString(jsonStr string) error {
 
 func CheckGroupRatio(jsonStr string) error {
 	checkGroupRatio := make(map[string]float64)
-	err := json.Unmarshal([]byte(jsonStr), &checkGroupRatio)
-	if err != nil {
+	if err := common.UnmarshalJsonStr(jsonStr, &checkGroupRatio); err != nil {
 		return err
 	}
 	for name, ratio := range checkGroupRatio {
-		if ratio < 0 {
-			return errors.New("group ratio must be not less than 0: " + name)
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return errors.New("pricing group name cannot be empty")
+		}
+		if !isValidNonNegativeRatio(ratio) {
+			return fmt.Errorf("group ratio must be between 0 and %g: %s", MaxGroupRatioValue, name)
+		}
+	}
+	return nil
+}
+
+func CheckGroupGroupRatio(jsonStr string) error {
+	nested := make(map[string]map[string]float64)
+	if err := common.UnmarshalJsonStr(jsonStr, &nested); err != nil {
+		return err
+	}
+	for userGroup, targets := range nested {
+		if strings.TrimSpace(userGroup) == "" {
+			return errors.New("user group name cannot be empty in group override rules")
+		}
+		for pricingGroup, ratio := range targets {
+			if strings.TrimSpace(pricingGroup) == "" {
+				return fmt.Errorf("pricing group name cannot be empty for user group %s", userGroup)
+			}
+			if !isValidNonNegativeRatio(ratio) {
+				return fmt.Errorf("override ratio must be between 0 and %g: %s -> %s", MaxGroupRatioValue, userGroup, pricingGroup)
+			}
 		}
 	}
 	return nil

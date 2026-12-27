@@ -24,6 +24,7 @@ interface TaskMobileSummaryField {
 
 export const TASK_MOBILE_SUMMARY_FIELDS: readonly TaskMobileSummaryField[] = [
   { id: 'submit_time', label: 'Submit Time' },
+  { id: 'model', label: 'Model' },
   { id: 'media_type', label: 'Media Type' },
   { id: 'user', label: 'User', primaryOnly: true },
   { id: 'plugin', label: 'Plugin' },

@@ -802,3 +802,90 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestSeparatedUserAndPricingGroupBillingFormula(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	origUserGroups := ratio_setting.UserGroups2JSONString()
+	origGroupRatio := ratio_setting.GroupRatio2JSONString()
+	origGroupGroupRatio := ratio_setting.GroupGroupRatio2JSONString()
+	origModelRatio := ratio_setting.ModelRatio2JSONString()
+	origModelPrice := ratio_setting.ModelPrice2JSONString()
+	savedConfig := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		savedConfig[key] = value
+		return nil
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(savedConfig))
+		require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(origUserGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(origGroupRatio))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(origGroupGroupRatio))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(origModelRatio))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(origModelPrice))
+	})
+
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"claude":1.3,"claude_special":1.3}`))
+	require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(`{
+		"default":{"discount_ratio":1,"topup_ratio":1,"default_pricing_group":"default"},
+		"vip":{"discount_ratio":0.8,"topup_ratio":1,"default_pricing_group":"default"}
+	}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"vip":{"claude_special":0.9}}`))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"sep-ratio-model":1}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"sep-percall-model":1}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"sep-tiered-model":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"sep-tiered-model":"tier(\"base\", p * 2 + c * 4)"}`,
+	}))
+	operation_setting.GetQuotaSetting().PreConsumeMultiplier = 1
+
+	t.Run("multiply mode vip 0.8 x claude 1.3 = 1.04 across legacy, tiered, and per-call", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+		// Legacy token ratio: 1000 * 1.0 * 1.04 = 1040
+		legacyInfo := &relaycommon.RelayInfo{OriginModelName: "sep-ratio-model", UserGroup: "vip", UsingGroup: "claude"}
+		legacyPrice, err := ModelPriceHelper(ctx, legacyInfo, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Equal(t, 1.04, legacyPrice.GroupRatioInfo.GroupRatio)
+		assert.Equal(t, ratio_setting.GroupRatioModeMultiply, legacyPrice.GroupRatioInfo.Mode)
+		assert.Equal(t, 0.8, legacyPrice.GroupRatioInfo.UserGroupDiscount)
+		assert.Equal(t, 1.3, legacyPrice.GroupRatioInfo.PricingGroupRatio)
+		assert.Equal(t, 1040, legacyPrice.QuotaToPreConsume)
+
+		// Tiered expression: (1000 * 2 / 1_000_000 * 500_000) * 1.04 = 1000 * 1.04 = 1040
+		tieredInfo := &relaycommon.RelayInfo{
+			OriginModelName:     "sep-tiered-model",
+			UserGroup:           "vip",
+			UsingGroup:          "claude",
+			BillingRequestInput: &billingexpr.RequestInput{Body: []byte(`{}`)},
+		}
+		tieredPrice, err := ModelPriceHelper(ctx, tieredInfo, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Equal(t, 1040, tieredPrice.QuotaToPreConsume)
+		require.NotNil(t, tieredInfo.TieredBillingSnapshot)
+		assert.Equal(t, 1.04, tieredInfo.TieredBillingSnapshot.GroupRatio)
+
+		// Per-call: $1 * 500_000 * 1.04 = 520_000
+		perCallInfo := &relaycommon.RelayInfo{OriginModelName: "sep-percall-model", UserGroup: "vip", UsingGroup: "claude"}
+		perCallPrice, err := ModelPriceHelperPerCall(ctx, perCallInfo)
+		require.NoError(t, err)
+		assert.Equal(t, 520000, perCallPrice.Quota)
+		assert.Equal(t, 1.04, perCallPrice.GroupRatioInfo.GroupRatio)
+	})
+
+	t.Run("override mode beats multiply and auto_group re-resolves", func(t *testing.T) {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		ctx.Set("auto_group", "claude_special")
+
+		info := &relaycommon.RelayInfo{OriginModelName: "sep-ratio-model", UserGroup: "vip", UsingGroup: "auto"}
+		price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.Equal(t, "claude_special", info.UsingGroup)
+		assert.Equal(t, 0.9, price.GroupRatioInfo.GroupRatio)
+		assert.Equal(t, ratio_setting.GroupRatioModeOverride, price.GroupRatioInfo.Mode)
+		assert.True(t, price.GroupRatioInfo.HasSpecialRatio)
+		assert.Equal(t, 900, price.QuotaToPreConsume)
+	})
+}

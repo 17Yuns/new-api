@@ -282,13 +282,23 @@ async function renderUsersList(emptyInvitation = false) {
       },
     },
   }
-  const get = vi
-    .spyOn(api, 'get')
-    .mockImplementation(async (url) =>
-      url === '/api/group/'
-        ? { data: { success: true, data: ['default'] } }
-        : usersResponse
-    )
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) =>
+    url === '/api/user_group/'
+      ? {
+          data: {
+            success: true,
+            data: [
+              {
+                name: 'default',
+                discount_ratio: 1,
+                topup_ratio: 1,
+                default_pricing_group: 'default',
+              },
+            ],
+          },
+        }
+      : usersResponse
+  )
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
   const users = createRoute({

@@ -61,6 +61,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	if info.PriceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", info.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
+	appendGroupRatioBreakdown(info.PriceData.GroupRatioInfo, other)
 	if info.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)
 		other.SetPublic("upstream_model_name", info.UpstreamModelName)
@@ -165,6 +166,14 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 			other.SetPublic("model_ratio", bc.ModelRatio)
 		}
 		other.SetPublic("group_ratio", bc.GroupRatio)
+		if bc.GroupRatioMode != "" {
+			other.SetPublic("group_ratio_mode", bc.GroupRatioMode)
+			if bc.UserGroup != "" {
+				other.SetPublic("user_group", bc.UserGroup)
+			}
+			other.SetPublic("user_group_discount", bc.UserGroupDiscount)
+			other.SetPublic("pricing_group_ratio", bc.PricingGroupRatio)
+		}
 		if priceData := taskBillingContextPriceData(bc); priceData != nil {
 			for k, v := range priceData.OtherRatios() {
 				if !other.SetPublic(k, v) {
@@ -403,26 +412,27 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		return false
 	}
 
-	// 获取用户和组的倍率信息
-	group := task.Group
-	if group == "" {
-		user, err := model.GetUserById(task.UserId, false)
-		if err == nil {
-			group = user.Group
-		}
-	}
-	if group == "" {
-		return false
-	}
-
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
+	// 优先使用提交时冻结的分组倍率，避免任务轮询期间配置变更导致结算漂移。
 	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
+	if bc := task.PrivateData.BillingContext; bc != nil && (bc.GroupRatio > 0 || bc.GroupRatioMode != "") {
+		finalGroupRatio = bc.GroupRatio
 	} else {
-		finalGroupRatio = groupRatio
+		userGroup := ""
+		if user, err := model.GetUserById(task.UserId, false); err == nil {
+			userGroup = user.Group
+		}
+		group := task.Group
+		if group == "" {
+			if resolved, ok := ResolveDefaultPricingGroup(userGroup); ok {
+				group = resolved
+			} else {
+				group = userGroup
+			}
+		}
+		if group == "" {
+			return false
+		}
+		finalGroupRatio = ratio_setting.ResolveGroupRatio(userGroup, group).EffectiveRatio
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

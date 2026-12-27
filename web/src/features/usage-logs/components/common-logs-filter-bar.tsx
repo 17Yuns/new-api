@@ -19,7 +19,17 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQueryClient, useIsFetching, useQuery } from '@tanstack/react-query'
 import { useNavigate, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
-import { Eye, EyeOff } from 'lucide-react'
+import {
+  Cpu,
+  Eye,
+  EyeOff,
+  Globe,
+  Hash,
+  KeyRound,
+  Link2,
+  Server,
+  User,
+} from 'lucide-react'
 import { useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -43,15 +53,10 @@ import { useMediaQuery } from '@/hooks'
 import { getUserGroups } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import {
-  LOG_TYPE_ALL_VALUE,
-  LOG_TYPE_ENUM,
-  MODEL_LOG_TYPE_FILTERS,
-} from '../constants'
+import { LOG_TYPE_ALL_VALUE, MODEL_LOG_TYPE_FILTERS } from '../constants'
 import { buildSearchParams } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
-import { CommonLogsStats } from './common-logs-stats'
 import { CompactDateTimeRangePicker } from './compact-date-time-range-picker'
 import { ExportLogsDialog } from './dialogs/export-logs-dialog'
 import {
@@ -95,6 +100,7 @@ function buildSearchSourceKey(values: {
   token?: unknown
   group?: unknown
   username?: unknown
+  ip?: unknown
   requestId?: unknown
   upstreamRequestId?: unknown
   type?: unknown
@@ -107,6 +113,7 @@ function buildSearchSourceKey(values: {
     values.token,
     values.group,
     values.username,
+    values.ip,
     values.requestId,
     values.upstreamRequestId,
     Array.isArray(values.type) ? values.type.join(',') : values.type,
@@ -159,6 +166,7 @@ export function CommonLogsFilterBar<TData>(
       token: searchParams.token,
       group: searchParams.group,
       username: searchParams.username,
+      ip: searchParams.ip,
       requestId: searchParams.requestId,
       upstreamRequestId: searchParams.upstreamRequestId,
       type: searchParams.type,
@@ -173,6 +181,7 @@ export function CommonLogsFilterBar<TData>(
       token: searchParams.token || undefined,
       group: searchParams.group || undefined,
       username: searchParams.username || undefined,
+      ip: searchParams.ip || undefined,
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
     }
@@ -189,6 +198,7 @@ export function CommonLogsFilterBar<TData>(
     searchParams.token,
     searchParams.group,
     searchParams.username,
+    searchParams.ip,
     searchParams.requestId,
     searchParams.upstreamRequestId,
     searchParams.type,
@@ -269,6 +279,7 @@ export function CommonLogsFilterBar<TData>(
     !!filters.token ||
     !!filters.username ||
     !!filters.channel ||
+    !!filters.ip ||
     !!filters.requestId ||
     !!filters.upstreamRequestId
 
@@ -280,6 +291,7 @@ export function CommonLogsFilterBar<TData>(
     filters.token,
     isAdmin ? filters.username : undefined,
     isAdmin ? filters.channel : undefined,
+    filters.ip,
     filters.requestId,
     filters.upstreamRequestId,
   ].filter(Boolean).length
@@ -296,26 +308,24 @@ export function CommonLogsFilterBar<TData>(
   )
   const selectedLogType = logTypeItems.find((type) => type.value === logType)
 
-  // The stats endpoint counts consumption only. Use the applied search, not the draft.
-  const statsBar =
-    searchState.logType === LOG_TYPE_ALL_VALUE ||
-    searchState.logType === String(LOG_TYPE_ENUM.CONSUME) ? (
-      <CommonLogsStats />
-    ) : null
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger
         render={
           <Button
-            variant='ghost'
+            variant='outline'
             size='icon'
             onClick={() => setSensitiveVisible(!sensitiveVisible)}
             aria-label={sensitiveVisible ? t('Hide') : t('Show')}
-            className='text-muted-foreground hover:text-foreground size-7 max-sm:size-11'
+            className='border-border/80 bg-background/80 hover:bg-accent text-muted-foreground hover:text-foreground size-8 rounded-lg shadow-none max-sm:size-11'
           />
         }
       >
-        {sensitiveVisible ? <Eye /> : <EyeOff />}
+        {sensitiveVisible ? (
+          <Eye className='size-3.5' />
+        ) : (
+          <EyeOff className='size-3.5' />
+        )}
       </TooltipTrigger>
       <TooltipContent>
         {sensitiveVisible ? t('Hide') : t('Show')}
@@ -341,6 +351,7 @@ export function CommonLogsFilterBar<TData>(
   const modelFilter = (
     <LogsFilterField>
       <LogsFilterInput
+        icon={<Cpu />}
         placeholder={t('Model Name')}
         value={filters.model || ''}
         onChange={(e) => handleChange('model', e.target.value)}
@@ -356,7 +367,7 @@ export function CommonLogsFilterBar<TData>(
         aria-label={t('Group')}
         emptyText={t('No group found.')}
         placeholder={t('Group')}
-        className='h-8 min-w-0 text-sm leading-5'
+        className='border-border/80 bg-background/80 hover:bg-background h-8 min-w-0 rounded-lg text-sm leading-5 shadow-none transition-colors'
         popupClassName={sensitiveInputClass}
         value={filters.group || ''}
         onValueChange={(value) => handleChange('group', value ?? '')}
@@ -385,7 +396,10 @@ export function CommonLogsFilterBar<TData>(
           })
         }}
       >
-        <SelectTrigger aria-label={t('Type')}>
+        <SelectTrigger
+          aria-label={t('Type')}
+          className='border-border/80 bg-background/80 hover:bg-background h-8 rounded-lg shadow-none transition-colors'
+        >
           <SelectValue className='min-w-0'>
             <span className='truncate'>
               {selectedLogType?.label ?? t('All Types')}
@@ -411,6 +425,7 @@ export function CommonLogsFilterBar<TData>(
     <>
       <LogsFilterField>
         <LogsFilterInput
+          icon={<KeyRound />}
           placeholder={t('Token Name')}
           className={sensitiveInputClass}
           value={filters.token || ''}
@@ -421,6 +436,7 @@ export function CommonLogsFilterBar<TData>(
       {isAdmin && (
         <LogsFilterField>
           <LogsFilterInput
+            icon={<User />}
             placeholder={t('Username')}
             className={sensitiveInputClass}
             value={filters.username || ''}
@@ -432,6 +448,7 @@ export function CommonLogsFilterBar<TData>(
       {isAdmin && (
         <LogsFilterField>
           <LogsFilterInput
+            icon={<Server />}
             placeholder={t('Channel ID')}
             value={filters.channel || ''}
             onChange={(e) => handleChange('channel', e.target.value)}
@@ -441,6 +458,17 @@ export function CommonLogsFilterBar<TData>(
       )}
       <LogsFilterField>
         <LogsFilterInput
+          icon={<Globe />}
+          placeholder={t('IP Address')}
+          className={sensitiveInputClass}
+          value={filters.ip || ''}
+          onChange={(e) => handleChange('ip', e.target.value)}
+          onKeyDown={handleKeyDown}
+        />
+      </LogsFilterField>
+      <LogsFilterField>
+        <LogsFilterInput
+          icon={<Hash />}
           placeholder={t('Request ID')}
           value={filters.requestId || ''}
           onChange={(e) => handleChange('requestId', e.target.value)}
@@ -449,6 +477,7 @@ export function CommonLogsFilterBar<TData>(
       </LogsFilterField>
       <LogsFilterField>
         <LogsFilterInput
+          icon={<Link2 />}
           placeholder={t('Upstream Request ID')}
           value={filters.upstreamRequestId || ''}
           onChange={(e) => handleChange('upstreamRequestId', e.target.value)}
@@ -462,7 +491,6 @@ export function CommonLogsFilterBar<TData>(
     <LogsFilterToolbar
       table={props.table}
       compactMobile
-      stats={statsBar}
       actionStart={sensitiveToggle}
       actionEnd={<ExportLogsDialog />}
       primaryFilters={

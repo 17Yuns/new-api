@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -47,8 +48,22 @@ func ResolveTrustedProxies(raw string) (trustedProxies []string, usedDefaults bo
 }
 
 func ConfigureTrustedProxies(engine *gin.Engine, trustedProxies []string) error {
+	prefixes, err := parseTrustedProxyPrefixes(trustedProxies)
+	if err != nil {
+		return fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
+	}
+	// In direct mode neither Gin nor the log resolver should read platform headers.
+	var trustedPlatformHeader string
+	if len(prefixes) != 0 {
+		trustedPlatformHeader, err = ResolveTrustedPlatform(os.Getenv("TRUSTED_PLATFORM"))
+		if err != nil {
+			return fmt.Errorf("invalid TRUSTED_PLATFORM: %w", err)
+		}
+	}
 	if err := engine.SetTrustedProxies(trustedProxies); err != nil {
 		return fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
 	}
+	engine.TrustedPlatform = trustedPlatformHeader
+	engine.Use(clientIPMiddleware(prefixes, trustedPlatformHeader))
 	return nil
 }

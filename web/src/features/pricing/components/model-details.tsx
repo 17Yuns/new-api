@@ -37,7 +37,11 @@ import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { GroupBadge } from '@/components/group-badge'
-import { PublicLayout } from '@/components/layout'
+import {
+  AuthenticatedLayout,
+  PublicLayout,
+  SectionPageLayout,
+} from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import {
   Sheet,
@@ -57,8 +61,10 @@ import {
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { resolveModelProvider } from '@/lib/model-provider'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
@@ -602,38 +608,52 @@ function ModelBackendDetailsSection(props: { model: PricingModel }) {
 function ModelHeader(props: { model: PricingModel }) {
   const { t } = useTranslation()
   const model = props.model
-  const modelIconKey = model.icon || model.vendor_icon
-  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 20) : null
+  const resolved = resolveModelProvider(model.model_name || '')
+  const modelIconKey = model.icon || model.vendor_icon || resolved?.icon
+  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 24) : null
   const description = model.description || model.vendor_description || null
 
   return (
-    <header className='pb-4'>
-      <div className='flex items-center gap-2.5'>
-        {modelIcon}
-        <h1 className='font-mono text-xl font-bold tracking-tight sm:text-2xl'>
-          {model.model_name}
-        </h1>
-        <CopyButton
-          value={model.model_name || ''}
-          className='size-6'
-          iconClassName='size-3'
-          tooltip={t('Copy model name')}
-          successTooltip={t('Copied!')}
-          aria-label={t('Copy model name')}
-        />
-      </div>
-      <div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
-        {model.vendor_name && (
-          <span className='text-muted-foreground'>{model.vendor_name}</span>
+    <header className='border-border/60 flex items-start gap-3.5 border-b pb-4'>
+      <div
+        aria-hidden='true'
+        className='border-border/70 bg-muted/35 flex size-11 shrink-0 items-center justify-center rounded-xl border shadow-2xs'
+      >
+        {modelIcon || (
+          <span className='text-muted-foreground text-sm font-bold'>
+            {model.model_name?.charAt(0).toUpperCase() || '?'}
+          </span>
         )}
-        <span className='text-muted-foreground/30'>·</span>
-        <ModelBillingModeBadge model={model} />
       </div>
-      {description && (
-        <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
-          {description}
-        </p>
-      )}
+      <div className='min-w-0 flex-1'>
+        <div className='flex items-center gap-2'>
+          <h1 className='truncate font-mono text-lg font-bold tracking-tight sm:text-xl'>
+            {model.model_name}
+          </h1>
+          <CopyButton
+            value={model.model_name || ''}
+            className='size-6 shrink-0 rounded-md'
+            iconClassName='size-3'
+            tooltip={t('Copy model name')}
+            successTooltip={t('Copied!')}
+            aria-label={t('Copy model name')}
+          />
+        </div>
+        <div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs'>
+          {model.vendor_name && (
+            <span className='text-muted-foreground font-medium'>
+              {model.vendor_name}
+            </span>
+          )}
+          <span className='text-muted-foreground/30'>·</span>
+          <ModelBillingModeBadge model={model} />
+        </div>
+        {description && (
+          <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
+            {description}
+          </p>
+        )}
+      </div>
     </header>
   )
 }
@@ -1637,6 +1657,7 @@ export function ModelDetailsDrawer(props: ModelDetailsDrawerProps) {
 
 export function ModelDetails() {
   const { t } = useTranslation()
+  const signedIn = useAuthStore((s) => !!s.auth.user)
   const { modelId } = useParams({ from: '/pricing/$modelId/' })
   const search = useSearch({ from: '/pricing/$modelId/' })
   const navigate = useNavigate()
@@ -1664,79 +1685,102 @@ export function ModelDetails() {
     navigate({ to: '/pricing', search })
   }
 
-  if (isLoading) {
+  const wrapPage = (title: string, body: React.ReactNode) => {
+    if (signedIn) {
+      return (
+        <AuthenticatedLayout>
+          <SectionPageLayout>
+            <SectionPageLayout.Title>{title}</SectionPageLayout.Title>
+            <SectionPageLayout.Actions>
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={handleBack}
+                className='h-8 gap-1.5 rounded-lg text-xs'
+              >
+                <ArrowLeft className='size-3.5' />
+                {t('Back')}
+              </Button>
+            </SectionPageLayout.Actions>
+            <SectionPageLayout.Content>
+              <div className='mx-auto max-w-5xl pb-8'>{body}</div>
+            </SectionPageLayout.Content>
+          </SectionPageLayout>
+        </AuthenticatedLayout>
+      )
+    }
+
     return (
       <PublicLayout>
         <div className='mx-auto max-w-5xl px-4 sm:px-6'>
-          <Skeleton className='mb-4 h-5 w-16' />
-          <div className='space-y-2'>
-            <Skeleton className='h-7 w-64' />
-            <Skeleton className='h-4 w-40' />
-            <Skeleton className='h-4 w-full max-w-md' />
-          </div>
-          <div className='mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4'>
-            {MODEL_DETAILS_SKELETON_KEYS.map((key) => (
-              <Skeleton key={`metric-${key}`} className='h-16 w-full' />
-            ))}
-          </div>
-          <div className='mt-6 space-y-3'>
-            {MODEL_DETAILS_SKELETON_KEYS.map((key) => (
-              <Skeleton key={`section-${key}`} className='h-24 w-full' />
-            ))}
-          </div>
+          <Button
+            variant='ghost'
+            size='sm'
+            onClick={handleBack}
+            className='text-muted-foreground hover:text-foreground mb-4 h-auto gap-1 px-0 py-1 text-xs'
+          >
+            <ArrowLeft className='size-3.5' />
+            {t('Back')}
+          </Button>
+          {body}
         </div>
       </PublicLayout>
+    )
+  }
+
+  if (isLoading) {
+    return wrapPage(
+      t('Model Square'),
+      <div>
+        <div className='space-y-2'>
+          <Skeleton className='h-7 w-64' />
+          <Skeleton className='h-4 w-40' />
+          <Skeleton className='h-4 w-full max-w-md' />
+        </div>
+        <div className='mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4'>
+          {MODEL_DETAILS_SKELETON_KEYS.map((key) => (
+            <Skeleton key={`metric-${key}`} className='h-16 w-full' />
+          ))}
+        </div>
+        <div className='mt-6 space-y-3'>
+          {MODEL_DETAILS_SKELETON_KEYS.map((key) => (
+            <Skeleton key={`section-${key}`} className='h-24 w-full' />
+          ))}
+        </div>
+      </div>
     )
   }
 
   if (!model) {
-    return (
-      <PublicLayout>
-        <div className='mx-auto max-w-2xl px-4 text-center sm:px-6'>
-          <h2 className='mb-1 text-base font-semibold'>
-            {t('Model not found')}
-          </h2>
-          <p className='text-muted-foreground mb-4 text-sm'>
-            {t("The model you're looking for doesn't exist.")}
-          </p>
-          <Button onClick={handleBack} variant='outline' size='sm'>
-            {t('Back to Models')}
-          </Button>
-        </div>
-      </PublicLayout>
+    return wrapPage(
+      t('Model Square'),
+      <div className='mx-auto max-w-2xl py-12 text-center'>
+        <h2 className='mb-1 text-base font-semibold'>{t('Model not found')}</h2>
+        <p className='text-muted-foreground mb-4 text-sm'>
+          {t("The model you're looking for doesn't exist.")}
+        </p>
+        <Button onClick={handleBack} variant='outline' size='sm'>
+          {t('Back to Models')}
+        </Button>
+      </div>
     )
   }
 
-  return (
-    <PublicLayout>
-      <div className='mx-auto max-w-5xl px-4 sm:px-6'>
-        <Button
-          variant='ghost'
-          size='sm'
-          onClick={handleBack}
-          className='text-muted-foreground hover:text-foreground mb-4 h-auto gap-1 px-0 py-1 text-xs'
-        >
-          <ArrowLeft className='size-3.5' />
-          {t('Back')}
-        </Button>
-
-        <ModelDetailsContent
-          model={model}
-          groupRatio={groupRatio || {}}
-          usableGroup={usableGroup || {}}
-          autoGroups={autoGroups || []}
-          priceRate={priceRate ?? 1}
-          usdExchangeRate={usdExchangeRate ?? 1}
-          tokenUnit={tokenUnit}
-          showRechargePrice={search.rechargePrice ?? false}
-          endpointMap={
-            (endpointMap as Record<
-              string,
-              { path?: string; method?: string }
-            >) || {}
-          }
-        />
-      </div>
-    </PublicLayout>
+  return wrapPage(
+    model.model_name,
+    <ModelDetailsContent
+      model={model}
+      groupRatio={groupRatio || {}}
+      usableGroup={usableGroup || {}}
+      autoGroups={autoGroups || []}
+      priceRate={priceRate ?? 1}
+      usdExchangeRate={usdExchangeRate ?? 1}
+      tokenUnit={tokenUnit}
+      showRechargePrice={search.rechargePrice ?? false}
+      endpointMap={
+        (endpointMap as Record<string, { path?: string; method?: string }>) ||
+        {}
+      }
+    />
   )
 }

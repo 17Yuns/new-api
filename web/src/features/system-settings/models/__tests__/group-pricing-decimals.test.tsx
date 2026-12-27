@@ -25,16 +25,22 @@ import { GroupRatioVisualEditor } from '../group-ratio-visual-editor'
 
 function PricingFixture() {
   const [settings, setSettings] = useState<Record<string, string>>({
+    UserGroups:
+      '{"default":{"description":"Default","discount_ratio":1,"topup_ratio":1,"default_pricing_group":"default"}}',
     GroupRatio: '{"default":1}',
     TopupGroupRatio: '{}',
     UserUsableGroups: '{}',
   })
+  const [section, setSection] = useState<
+    'user-groups' | 'pricing' | 'overrides' | 'visibility' | 'auto'
+  >('pricing')
   return (
     <>
       <GroupRatioVisualEditor
-        section='pricing'
-        onSectionChange={() => {}}
+        section={section}
+        onSectionChange={setSection}
         defaultUseAutoGroupField={null}
+        userGroups={settings.UserGroups}
         groupRatio={settings.GroupRatio}
         topupGroupRatio={settings.TopupGroupRatio}
         userUsableGroups={settings.UserUsableGroups}
@@ -51,39 +57,59 @@ function PricingFixture() {
   )
 }
 
-test.each([
-  ['GroupRatio', 0],
-  ['TopupGroupRatio', 1],
-] as const)(
-  '%s preserves typed decimals and accepts them as valid numeric ratios',
-  async (key, index) => {
-    const user = userEvent.setup()
-    render(<PricingFixture />)
-    const row = screen.getByDisplayValue('default').closest('tr')
-    assert(row)
-    const input = within(row).getAllByRole('spinbutton')[
-      index
-    ] as HTMLInputElement
-    fireEvent.change(input, { target: { value: '0.0' } })
-    expect(input.value).toBe('0.0')
-    await user.clear(input)
-    await user.type(input, '0.04')
-    expect(input).toHaveValue(0.04)
-    await user.tab()
-    expect(input.checkValidity()).toBe(true)
-    const saved = JSON.parse(
-      screen.getByRole('status', { name: 'Saved ratios' }).textContent ?? '{}'
-    )
-    expect(JSON.parse(saved[key])).toEqual({ default: 0.04 })
-    await user.clear(input)
-    await user.type(input, '0.0001')
-    expect(input).toHaveValue(0.0001)
-    expect(input.checkValidity()).toBe(true)
-    await user.clear(input)
-    await user.type(input, '0.00001')
-    expect(input.validity.stepMismatch).toBe(true)
-    await user.clear(input)
-    await user.type(input, '-0.04')
-    expect(input.validity.rangeUnderflow).toBe(true)
-  }
-)
+test('GroupRatio preserves typed decimals and accepts them as valid numeric ratios', async () => {
+  const user = userEvent.setup()
+  render(<PricingFixture />)
+  const table = screen.getByRole('table', { name: 'Pricing groups' })
+  const row = within(table)
+    .getByRole('textbox', { name: 'Group name' })
+    .closest('tr')
+  assert(row)
+  const input = within(row).getAllByRole('spinbutton')[0] as HTMLInputElement
+  fireEvent.change(input, { target: { value: '0.0' } })
+  expect(input.value).toBe('0.0')
+  await user.clear(input)
+  await user.type(input, '0.04')
+  expect(input).toHaveValue(0.04)
+  await user.tab()
+  expect(input.checkValidity()).toBe(true)
+  const saved = JSON.parse(
+    screen.getByRole('status', { name: 'Saved ratios' }).textContent ?? '{}'
+  )
+  expect(JSON.parse(saved.GroupRatio)).toEqual({ default: 0.04 })
+  await user.clear(input)
+  await user.type(input, '0.0001')
+  expect(input).toHaveValue(0.0001)
+  expect(input.checkValidity()).toBe(true)
+  await user.clear(input)
+  await user.type(input, '0.00001')
+  expect(input.validity.stepMismatch).toBe(true)
+  await user.clear(input)
+  await user.type(input, '-0.04')
+  expect(input.validity.rangeUnderflow).toBe(true)
+})
+
+test('User groups tab preserves typed decimals for discount_ratio and syncs TopupGroupRatio', async () => {
+  const user = userEvent.setup()
+  render(<PricingFixture />)
+  await user.click(screen.getByRole('tab', { name: 'User groups' }))
+  const table = screen.getByRole('table', { name: 'User groups' })
+  const row = within(table)
+    .getByRole('textbox', { name: 'User group name' })
+    .closest('tr')
+  assert(row)
+  const [discountInput, topupInput] = within(row).getAllByRole(
+    'spinbutton'
+  ) as HTMLInputElement[]
+  await user.clear(discountInput)
+  await user.type(discountInput, '0.8')
+  expect(discountInput).toHaveValue(0.8)
+  await user.clear(topupInput)
+  await user.type(topupInput, '0.95')
+  expect(topupInput).toHaveValue(0.95)
+  const saved = JSON.parse(
+    screen.getByRole('status', { name: 'Saved ratios' }).textContent ?? '{}'
+  )
+  expect(JSON.parse(saved.UserGroups).default.discount_ratio).toBe(0.8)
+  expect(JSON.parse(saved.TopupGroupRatio)).toEqual({ default: 0.95 })
+})

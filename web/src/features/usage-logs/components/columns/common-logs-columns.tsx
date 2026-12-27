@@ -21,7 +21,7 @@ import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { GroupBadge } from '@/components/group-badge'
+import { GroupBadge, GroupMultiplierBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import {
@@ -50,6 +50,7 @@ import type { BillingUsageSchema } from '@/features/pricing/types'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -61,6 +62,7 @@ import {
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
+  resolveReasoningInfo,
   isViolationFeeLog,
   logTokenName,
   renderAuditContent,
@@ -73,11 +75,13 @@ import {
   isPerCallBilling,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
+import { ClientBadge } from '../client-badge'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
+import { ReasoningBadge } from '../reasoning-badge'
 import { RequestPluginLogMarker } from '../request-plugin-record'
-import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
+import { TimingMetricsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
 interface DetailSegment {
@@ -93,7 +97,10 @@ function formatRatioCompact(ratio: number | undefined): string {
     : ratio.toFixed(4).replace(/\.?0+$/, '')
 }
 
-function getGroupRatio(other: LogOtherData | null): number | null {
+function getGroupRatio(
+  other: LogOtherData | null,
+  fallbackRatio?: number
+): number | null {
   const userGroupRatio = other?.user_group_ratio
   if (
     userGroupRatio != null &&
@@ -104,8 +111,12 @@ function getGroupRatio(other: LogOtherData | null): number | null {
   }
 
   const groupRatio = other?.group_ratio
-  if (groupRatio != null && groupRatio !== 1 && Number.isFinite(groupRatio)) {
+  if (groupRatio != null && Number.isFinite(groupRatio)) {
     return groupRatio
+  }
+
+  if (fallbackRatio != null && Number.isFinite(fallbackRatio)) {
+    return fallbackRatio
   }
 
   return null
@@ -332,8 +343,18 @@ function buildTypeDetailSegments(
         : t('Group Ratio')
 
       if (effectiveRatio != null && Number.isFinite(effectiveRatio)) {
+        const hasMultiplyBreakdown =
+          !isUserGroup &&
+          other.group_ratio_mode === 'multiply' &&
+          other.user_group_discount != null &&
+          other.pricing_group_ratio != null &&
+          Number.isFinite(other.user_group_discount) &&
+          Number.isFinite(other.pricing_group_ratio) &&
+          other.user_group_discount !== 1
         segments.push({
-          text: `${ratioLabel} ${formatRatioCompact(effectiveRatio)}x`,
+          text: hasMultiplyBreakdown
+            ? `${ratioLabel} ${formatRatioCompact(effectiveRatio)}x (${formatRatioCompact(other.user_group_discount)}x×${formatRatioCompact(other.pricing_group_ratio)}x)`
+            : `${ratioLabel} ${formatRatioCompact(effectiveRatio)}x`,
         })
       }
     }
@@ -349,10 +370,16 @@ function buildTypeDetailSegments(
   return segments
 }
 
+export interface CommonLogGroupMeta {
+  ratios: Record<string, number>
+  icons: Record<string, string>
+}
+
 export function useCommonLogsColumns(
   isAdmin: boolean,
   isRoot: boolean,
-  showBillingSource = false
+  showBillingSource = false,
+  groupMeta?: CommonLogGroupMeta
 ): ColumnDef<UsageLog>[] {
   const { t } = useTranslation()
   const currency = useSystemConfigStore((state) => state.config.currency)
@@ -630,10 +657,14 @@ export function useCommonLogsColumns(
         const displayName = sensitiveVisible ? tokenName : '••••'
         let group = log.group
         if (!group) group = other?.group || ''
-        const groupRatio = getGroupRatio(other)
+        const groupRatio = getGroupRatio(
+          other,
+          group ? groupMeta?.ratios[group] : undefined
+        )
+        const groupIcon = group ? groupMeta?.icons[group] : undefined
 
         return (
-          <div className='flex max-w-[200px] flex-col gap-0.5'>
+          <div className='flex max-w-[220px] flex-col gap-1'>
             <TooltipProvider delay={300}>
               <Tooltip>
                 <TooltipTrigger render={<div className='max-w-full' />}>
@@ -654,28 +685,38 @@ export function useCommonLogsColumns(
               </Tooltip>
             </TooltipProvider>
             {(group || groupRatio != null) && (
-              <span className='block max-w-full truncate text-xs leading-none'>
+              <div className='flex max-w-full min-w-0 items-center gap-1.5 leading-normal'>
+                {sensitiveVisible && group && groupIcon ? (
+                  <span
+                    aria-hidden='true'
+                    className='flex size-3.5 shrink-0 items-center justify-center'
+                  >
+                    {getLobeIcon(groupIcon, 14)}
+                  </span>
+                ) : null}
                 {group ? (
                   <GroupBadge
                     group={group}
                     label={sensitiveVisible ? undefined : '••••'}
                     type='text'
+                    showDot={sensitiveVisible && !groupIcon}
                     size='sm'
-                    className='inline align-baseline text-xs leading-none [&>span]:leading-none'
+                    className='h-auto min-w-0 px-0 py-0 text-xs! leading-5 [&>span]:text-xs! [&>span]:leading-5'
                   />
                 ) : null}
-                {group && groupRatio != null ? ' ' : null}
                 {groupRatio != null ? (
-                  <span className='text-muted-foreground/60 relative top-px align-baseline tabular-nums'>
-                    {formatRatioCompact(groupRatio)}x
-                  </span>
+                  <GroupMultiplierBadge
+                    ratio={groupRatio}
+                    label={`${formatRatioCompact(groupRatio)}x`}
+                    className='h-4.5 min-w-0 shrink-0 px-1.5 text-[11px]! leading-none [&_span]:text-[11px]!'
+                  />
                 ) : null}
-              </span>
+              </div>
             )}
           </div>
         )
       },
-      size: 160,
+      size: 184,
     })
     columns.push(
       {
@@ -704,30 +745,75 @@ export function useCommonLogsColumns(
         meta: { mobileTitle: true },
       },
       {
-        accessorKey: 'is_stream',
-        header: t('Stream'),
+        id: 'reasoning',
+        header: t('Reasoning Effort'),
         cell: ({ row }) => {
           const log = row.original
-          if (!isTimingLogType(log.type)) return null
+          if (!isDisplayableLogType(log.type)) return null
 
-          const useTime = row.getValue('use_time') as number
           const other = parseLogOther(log.other)
-          const tokensPerSecond =
-            useTime > 0 && log.completion_tokens > 0
-              ? log.completion_tokens / useTime
-              : null
+          return <ReasoningBadge reasoningInfo={resolveReasoningInfo(other)} />
+        },
+        meta: { label: t('Reasoning Effort') },
+        size: 124,
+      },
+      {
+        id: 'client',
+        header: t('Client'),
+        cell: ({ row }) => {
+          const log = row.original
+          if (!isDisplayableLogType(log.type)) return null
 
-          return (
-            <StreamTpsCell
-              isStream={log.is_stream}
-              isTask={other?.is_task === true}
-              isSyncTask={other?.task_sync === true}
-              tokensPerSecond={tokensPerSecond}
-              streamStatus={other?.stream_status}
+          const other = parseLogOther(log.other)
+          return <ClientBadge clientInfo={other?.client_info} />
+        },
+        meta: { label: t('Client') },
+        size: 176,
+      },
+      {
+        accessorKey: 'ip',
+        header: t('IP'),
+        cell: function IpCell({ row }) {
+          const { sensitiveVisible } = useUsageLogsContext()
+          const log = row.original
+          if (!isDisplayableLogType(log.type) && !log.ip) return null
+          if (!log.ip) {
+            return <span className='text-muted-foreground/50 text-xs'>—</span>
+          }
+
+          const displayIp = sensitiveVisible ? log.ip : '••••'
+          const badge = (
+            <StatusBadge
+              label={displayIp}
+              copyText={sensitiveVisible ? log.ip : undefined}
+              copyable={sensitiveVisible}
+              size='sm'
+              showDot={false}
+              className='border-border/60 bg-muted/30 text-foreground h-6 max-w-[144px] rounded-md border px-2 font-mono text-xs tabular-nums'
             />
           )
+
+          if (!sensitiveVisible || log.ip.length <= 15) {
+            return badge
+          }
+
+          return (
+            <TooltipProvider delay={250}>
+              <Tooltip>
+                <TooltipTrigger
+                  render={<div className='inline-flex max-w-full' />}
+                >
+                  {badge}
+                </TooltipTrigger>
+                <TooltipContent side='top' className='font-mono text-xs'>
+                  {log.ip}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )
         },
-        meta: { label: t('Stream') },
+        meta: { label: t('IP') },
+        size: 136,
       },
       {
         accessorKey: 'prompt_tokens',
@@ -804,6 +890,10 @@ export function useCommonLogsColumns(
 
           const useTime = row.getValue('use_time') as number
           const other = parseLogOther(log.other)
+          const tokensPerSecond =
+            useTime > 0 && log.completion_tokens > 0
+              ? log.completion_tokens / useTime
+              : null
 
           return (
             <TimingMetricsCell
@@ -811,9 +901,16 @@ export function useCommonLogsColumns(
               completionTokens={log.completion_tokens}
               frtMs={other?.frt}
               isStream={log.is_stream}
+              streamMeta={{
+                isTask: other?.is_task === true,
+                isSyncTask: other?.task_sync === true,
+                tokensPerSecond,
+                streamStatus: other?.stream_status,
+              }}
             />
           )
         },
+        size: 172,
       },
 
       {
@@ -907,5 +1004,5 @@ export function useCommonLogsColumns(
     return columns
     // Log formatters read currency settings from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, isAdmin, isRoot, showBillingSource, currency])
+  }, [t, isAdmin, isRoot, showBillingSource, currency, groupMeta])
 }

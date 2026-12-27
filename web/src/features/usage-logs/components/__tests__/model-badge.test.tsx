@@ -247,7 +247,9 @@ const providers = [
   },
   { category: 'Kling', models: ['kling-v2'] },
   { category: 'Vidu', models: ['vidu-q2'] },
-  { category: 'Suno', models: ['suno-v4'] },
+  { category: 'Suno', models: ['suno-v4', 'chirp-v4-5'] },
+  { category: 'Runway', models: ['runway', 'gen-4-turbo'] },
+  { category: 'Luma', models: ['luma-ray'] },
   { category: 'Jimeng', models: ['jimeng-v3'] },
 ]
 

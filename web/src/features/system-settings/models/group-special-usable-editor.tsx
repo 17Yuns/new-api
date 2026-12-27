@@ -163,6 +163,7 @@ function GroupSelect(props: GroupSelectProps) {
 type GroupSpecialUsableRulesEditorProps = {
   value: string
   groupOptions: string[]
+  userGroupOptions?: string[]
   onChange: (value: string) => void
 }
 
@@ -170,6 +171,7 @@ type GroupSectionProps = {
   groupName: string
   items: Rule[]
   groupOptions: string[]
+  userGroupOptions: string[]
   onUpdate: (id: string, field: keyof Rule, val: string | boolean) => void
   onRemove: (id: string) => void
   onAdd: (groupName: string) => void
@@ -179,7 +181,7 @@ type GroupSectionProps = {
 function GroupSection(props: GroupSectionProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(true)
-  const isKnownGroup = props.groupOptions.includes(props.groupName)
+  const isKnownGroup = props.userGroupOptions.includes(props.groupName)
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -408,10 +410,18 @@ export function GroupSpecialUsableRulesEditor(
     return order.map((name) => ({ name, items: map[name] }))
   }, [rules])
 
+  const resolvedUserGroupOptions = useMemo(
+    () =>
+      props.userGroupOptions && props.userGroupOptions.length > 0
+        ? props.userGroupOptions
+        : props.groupOptions,
+    [props.userGroupOptions, props.groupOptions]
+  )
+
   const newGroupCandidates = useMemo(() => {
     const used = new Set(grouped.map((g) => g.name))
-    return props.groupOptions.filter((name) => !used.has(name))
-  }, [grouped, props.groupOptions])
+    return resolvedUserGroupOptions.filter((name) => !used.has(name))
+  }, [grouped, resolvedUserGroupOptions])
 
   return (
     <Card className={sectionCardClassName}>
@@ -437,6 +447,7 @@ export function GroupSpecialUsableRulesEditor(
                 groupName={group.name}
                 items={group.items}
                 groupOptions={props.groupOptions}
+                userGroupOptions={resolvedUserGroupOptions}
                 onUpdate={updateRule}
                 onRemove={removeRule}
                 onAdd={addRuleToGroup}

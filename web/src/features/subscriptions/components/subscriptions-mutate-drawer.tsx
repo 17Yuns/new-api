@@ -69,7 +69,8 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   createPlan,
   updatePlan,
-  getGroups,
+  getUserGroupOptions,
+  type SubscriptionUserGroupOption,
   createWaffoPancakeSubscriptionProduct,
   listWaffoPancakeSubscriptionProductOptions,
 } from '../api'
@@ -102,7 +103,9 @@ export function SubscriptionsMutateDrawer({
   const tokensOnly = currencyMeta.kind === 'tokens'
   const currencyLabel = getCurrencyLabel()
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [groupOptions, setGroupOptions] = useState<string[]>([])
+  const [groupOptions, setGroupOptions] = useState<
+    SubscriptionUserGroupOption[]
+  >([])
   const [creatingPancakeProduct, setCreatingPancakeProduct] = useState(false)
   const [pancakeProducts, setPancakeProducts] = useState<
     { id: string; name: string; status: string }[]
@@ -121,7 +124,7 @@ export function SubscriptionsMutateDrawer({
       } else {
         form.reset(PLAN_FORM_DEFAULTS)
       }
-      getGroups()
+      getUserGroupOptions()
         .then((res) => {
           if (res.success) {
             setGroupOptions(res.data || [])
@@ -412,8 +415,11 @@ export function SubscriptionsMutateDrawer({
                           options={[
                             { value: '__none__', label: t('No Upgrade') },
                             ...groupOptions.map((g) => ({
-                              value: g,
-                              label: g,
+                              value: g.name,
+                              label:
+                                g.discount_ratio !== 1
+                                  ? `${g.name} (${g.discount_ratio}x)`
+                                  : g.name,
                             })),
                           ]}
                           onValueChange={(v) =>
@@ -443,8 +449,11 @@ export function SubscriptionsMutateDrawer({
                               label: t('Downgrade to pre-purchase group'),
                             },
                             ...groupOptions.map((g) => ({
-                              value: g,
-                              label: g,
+                              value: g.name,
+                              label:
+                                g.discount_ratio !== 1
+                                  ? `${g.name} (${g.discount_ratio}x)`
+                                  : g.name,
                             })),
                           ]}
                           onValueChange={(v) =>
