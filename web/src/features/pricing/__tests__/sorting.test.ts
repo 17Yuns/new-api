@@ -170,6 +170,26 @@ test('sorts a plugin model by the token price its ordinary requests pay', () => 
   ])
 })
 
+test('sorts models by effective group-adjusted prices when group ratios are present', () => {
+  const expensiveBaseCheapGroup = pricingModel('cheap-group', {
+    model_ratio: 2,
+    enable_groups: ['discount'],
+    group_ratio: { discount: 0.25 },
+  })
+  const cheapBaseExpensiveGroup = pricingModel('expensive-group', {
+    model_ratio: 1,
+    enable_groups: ['premium'],
+    group_ratio: { premium: 1.5 },
+  })
+
+  expect(
+    sortModels(
+      [cheapBaseExpensiveGroup, expensiveBaseCheapGroup],
+      SORT_OPTIONS.INPUT_PRICE_LOW
+    ).map((m) => m.model_name)
+  ).toEqual(['cheap-group', 'expensive-group'])
+})
+
 describe('model order sorting', () => {
   const squareModels = ['beta', 'Alpha', 'delta', 'gamma'].map((name) =>
     pricingModel(name, {})
@@ -195,16 +215,25 @@ describe('model order sorting', () => {
     }
   )
 
-  test('defaults to the recommended order without a sort in the link', () => {
+  test('defaults to the recommended order and compact table view without link overrides', () => {
     const { result } = renderHook(() => useFilters(squareModels, order))
 
     expect(result.current.sortBy).toBe(SORT_OPTIONS.RECOMMENDED)
+    expect(result.current.viewMode).toBe('table')
     expect(result.current.filteredModels.map((m) => m.model_name)).toEqual([
       'gamma',
       'beta',
       'Alpha',
       'delta',
     ])
+  })
+
+  test('respects explicit card view in the link', () => {
+    vi.mocked(useSearch).mockReturnValue({ view: 'card' })
+
+    const { result } = renderHook(() => useFilters(squareModels, order))
+
+    expect(result.current.viewMode).toBe('card')
   })
 
   test('keeps name order for old links with sort=name', () => {

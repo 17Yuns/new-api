@@ -27,8 +27,13 @@ import {
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+
+import {
+  DEFAULT_CURRENCY_CONFIG,
+  useSystemConfigStore,
+} from '@/stores/system-config-store'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { positiveIntegerSchema } from '../../utils/numeric-field'
@@ -86,6 +91,11 @@ function Fixture(props: {
 }
 
 describe('group settings workspace', () => {
+  afterEach(() => {
+    useSystemConfigStore
+      .getState()
+      .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
+  })
   it('filters by description and clears search without discarding edits', async () => {
     const user = userEvent.setup()
     render(<Fixture />)
@@ -404,5 +414,114 @@ describe('group settings workspace', () => {
     expect(
       screen.getByText('(instead of 1.04 = 0.8 × 1.3)')
     ).toBeInTheDocument()
+  })
+
+  it('configures user group badge style and auto-promotion rules and serializes them on save', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+
+    await user.click(screen.getByRole('tab', { name: 'User groups' }))
+
+    // Default group cannot open auto-promotion config
+    expect(
+      screen.getByRole('button', { name: 'Configure auto-promotion: default' })
+    ).toBeDisabled()
+
+    // Open badge customizer for vip
+    await user.click(
+      screen.getByRole('button', { name: 'Configure badge: vip' })
+    )
+    await user.click(
+      await screen.findByRole('button', { name: /Imperial Gold/i })
+    )
+    const labelInput = screen.getByRole('textbox', { name: 'Display label' })
+    await user.type(labelInput, 'VIP Gold')
+
+    // Switch to Auto-promotion tab and configure thresholds
+    await user.click(screen.getByRole('tab', { name: 'Auto-promotion' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Enable auto-promotion' })
+    )
+    expect(
+      screen.getByText(
+        'Set at least one threshold greater than 0 before saving when auto-promotion is enabled.'
+      )
+    ).toBeVisible()
+
+    const spendInput = screen.getByRole('spinbutton', {
+      name: 'Minimum cumulative spend (USD)',
+    })
+    await user.clear(spendInput)
+    await user.type(spendInput, '100')
+
+    await user.click(screen.getByRole('button', { name: 'Any (OR)' }))
+
+    // Close sheet and save
+    await user.keyboard('{Escape}')
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+
+    const savedGroups = JSON.parse(onSave.mock.calls[0][0].UserGroups ?? '{}')
+    expect(savedGroups.vip.badge).toEqual({
+      label: 'VIP Gold',
+      icon: 'crown',
+      style: 'shimmer',
+      gradient_from: '#92400e',
+      gradient_via: '#d97706',
+      gradient_to: '#b45309',
+      gradient_angle: 120,
+      text_color: '#fffbeb',
+      avatar_mode: 'ring',
+    })
+    expect(savedGroups.vip.auto_promote).toEqual({
+      enabled: true,
+      priority: 10,
+      match_mode: 'any',
+      min_used_quota: 100,
+    })
+    expect(savedGroups.default.badge).toBeUndefined()
+    expect(savedGroups.default.auto_promote).toBeUndefined()
+  })
+
+  it('uses configured CNY display currency for auto-promotion thresholds and converts to system USD on save', async () => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7,
+      },
+    })
+
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+
+    await user.click(screen.getByRole('tab', { name: 'User groups' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Configure auto-promotion: vip' })
+    )
+    await user.click(
+      screen.getByRole('switch', { name: 'Enable auto-promotion' })
+    )
+
+    const spendInput = screen.getByRole('spinbutton', {
+      name: 'Minimum cumulative spend (CNY)',
+    })
+    await user.clear(spendInput)
+    await user.type(spendInput, '700')
+
+    await user.keyboard('{Escape}')
+    expect(screen.getByText(/Spend ≥ ¥700/)).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+
+    const savedGroups = JSON.parse(onSave.mock.calls[0][0].UserGroups ?? '{}')
+    expect(savedGroups.vip.auto_promote.min_used_quota).toBe(100)
   })
 })

@@ -38,7 +38,12 @@ import {
 import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
+import { ModelDetailsContent } from '../components/model-details'
+import { PricingTable } from '../components/pricing-table'
+import { getAvailableGroups, getDisplayGroupSelection } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
+
+vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
 
 function pricingModel(overrides: Partial<PricingModel> = {}): PricingModel {
   return {
@@ -859,5 +864,182 @@ describe('model cards', () => {
     await user.click(screen.getByText('Balanced reasoning and coding model.'))
     expect(onClick).toHaveBeenCalledOnce()
     expect(onClick).toHaveBeenCalledWith('claude-sonnet-4-6')
+  })
+
+  it('shows discounted effective price, strikethrough standard price, and active group badge on model cards', () => {
+    const discountedModel = pricingModel({
+      model_name: 'gemini-2.5-pro',
+      model_ratio: 1,
+      completion_ratio: 3,
+      enable_groups: ['default', 'gemini'],
+      group_ratio: { default: 0.7, gemini: 0.56 },
+      base_group_ratio: { default: 1, gemini: 0.8 },
+      group_ratio_mode: { default: 'multiply', gemini: 'multiply' },
+      user_group: 'svip',
+      user_group_discount: 0.7,
+    })
+
+    render(<ModelCard model={discountedModel} onClick={vi.fn()} tokenUnit='M' />)
+
+    const ratioPill = screen.getByText('gemini · 0.56x')
+    expect(ratioPill).toBeVisible()
+    expect(ratioPill).toHaveAttribute('title', '0.56x (svip 0.7x × gemini 0.8x)')
+    expect(screen.getByText('Save 30%')).toBeVisible()
+    // Input: effective 1 * 2 * 0.56 = $1.12; standard gemini 1 * 2 * 0.8 = $1.6
+    expect(screen.getByText('Input').parentElement).toHaveTextContent('$1.12')
+    expect(screen.getByText('Input').parentElement).toHaveTextContent('$1.6')
+    // Output: effective 1 * 2 * 3 * 0.56 = $3.36; standard gemini 1 * 2 * 3 * 0.8 = $4.8
+    expect(screen.getByText('Output').parentElement).toHaveTextContent('$3.36')
+    expect(screen.getByText('Output').parentElement).toHaveTextContent('$4.8')
+  })
+
+  it('applies user group discount fallback and wildcard all groups in model helpers', () => {
+    const wildcardModel = pricingModel({
+      enable_groups: ['all'],
+      group_ratio: { default: 0.8, gemini: 0.64 },
+      user_group_discount: 0.8,
+    })
+    expect(getDisplayGroupSelection(wildcardModel)).toEqual({
+      group: 'gemini',
+      ratio: 0.64,
+    })
+    expect(getDisplayGroupSelection(wildcardModel, 'default')).toEqual({
+      group: 'default',
+      ratio: 0.8,
+    })
+    expect(
+      getAvailableGroups(wildcardModel, {
+        auto: { desc: 'Auto', ratio: 1 },
+        default: { desc: 'Default', ratio: 0.8 },
+        gemini: { desc: 'Gemini', ratio: 0.64 },
+      })
+    ).toEqual(['default', 'gemini'])
+
+    const unmappedModel = pricingModel({
+      enable_groups: ['custom_only'],
+      group_ratio: {},
+      user_group_discount: 0.75,
+    })
+    expect(getDisplayGroupSelection(unmappedModel)).toEqual({
+      group: null,
+      ratio: 0.75,
+    })
+  })
+
+  it('applies user effective ratio, recharge rate, token unit, and 0x free groups in model details', () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { summary: null } },
+    })
+    const model = pricingModel({
+      model_name: 'tiered-discount-model',
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("standard", p * 4 + c * 12)',
+      enable_groups: ['default', 'free_tier'],
+      group_ratio: { default: 0.5, free_tier: 0 },
+      base_group_ratio: { default: 1, free_tier: 0 },
+      group_ratio_mode: { default: 'multiply', free_tier: 'override' },
+      user_group: 'svip',
+      user_group_discount: 0.5,
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ModelDetailsContent
+          model={model}
+          groupRatio={{ default: 0.5, free_tier: 0 }}
+          baseGroupRatio={{ default: 1, free_tier: 0 }}
+          groupRatioMode={{ default: 'multiply', free_tier: 'override' }}
+          userGroup='svip'
+          userGroupDiscount={0.5}
+          selectedGroup='default'
+          usableGroup={{
+            default: { desc: 'Default', ratio: 0.5 },
+            free_tier: { desc: 'Free', ratio: 0 },
+          }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={0.5}
+          usdExchangeRate={1}
+          tokenUnit='K'
+          showRechargePrice
+        />
+      </QueryClientProvider>
+    )
+
+    // Current Price header shows active effective group & ratio
+    expect(screen.getByText('Current Price')).toBeVisible()
+    // Input: $4/1M * 0.5 group * 0.5 recharge / 1000 = $0.001 / 1K
+    // Output: $12/1M * 0.5 group * 0.5 recharge / 1000 = $0.003 / 1K
+    expect(screen.getAllByText('$0.001').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('$0.003').length).toBeGreaterThanOrEqual(2)
+    // Free group preserves 0x ratio instead of falling back to 1x
+    expect(screen.getByText('0x')).toBeVisible()
+    expect(screen.getAllByText('$0').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('renders compact horizontal catalog columns with member discount, strikethrough original prices, and header sort toggle', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { models: [] } },
+    })
+    const onSortChange = vi.fn()
+    const onModelClick = vi.fn()
+    const discountedModel = pricingModel({
+      model_name: 'gemini-2.5-pro',
+      vendor_name: 'Google',
+      context_length: 1_000_000,
+      model_ratio: 1,
+      completion_ratio: 3,
+      cache_ratio: 0.25,
+      enable_groups: ['default', 'gemini'],
+      group_ratio: { default: 0.7, gemini: 0.56 },
+      base_group_ratio: { default: 1, gemini: 0.8 },
+      group_ratio_mode: { default: 'multiply', gemini: 'multiply' },
+      user_group: 'svip',
+      user_group_discount: 0.7,
+    })
+
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <PricingTable
+          models={[discountedModel]}
+          tokenUnit='M'
+          sortBy='recommended'
+          onSortChange={onSortChange}
+          onModelClick={onModelClick}
+        />
+      </QueryClientProvider>
+    )
+
+    expect(screen.getByText('gemini-2.5-pro')).toBeVisible()
+    expect(screen.getByText('1M')).toBeVisible()
+    expect(screen.getByText('Save 30%')).toBeVisible()
+    // Effective + strikethrough original for Input ($1.12 / $1.6), Output ($3.36 / $4.8), Cached ($0.28 / $0.4)
+    expect(screen.getByText('$1.12')).toBeVisible()
+    expect(screen.getByText('$1.6')).toBeVisible()
+    expect(screen.getByText('$3.36')).toBeVisible()
+    expect(screen.getByText('$4.8')).toBeVisible()
+    expect(screen.getByText('$0.28')).toBeVisible()
+    expect(screen.getByText('$0.4')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: /Input/ }))
+    expect(onSortChange).toHaveBeenCalledWith('input-price-low')
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <PricingTable
+          models={[discountedModel]}
+          tokenUnit='M'
+          sortBy='input-price-low'
+          onSortChange={onSortChange}
+          onModelClick={onModelClick}
+        />
+      </QueryClientProvider>
+    )
+    await user.click(screen.getByRole('button', { name: /Input/ }))
+    expect(onSortChange).toHaveBeenLastCalledWith('input-price-high')
+
+    await user.click(screen.getByText('gemini-2.5-pro'))
+    expect(onModelClick).toHaveBeenCalledWith('gemini-2.5-pro')
   })
 })

@@ -21,27 +21,41 @@ import { useMemo } from 'react'
 
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getPricing } from '../api'
 
 export function usePricingData(enabled = true) {
   const { status } = useStatus()
+  const authUserId = useAuthStore((s) => s.auth.user?.id ?? null)
+  const authUserGroup = useAuthStore((s) => s.auth.user?.group ?? '')
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing'],
+    queryKey: ['pricing', authUserId ?? 'anon', authUserGroup],
     queryFn: async () => requireServerSuccess(await getPricing()),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60 * 1000,
     enabled,
   })
 
-  // Ensure rates never reach zero to prevent division errors
-  const priceRate = useMemo(
+  const userGroupTopupRatio = useMemo(() => {
+    const raw = data?.user_group_topup_ratio
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 1
+  }, [data?.user_group_topup_ratio])
+
+  // Ensure rates never reach zero to prevent division errors.
+  // Recharge mode applies the user group's top-up multiplier on top of site Price.
+  const basePriceRate = useMemo(
     () => Math.max((status?.price as number) ?? 1, 0.001),
     [status?.price]
   )
+  const priceRate = useMemo(
+    () => Math.max(basePriceRate * userGroupTopupRatio, 0.001),
+    [basePriceRate, userGroupTopupRatio]
+  )
   const usdExchangeRate = useMemo(
-    () => Math.max((status?.usd_exchange_rate as number) ?? priceRate, 0.001),
-    [status?.usd_exchange_rate, priceRate]
+    () =>
+      Math.max((status?.usd_exchange_rate as number) ?? basePriceRate, 0.001),
+    [status?.usd_exchange_rate, basePriceRate]
   )
 
   const models = useMemo(() => {
@@ -60,6 +74,10 @@ export function usePricingData(enabled = true) {
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
+        base_group_ratio: data.base_group_ratio,
+        group_ratio_mode: data.group_ratio_mode,
+        user_group: data.user_group,
+        user_group_discount: data.user_group_discount,
       }
     })
   }, [data])
@@ -72,6 +90,7 @@ export function usePricingData(enabled = true) {
     groupRatioMode: data?.group_ratio_mode ?? {},
     userGroup: data?.user_group ?? '',
     userGroupDiscount: data?.user_group_discount ?? 1,
+    userGroupTopupRatio,
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -114,8 +114,10 @@ export function UsersMutateDrawer({
 }: UsersMutateDrawerProps) {
   const { t } = useTranslation()
   const isUpdate = !!currentRow
+  const queryClient = useQueryClient()
   const { triggerRefresh, requestVerification } = useUsers()
   const currentUser = useAuthStore((s) => s.auth.user)
+  const setCurrentUser = useAuthStore((s) => s.auth.setUser)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
@@ -240,6 +242,18 @@ export function UsersMutateDrawer({
         : await createUser(payload, proofToken)
 
       if (result.success) {
+        if (isUpdate && currentRow && currentUser && currentRow.id === currentUser.id) {
+          setCurrentUser({
+            ...currentUser,
+            display_name: payload.display_name ?? currentUser.display_name,
+            group: payload.group ?? currentUser.group,
+          })
+          void queryClient.invalidateQueries({ queryKey: ['pricing'] })
+          void queryClient.invalidateQueries({ queryKey: ['user-groups'] })
+          void queryClient.invalidateQueries({
+            queryKey: ['user-group-promotion'],
+          })
+        }
         toast.success(
           isUpdate
             ? t(SUCCESS_MESSAGES.USER_UPDATED)

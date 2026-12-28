@@ -38,9 +38,21 @@ import {
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
-import { isTokenBasedModel } from '../lib/model-helpers'
+import {
+  formatCompactContext,
+  formatCompactMultiplier,
+  formatRatioBreakdown,
+  getDiscountSavingsPercent,
+  getDisplayGroupSelection,
+  isTokenBasedModel,
+} from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, formatRequestPrice } from '../lib/price'
+import {
+  formatFixedPrice,
+  formatGroupPrice,
+  formatPrice,
+  formatRequestPrice,
+} from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
@@ -55,19 +67,6 @@ export interface ModelCardProps {
   showRechargePrice?: boolean
   selectedGroup?: string
   perf?: ModelPerfBadgeData
-}
-
-function formatCompactContext(tokens?: number): string | null {
-  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return null
-  if (tokens >= 1_000_000) {
-    const val = tokens / 1_000_000
-    return `${Number.isInteger(val) ? val : val.toFixed(1)}M`
-  }
-  if (tokens >= 1_000) {
-    const val = tokens / 1_000
-    return `${Number.isInteger(val) ? val : val.toFixed(0)}K`
-  }
-  return String(tokens)
 }
 
 type VendorCardTheme = {
@@ -148,14 +147,6 @@ const TOKEN_PRICE_DOT_CLASS: Record<PriceType, string> = {
   audio_output: 'bg-cyan-500/80',
 }
 
-function formatCompactRatio(ratio: number | undefined): string | null {
-  if (ratio == null || !Number.isFinite(ratio)) return null
-  const formatted = Number.isInteger(ratio)
-    ? ratio.toString()
-    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `${formatted}x`
-}
-
 export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t, i18n } = useTranslation()
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
@@ -178,10 +169,47 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const vendorTheme = getVendorCardTheme(
     props.model.vendor_name || resolvedProvider?.name
   )
-  const activeGroupRatio =
+  const displaySelection = useMemo(
+    () => getDisplayGroupSelection(model, props.selectedGroup),
+    [model, props.selectedGroup]
+  )
+  const activeGroupName =
     props.selectedGroup && props.selectedGroup !== 'all'
-      ? formatCompactRatio(model.group_ratio?.[props.selectedGroup])
-      : null
+      ? props.selectedGroup
+      : displaySelection.group
+  const activeGroupRatio = formatCompactMultiplier(displaySelection.ratio)
+  const baseRatioForActive = activeGroupName
+    ? model.base_group_ratio?.[activeGroupName]
+    : undefined
+  const isDiscountedFromBase =
+    baseRatioForActive != null &&
+    Number.isFinite(baseRatioForActive) &&
+    displaySelection.ratio < baseRatioForActive
+  const savingsPercent = getDiscountSavingsPercent(
+    displaySelection.ratio,
+    baseRatioForActive
+  )
+  const showActiveRatioPill = Boolean(
+    activeGroupRatio &&
+    ((props.selectedGroup && props.selectedGroup !== 'all') ||
+      displaySelection.ratio !== 1)
+  )
+  const activeRatioBreakdown = activeGroupName
+    ? formatRatioBreakdown({
+        group: activeGroupName,
+        baseRatio: baseRatioForActive,
+        mode: model.group_ratio_mode?.[activeGroupName],
+        userGroup: model.user_group,
+        userGroupDiscount: model.user_group_discount,
+        specialOverrideLabel: t('Special override'),
+      })
+    : null
+  let activeRatioTooltip: string | undefined
+  if (activeGroupRatio && activeGroupName) {
+    activeRatioTooltip = activeRatioBreakdown
+      ? `${activeGroupRatio} (${activeRatioBreakdown})`
+      : `${activeGroupName} · ${activeGroupRatio}`
+  }
   const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(model)
   const billingTime = useBillingTime(model.billing_expr)
   const currency = useSystemConfigStore((state) => state.config.currency)
@@ -212,6 +240,35 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [model, dynamicPriceOptions, currency]
+  )
+  const baseDynamicEntryMap = useMemo(() => {
+    if (!isDiscountedFromBase || baseRatioForActive == null) return null
+    const baseSummary = getDynamicPricingSummary(model, {
+      ...dynamicPriceOptions,
+      groupRatioMultiplier: baseRatioForActive,
+    })
+    if (!baseSummary) return null
+    return new Map(
+      baseSummary.entries.map((entry) => [
+        entry.key,
+        entry.formattedRange ?? entry.formatted,
+      ])
+    )
+    // Currency is read indirectly by the price formatter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    model,
+    dynamicPriceOptions,
+    isDiscountedFromBase,
+    baseRatioForActive,
+    currency,
+  ])
+  const baseGroupRatioMap = useMemo(
+    () =>
+      isDiscountedFromBase && activeGroupName && baseRatioForActive != null
+        ? { [activeGroupName]: baseRatioForActive }
+        : null,
+    [isDiscountedFromBase, activeGroupName, baseRatioForActive]
   )
   const cardExamplePrice = useMemo(
     () => getCardExamplePrice(model, dynamicPriceOptions),
@@ -316,6 +373,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                   )}
                   <span className='text-foreground flex flex-wrap items-baseline gap-x-1 font-mono text-[15px] font-bold tracking-tight tabular-nums'>
                     <span>{entry.formattedRange ?? entry.formatted}</span>
+                    {baseDynamicEntryMap?.get(entry.key) && (
+                      <span className='text-muted-foreground/65 text-[11px] font-normal line-through'>
+                        {baseDynamicEntryMap.get(entry.key)}
+                      </span>
+                    )}
                     <span className='text-muted-foreground text-[11px] font-normal whitespace-nowrap'>
                       {' '}
                       / {unitLabel}
@@ -397,15 +459,31 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
               />
               {price.label}
             </span>
-            <span className='text-foreground font-mono text-[15px] font-bold tracking-tight tabular-nums'>
-              {formatPrice(
-                model,
-                price.type,
-                tokenUnit,
-                showRechargePrice,
-                priceRate,
-                usdExchangeRate,
-                props.selectedGroup
+            <span className='text-foreground flex flex-wrap items-baseline gap-x-1 font-mono text-[15px] font-bold tracking-tight tabular-nums'>
+              <span>
+                {formatPrice(
+                  model,
+                  price.type,
+                  tokenUnit,
+                  showRechargePrice,
+                  priceRate,
+                  usdExchangeRate,
+                  props.selectedGroup
+                )}
+              </span>
+              {baseGroupRatioMap && activeGroupName && (
+                <span className='text-muted-foreground/65 text-[11px] font-normal line-through'>
+                  {formatGroupPrice(
+                    model,
+                    activeGroupName,
+                    price.type,
+                    tokenUnit,
+                    showRechargePrice,
+                    priceRate,
+                    usdExchangeRate,
+                    baseGroupRatioMap
+                  )}
+                </span>
               )}
               <span className='text-muted-foreground text-[11px] font-normal'>
                 {' '}
@@ -419,13 +497,25 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   } else {
     priceSummary = (
       <div className='flex min-w-0 flex-col gap-0.5 px-3 py-2.5'>
-        <span className='text-foreground font-mono text-[15px] font-bold tracking-tight tabular-nums'>
+        <span className='text-foreground flex flex-wrap items-baseline gap-x-1 font-mono text-[15px] font-bold tracking-tight tabular-nums'>
           {formatRequestPrice(
             model,
             showRechargePrice,
             priceRate,
             usdExchangeRate,
             props.selectedGroup
+          )}
+          {baseGroupRatioMap && activeGroupName && (
+            <span className='text-muted-foreground/65 text-[11px] font-normal line-through'>
+              {formatFixedPrice(
+                model,
+                activeGroupName,
+                showRechargePrice,
+                priceRate,
+                usdExchangeRate,
+                baseGroupRatioMap
+              )}
+            </span>
           )}
           <span className='text-muted-foreground text-[11px] font-normal'>
             {' '}
@@ -546,9 +636,27 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           <div className='border-border/50 bg-muted/35 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5'>
             <ModelBillingModeBadge model={props.model} appearance='caption' />
             <div className='flex items-center gap-1.5'>
-              {activeGroupRatio && props.selectedGroup && (
-                <span className='border-border/70 bg-background/90 text-foreground/85 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-medium tabular-nums'>
-                  {props.selectedGroup} · {activeGroupRatio}
+              {showActiveRatioPill && activeGroupRatio && (
+                <span
+                  title={activeRatioTooltip}
+                  className={cn(
+                    'rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-medium tabular-nums',
+                    isDiscountedFromBase
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-border/70 bg-background/90 text-foreground/85'
+                  )}
+                >
+                  {activeGroupName
+                    ? `${activeGroupName} · ${activeGroupRatio}`
+                    : activeGroupRatio}
+                </span>
+              )}
+              {savingsPercent != null && (
+                <span
+                  title={activeRatioTooltip}
+                  className='rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] leading-none font-semibold text-emerald-700 tabular-nums dark:bg-emerald-500/20 dark:text-emerald-300'
+                >
+                  {t('Save {{percent}}%', { percent: savingsPercent })}
                 </span>
               )}
               {dynamicSummary?.providerCount && (

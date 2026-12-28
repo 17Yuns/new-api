@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type {
+  UserGroupAutoPromoteConfig,
+  UserGroupBadgeConfig,
+} from '@/lib/user-group-badge'
 import type { UserPermissions } from '@/stores/auth-store'
 
 // ============================================================================
@@ -238,4 +242,33 @@ export interface CheckinStatusResponse {
 export interface CheckinResponse {
   /** Quota awarded for this check-in */
   quota_awarded: number
+}
+
+// ============================================================================
+// Group Auto-Promotion Type Definitions
+// ============================================================================
+
+export interface GroupPromotionMetrics {
+  used_quota_usd: number
+  topup_amount: number
+  request_count: number
+  aff_count: number
+}
+
+export interface GroupPromotionTierStatus {
+  name: string
+  description?: string
+  discount_ratio: number
+  topup_ratio: number
+  badge?: UserGroupBadgeConfig
+  auto_promote?: UserGroupAutoPromoteConfig
+  eligible_from_current: boolean
+  qualified: boolean
+}
+
+export interface SelfGroupPromotionStatus {
+  current_group: string
+  promoted: boolean
+  metrics: GroupPromotionMetrics
+  tiers: GroupPromotionTierStatus[]
 }

@@ -53,6 +53,7 @@ import {
   getTierCachePricingMode,
 } from '../lib/cache-pricing'
 import {
+  formatDynamicUnitPrice,
   formatTaskUsageUnitPrice,
   type DynamicPriceLabelKind,
   type DynamicPriceOptions,
@@ -94,8 +95,13 @@ type DynamicPricingBreakdownProps = {
   usageSchema?: BillingUsageSchema
   taskPriceOptions?: Pick<
     DynamicPriceOptions,
-    'showRechargePrice' | 'priceRate' | 'usdExchangeRate'
-  >
+    | 'showRechargePrice'
+    | 'priceRate'
+    | 'usdExchangeRate'
+    | 'groupRatioMultiplier'
+  > & {
+    tokenUnit?: DynamicPriceOptions['tokenUnit']
+  }
   /**
    * Settlement usage facts from the consume log. Used to highlight the
    * expanded matrix display row when the engine label no longer matches
@@ -119,14 +125,20 @@ type BreakdownPriceField = {
 
 function breakdownPriceFieldLabel(
   field: BreakdownPriceField,
-  t: (key: string) => string
+  t: (key: string, options?: Record<string, unknown>) => string,
+  tokenUnitLabel: string
 ): ReactNode {
   if (field.labelKind === 'schema') {
     return <span className='break-words whitespace-normal'>{field.label}</span>
   }
-  return field.showTokenUnit
-    ? `${t(field.label)} / ${t('1M token')}`
-    : t(field.label)
+  if (!field.showTokenUnit) {
+    return t(field.label)
+  }
+  const unitText =
+    tokenUnitLabel === '1M'
+      ? t('1M token')
+      : t('{{unit}} tokens', { unit: tokenUnitLabel })
+  return `${t(field.label)} / ${unitText}`
 }
 
 const VAR_LABELS: Record<string, string> = {
@@ -203,18 +215,24 @@ function formatBreakdownConditionSummary(
 function formatBreakdownPrice(
   value: number,
   field: BreakdownPriceField,
-  symbol: string,
-  rate: number,
   t: (key: string) => string,
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions'],
   language: string
 ): string {
+  const tokenUnit = taskPriceOptions?.tokenUnit ?? 'M'
+  const options: DynamicPriceOptions = {
+    tokenUnit,
+    showRechargePrice: taskPriceOptions?.showRechargePrice,
+    priceRate: taskPriceOptions?.priceRate,
+    usdExchangeRate: taskPriceOptions?.usdExchangeRate,
+    groupRatioMultiplier: taskPriceOptions?.groupRatioMultiplier,
+  }
   const amount =
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
     field.unit === 'image'
-      ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
-      : `${symbol}${(value * rate).toFixed(4)}`
+      ? formatTaskUsageUnitPrice(value, options)
+      : formatDynamicUnitPrice(value, options)
   if (field.unit === 'second') return `${amount}/${t('s')}`
   if (field.unit === 'count') {
     return `${amount}/${taskUsageUnitLabel(field, language, t('unit'))}`
@@ -300,20 +318,9 @@ export function DynamicPricingBreakdown({
 }: DynamicPricingBreakdownProps) {
   const { t, i18n } = useTranslation()
   const expr = billingExpr || ''
-  const currency = useSystemConfigStore((s) => s.config.currency)
-
-  const { symbol, rate } = useMemo(() => {
-    if (currency.quotaDisplayType === 'CNY') {
-      return { symbol: '¥', rate: currency.usdExchangeRate || 7 }
-    }
-    if (currency.quotaDisplayType === 'CUSTOM') {
-      return {
-        symbol: currency.customCurrencySymbol || '¤',
-        rate: currency.customCurrencyExchangeRate || 1,
-      }
-    }
-    return { symbol: '$', rate: 1 }
-  }, [currency])
+  // Subscribe to currency store so formatted prices re-render when display currency changes.
+  useSystemConfigStore((s) => s.config.currency)
+  const tokenUnitLabel = taskPriceOptions?.tokenUnit === 'K' ? '1K' : '1M'
 
   const { tiers, ruleGroups } = useMemo(() => {
     const split = splitBillingExprAndRequestRules(expr)
@@ -561,7 +568,7 @@ export function DynamicPricingBreakdown({
                       return (
                         <div key={field.id} className='min-w-0'>
                           <div className='text-muted-foreground text-xs font-medium break-words whitespace-normal'>
-                            {breakdownPriceFieldLabel(field, t)}
+                            {breakdownPriceFieldLabel(field, t, tokenUnitLabel)}
                           </div>
                           <div
                             className={cn(
@@ -577,8 +584,6 @@ export function DynamicPricingBreakdown({
                               ? formatBreakdownPrice(
                                   value,
                                   field,
-                                  symbol,
-                                  rate,
                                   t,
                                   taskPriceOptions,
                                   i18n.language
@@ -676,7 +681,7 @@ export function DynamicPricingBreakdown({
               },
               ...visiblePriceFields.map((field) => ({
                 id: field.id,
-                header: breakdownPriceFieldLabel(field, t),
+                header: breakdownPriceFieldLabel(field, t, tokenUnitLabel),
                 className: cn(
                   'text-muted-foreground py-2 text-right font-medium',
                   compact && 'h-8'
@@ -696,8 +701,6 @@ export function DynamicPricingBreakdown({
                       {formatBreakdownPrice(
                         value,
                         field,
-                        symbol,
-                        rate,
                         t,
                         taskPriceOptions,
                         i18n.language

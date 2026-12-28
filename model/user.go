@@ -581,6 +581,7 @@ func inviteUser(inviterId int) error {
 	if result.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
 	}
+	TriggerAutoPromoteUserGroupAsync(inviterId)
 	return nil
 }
 
@@ -1467,6 +1468,10 @@ func UpdateUserUsedQuota(id int, quota int) {
 	}
 	if err := DB.Model(&User{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error; err != nil {
 		common.SysLog(common.LogText("failed to update user used quota: %s", err.Error()))
+		return
+	}
+	if quota > 0 {
+		TriggerAutoPromoteUserGroupAsync(id)
 	}
 }
 
@@ -1482,10 +1487,9 @@ func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 		return
 	}
 
-	//// 更新缓存
-	//if err := invalidateUserCache(id); err != nil {
-	//	common.SysError("failed to invalidate user cache: " + err.Error())
-	//}
+	if quota > 0 || count > 0 {
+		TriggerAutoPromoteUserGroupAsync(id)
+	}
 }
 
 func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, requestCount int) {
@@ -1502,6 +1506,10 @@ func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, r
 	).Error
 	if err != nil {
 		common.SysLog(common.LogText("failed to batch update user quota, used quota and request count: %s", err.Error()))
+		return
+	}
+	if usedQuota > 0 || requestCount > 0 {
+		TriggerAutoPromoteUserGroupAsync(id)
 	}
 }
 

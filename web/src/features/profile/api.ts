@@ -31,6 +31,7 @@ import type {
   CheckinResponse,
   AccountSecurityResult,
   EmailBindingFlow,
+  SelfGroupPromotionStatus,
 } from './types'
 
 // ============================================================================
@@ -303,5 +304,15 @@ export async function performCheckin(
     ? `/api/user/checkin?turnstile=${encodeURIComponent(turnstileToken)}`
     : '/api/user/checkin'
   const res = await api.post(url)
+  return res.data
+}
+
+/**
+ * Get current user's membership tier auto-promotion status and progress
+ */
+export async function getSelfGroupPromotion(): Promise<
+  ApiResponse<SelfGroupPromotionStatus>
+> {
+  const res = await api.get('/api/user/self/group_promotion')
   return res.data
 }

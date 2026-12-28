@@ -1,11 +1,16 @@
 package ratio_setting
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -21,15 +26,41 @@ const (
 	GroupRatioModeOverride = "override"
 )
 
+type UserGroupBadge struct {
+	Label         string `json:"label,omitempty"`
+	Icon          string `json:"icon,omitempty"`
+	Style         string `json:"style,omitempty"`
+	Color         string `json:"color,omitempty"`
+	GradientFrom  string `json:"gradient_from,omitempty"`
+	GradientVia   string `json:"gradient_via,omitempty"`
+	GradientTo    string `json:"gradient_to,omitempty"`
+	GradientAngle int    `json:"gradient_angle,omitempty"`
+	TextColor     string `json:"text_color,omitempty"`
+	AvatarMode    string `json:"avatar_mode,omitempty"`
+}
+
+type UserGroupAutoPromote struct {
+	Enabled             bool     `json:"enabled"`
+	Priority            int      `json:"priority,omitempty"`
+	MatchMode           string   `json:"match_mode,omitempty"`
+	MinUsedQuota        float64  `json:"min_used_quota,omitempty"`
+	MinTopupAmount      float64  `json:"min_topup_amount,omitempty"`
+	MinRequestCount     int      `json:"min_request_count,omitempty"`
+	MinAffCount         int      `json:"min_aff_count,omitempty"`
+	AllowedSourceGroups []string `json:"allowed_source_groups,omitempty"`
+}
+
 // UserGroupConfig defines a user membership / tier group completely decoupled
 // from channel/pricing groups.
 type UserGroupConfig struct {
-	Description           string   `json:"description"`
-	DiscountRatio         float64  `json:"discount_ratio"`
-	TopupRatio            float64  `json:"topup_ratio"`
-	DefaultPricingGroup   string   `json:"default_pricing_group"`
-	ExtraPricingGroups    []string `json:"extra_pricing_groups,omitempty"`
-	ExcludedPricingGroups []string `json:"excluded_pricing_groups,omitempty"`
+	Description           string                `json:"description"`
+	DiscountRatio         float64               `json:"discount_ratio"`
+	TopupRatio            float64               `json:"topup_ratio"`
+	DefaultPricingGroup   string                `json:"default_pricing_group"`
+	ExtraPricingGroups    []string              `json:"extra_pricing_groups,omitempty"`
+	ExcludedPricingGroups []string              `json:"excluded_pricing_groups,omitempty"`
+	Badge                 *UserGroupBadge       `json:"badge,omitempty"`
+	AutoPromote           *UserGroupAutoPromote `json:"auto_promote,omitempty"`
 }
 
 type UserGroupSetting struct {
@@ -65,12 +96,17 @@ var defaultUserGroups = map[string]UserGroupConfig{
 }
 
 var (
-	userGroupMap     = types.NewRWMap[string, UserGroupConfig]()
-	userGroupSetting UserGroupSetting
+	userGroupMap           = types.NewRWMap[string, UserGroupConfig]()
+	userGroupSetting       UserGroupSetting
+	userGroupUpdateMu      sync.Mutex
+	badgeHexColor          = regexp.MustCompile(`^#([0-9a-f]{3}|[0-9a-f]{6})$`)
+	activeAutoPromoteRules atomic.Bool
+	autoPromoteNeedsTopup  atomic.Bool
 )
 
 func init() {
-	userGroupMap.AddAll(defaultUserGroups)
+	// Keep the legacy top-up ratios intact until persisted settings are loaded.
+	publishUserGroups(defaultUserGroups, false)
 	userGroupSetting = UserGroupSetting{
 		Groups: userGroupMap,
 	}
@@ -81,15 +117,45 @@ func GetUserGroupSetting() *UserGroupSetting {
 	return &userGroupSetting
 }
 
+func (cfg UserGroupConfig) clone() UserGroupConfig {
+	cfg.ExtraPricingGroups = slices.Clone(cfg.ExtraPricingGroups)
+	cfg.ExcludedPricingGroups = slices.Clone(cfg.ExcludedPricingGroups)
+	if cfg.Badge != nil {
+		badge := *cfg.Badge
+		cfg.Badge = &badge
+	}
+	if cfg.AutoPromote != nil {
+		ap := *cfg.AutoPromote
+		ap.AllowedSourceGroups = slices.Clone(ap.AllowedSourceGroups)
+		cfg.AutoPromote = &ap
+	}
+	return cfg
+}
+
 func GetUserGroupsCopy() map[string]UserGroupConfig {
-	raw := userGroupMap.ReadAll()
-	copied := make(map[string]UserGroupConfig, len(raw))
-	for k, cfg := range raw {
-		cfg.ExtraPricingGroups = slices.Clone(cfg.ExtraPricingGroups)
-		cfg.ExcludedPricingGroups = slices.Clone(cfg.ExcludedPricingGroups)
-		copied[k] = cfg
+	copied := userGroupMap.ReadAll()
+	for k, cfg := range copied {
+		copied[k] = cfg.clone()
 	}
 	return copied
+}
+
+func GetUserGroupBadgesCopy() map[string]UserGroupBadge {
+	badges := make(map[string]UserGroupBadge)
+	for name, cfg := range userGroupMap.ReadAll() {
+		if cfg.Badge != nil {
+			badges[name] = *cfg.Badge
+		}
+	}
+	return badges
+}
+
+func HasActiveAutoPromoteRules() bool {
+	return activeAutoPromoteRules.Load()
+}
+
+func NeedsTopupAmountForAutoPromote() bool {
+	return autoPromoteNeedsTopup.Load()
 }
 
 func GetUserGroupNames() []string {
@@ -107,9 +173,7 @@ func GetUserGroupConfig(name string) (UserGroupConfig, bool) {
 	if !ok {
 		return UserGroupConfig{}, false
 	}
-	cfg.ExtraPricingGroups = slices.Clone(cfg.ExtraPricingGroups)
-	cfg.ExcludedPricingGroups = slices.Clone(cfg.ExcludedPricingGroups)
-	return cfg, true
+	return cfg.clone(), true
 }
 
 func ContainsUserGroup(name string) bool {
@@ -165,12 +229,21 @@ func SyncTopupGroupRatioFromUserGroups() {
 	common.UpdateTopupGroupRatioFromMap(ratios)
 }
 
-func UpdateUserGroupsFromMap(groups map[string]UserGroupConfig) {
+func UpdateUserGroupsFromMap(groups map[string]UserGroupConfig) error {
 	normalized := make(map[string]UserGroupConfig, len(groups))
 	for name, cfg := range groups {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" {
 			continue
+		}
+		if trimmed == "auto" || trimmed == "all" {
+			return fmt.Errorf("user group name %q is reserved", trimmed)
+		}
+		if _, exists := normalized[trimmed]; exists {
+			return fmt.Errorf("duplicate user group name: %s", trimmed)
+		}
+		if err := cfg.normalizeMembership(trimmed); err != nil {
+			return err
 		}
 		if cfg.TopupRatio <= 0 || math.IsNaN(cfg.TopupRatio) || math.IsInf(cfg.TopupRatio, 0) {
 			cfg.TopupRatio = 1
@@ -189,9 +262,26 @@ func UpdateUserGroupsFromMap(groups map[string]UserGroupConfig) {
 	if _, ok := normalized["default"]; !ok {
 		normalized["default"] = defaultUserGroups["default"]
 	}
-	userGroupMap.Clear()
-	userGroupMap.AddAll(normalized)
-	SyncTopupGroupRatioFromUserGroups()
+	publishUserGroups(normalized, true)
+	return nil
+}
+
+func publishUserGroups(groups map[string]UserGroupConfig, syncTopupRatios bool) {
+	var active, needsTopup bool
+	for _, cfg := range groups {
+		if ap := cfg.AutoPromote; ap != nil && ap.Enabled {
+			active = true
+			needsTopup = needsTopup || ap.MinTopupAmount > 0
+		}
+	}
+	userGroupUpdateMu.Lock()
+	defer userGroupUpdateMu.Unlock()
+	userGroupMap.ReplaceAll(groups)
+	autoPromoteNeedsTopup.Store(needsTopup)
+	activeAutoPromoteRules.Store(active)
+	if syncTopupRatios {
+		SyncTopupGroupRatioFromUserGroups()
+	}
 }
 
 func UpdateUserGroupsByJSONString(jsonStr string) error {
@@ -199,7 +289,7 @@ func UpdateUserGroupsByJSONString(jsonStr string) error {
 	if err != nil {
 		return err
 	}
-	UpdateUserGroupsFromMap(normalized)
+	publishUserGroups(normalized, true)
 	return nil
 }
 
@@ -256,6 +346,9 @@ func ValidateUserGroupsJSON(jsonStr string, checkPricingGroupExists bool) (map[s
 				return nil, fmt.Errorf("pricing group %q cannot be in both extra_pricing_groups and excluded_pricing_groups for user group %q", excluded, name)
 			}
 		}
+		if err := cfg.normalizeMembership(name); err != nil {
+			return nil, err
+		}
 		normalized[name] = cfg
 	}
 
@@ -264,6 +357,223 @@ func ValidateUserGroupsJSON(jsonStr string, checkPricingGroupExists bool) (map[s
 	}
 
 	return normalized, nil
+}
+
+// Copy nested values before normalization so callers retain ownership of the input.
+func (cfg *UserGroupConfig) normalizeMembership(name string) error {
+	if cfg.Badge != nil {
+		b := *cfg.Badge
+		b.Label = strings.TrimSpace(b.Label)
+		if utf8.RuneCountInString(b.Label) > 32 {
+			return fmt.Errorf("badge label for user group %q must be at most 32 characters", name)
+		}
+		b.Icon = strings.ToLower(strings.TrimSpace(b.Icon))
+		switch b.Icon {
+		case "", "crown", "gem", "sparkles", "flame", "star", "shield", "zap", "award", "rocket", "medal":
+		default:
+			return fmt.Errorf("invalid badge icon for user group %q", name)
+		}
+		b.Style = strings.ToLower(strings.TrimSpace(b.Style))
+		switch b.Style {
+		case "", "default", "solid", "gradient", "outline", "glow", "shimmer":
+		default:
+			return fmt.Errorf("invalid badge style for user group %q", name)
+		}
+		b.AvatarMode = strings.ToLower(strings.TrimSpace(b.AvatarMode))
+		switch b.AvatarMode {
+		case "", "none", "ring", "fill":
+		default:
+			return fmt.Errorf("invalid badge avatar_mode for user group %q", name)
+		}
+		for _, color := range []*string{&b.Color, &b.GradientFrom, &b.GradientVia, &b.GradientTo, &b.TextColor} {
+			*color = strings.ToLower(strings.TrimSpace(*color))
+			if *color != "" && !badgeHexColor.MatchString(*color) {
+				return fmt.Errorf("badge colors for user group %q must use #RGB or #RRGGBB", name)
+			}
+		}
+		if b.GradientAngle < 0 || b.GradientAngle > 360 {
+			return fmt.Errorf("badge gradient_angle for user group %q must be between 0 and 360", name)
+		}
+		hasGradient := b.GradientFrom != "" || b.GradientVia != "" || b.GradientTo != ""
+		if b.GradientAngle == 0 && (b.Style == "gradient" || b.Style == "shimmer" || (b.Style == "glow" && hasGradient)) {
+			b.GradientAngle = 135
+		}
+		if b.Label == "" && b.Icon == "" && (b.Style == "" || b.Style == "default") &&
+			b.Color == "" && !hasGradient && b.TextColor == "" && (b.AvatarMode == "" || b.AvatarMode == "none") {
+			cfg.Badge = nil
+		} else {
+			cfg.Badge = &b
+		}
+	}
+
+	if cfg.AutoPromote == nil {
+		return nil
+	}
+	ap := *cfg.AutoPromote
+	if ap.Priority < 0 || ap.Priority > 10000 {
+		return fmt.Errorf("auto_promote priority for user group %q must be between 0 and 10000", name)
+	}
+	ap.MatchMode = strings.ToLower(strings.TrimSpace(ap.MatchMode))
+	switch ap.MatchMode {
+	case "":
+		ap.MatchMode = "all"
+	case "all", "any":
+	default:
+		return fmt.Errorf("auto_promote match_mode for user group %q must be all or any", name)
+	}
+	const limit = 1_000_000_000
+	if math.IsNaN(ap.MinUsedQuota) || ap.MinUsedQuota < 0 || ap.MinUsedQuota > limit ||
+		math.IsNaN(ap.MinTopupAmount) || ap.MinTopupAmount < 0 || ap.MinTopupAmount > limit ||
+		ap.MinRequestCount < 0 || ap.MinRequestCount > limit || ap.MinAffCount < 0 || ap.MinAffCount > limit {
+		return fmt.Errorf("auto_promote thresholds for user group %q must be finite and between 0 and %d", name, limit)
+	}
+	ap.AllowedSourceGroups = normalizeGroupList(ap.AllowedSourceGroups)
+	for _, source := range ap.AllowedSourceGroups {
+		if source == "auto" || source == "all" || source == name {
+			return fmt.Errorf("invalid auto_promote source group %q for user group %q", source, name)
+		}
+	}
+	if ap.Enabled && name == "default" {
+		return errors.New("auto_promote cannot be enabled for the default user group")
+	}
+	if ap.Enabled && !ap.hasThreshold() {
+		return fmt.Errorf("auto_promote for user group %q requires at least one positive threshold", name)
+	}
+	if !ap.Enabled && !ap.hasThreshold() && ap.Priority == 0 && len(ap.AllowedSourceGroups) == 0 {
+		cfg.AutoPromote = nil
+	} else {
+		cfg.AutoPromote = &ap
+	}
+	return nil
+}
+
+func (ap UserGroupAutoPromote) hasThreshold() bool {
+	return ap.MinUsedQuota > 0 || ap.MinTopupAmount > 0 || ap.MinRequestCount > 0 || ap.MinAffCount > 0
+}
+
+type UserPromotionMetrics struct {
+	CurrentGroup string
+	UsedQuota    int64
+	QuotaPerUnit float64
+	TopupAmount  float64
+	RequestCount int
+	AffCount     int
+}
+
+type AutoPromoteTierStatus struct {
+	Name                string                `json:"name"`
+	Description         string                `json:"description"`
+	DiscountRatio       float64               `json:"discount_ratio"`
+	TopupRatio          float64               `json:"topup_ratio"`
+	Badge               *UserGroupBadge       `json:"badge,omitempty"`
+	AutoPromote         *UserGroupAutoPromote `json:"auto_promote,omitempty"`
+	EligibleFromCurrent bool                  `json:"eligible_from_current"`
+	Qualified           bool                  `json:"qualified"`
+}
+
+// Normalized applies the same defaults to displayed and evaluated metrics.
+func (m UserPromotionMetrics) Normalized() UserPromotionMetrics {
+	m.CurrentGroup = cmp.Or(strings.TrimSpace(m.CurrentGroup), "default")
+	if m.QuotaPerUnit <= 0 || math.IsNaN(m.QuotaPerUnit) || math.IsInf(m.QuotaPerUnit, 0) {
+		m.QuotaPerUnit = 500000
+	}
+	return m
+}
+
+func (ap *UserGroupAutoPromote) eligibleFrom(current string, currentRule *UserGroupAutoPromote) bool {
+	active := currentRule != nil && currentRule.Enabled
+	if active && currentRule.Priority > ap.Priority {
+		return false
+	}
+	if len(ap.AllowedSourceGroups) != 0 {
+		return slices.Contains(ap.AllowedSourceGroups, current)
+	}
+	return current == "default" || (active && currentRule.Priority < ap.Priority)
+}
+
+func (ap *UserGroupAutoPromote) qualifies(m UserPromotionMetrics) bool {
+	active, passed := 0, 0
+	if ap.MinUsedQuota > 0 {
+		active++
+		if !math.IsInf(ap.MinUsedQuota, 0) && decimal.NewFromInt(m.UsedQuota).GreaterThanOrEqual(
+			decimal.NewFromFloat(ap.MinUsedQuota).Mul(decimal.NewFromFloat(m.QuotaPerUnit))) {
+			passed++
+		}
+	}
+	if ap.MinTopupAmount > 0 {
+		active++
+		if !math.IsNaN(m.TopupAmount) && !math.IsInf(m.TopupAmount, 0) && !math.IsInf(ap.MinTopupAmount, 0) &&
+			decimal.NewFromFloat(m.TopupAmount).GreaterThanOrEqual(decimal.NewFromFloat(ap.MinTopupAmount)) {
+			passed++
+		}
+	}
+	if ap.MinRequestCount > 0 {
+		active++
+		if m.RequestCount >= ap.MinRequestCount {
+			passed++
+		}
+	}
+	if ap.MinAffCount > 0 {
+		active++
+		if m.AffCount >= ap.MinAffCount {
+			passed++
+		}
+	}
+	if ap.MatchMode == "any" {
+		return passed > 0
+	}
+	return active > 0 && passed == active
+}
+
+// EvaluateAutoPromotion selects a single target without sorting or building the profile response.
+func EvaluateAutoPromotion(groups map[string]UserGroupConfig, metrics UserPromotionMetrics) (targetGroup string, ok bool) {
+	m := metrics.Normalized()
+	currentRule := groups[m.CurrentGroup].AutoPromote
+	var best *UserGroupAutoPromote
+	for name, cfg := range groups {
+		ap := cfg.AutoPromote
+		if name == m.CurrentGroup || ap == nil || !ap.Enabled || !ap.eligibleFrom(m.CurrentGroup, currentRule) || !ap.qualifies(m) {
+			continue
+		}
+		if best == nil || cmp.Or(
+			cmp.Compare(ap.Priority, best.Priority),
+			cmp.Compare(ap.MinUsedQuota, best.MinUsedQuota),
+			cmp.Compare(ap.MinTopupAmount, best.MinTopupAmount),
+			cmp.Compare(ap.MinRequestCount, best.MinRequestCount),
+			cmp.Compare(ap.MinAffCount, best.MinAffCount),
+			cmp.Compare(targetGroup, name),
+		) > 0 {
+			targetGroup, best = name, ap
+		}
+	}
+	return targetGroup, best != nil
+}
+
+func EvaluateAutoPromotionTiers(groups map[string]UserGroupConfig, metrics UserPromotionMetrics) []AutoPromoteTierStatus {
+	m := metrics.Normalized()
+	currentRule := groups[m.CurrentGroup].AutoPromote
+	tiers := make([]AutoPromoteTierStatus, 0)
+	for name, cfg := range groups {
+		ap := cfg.AutoPromote
+		if ap == nil || !ap.Enabled {
+			continue
+		}
+		tiers = append(tiers, AutoPromoteTierStatus{
+			Name:                name,
+			Description:         cfg.Description,
+			DiscountRatio:       cfg.DiscountRatio,
+			TopupRatio:          cfg.TopupRatio,
+			Badge:               cfg.Badge,
+			AutoPromote:         ap,
+			EligibleFromCurrent: name != m.CurrentGroup && ap.eligibleFrom(m.CurrentGroup, currentRule),
+			Qualified:           ap.qualifies(m),
+		})
+	}
+	slices.SortFunc(tiers, func(a, b AutoPromoteTierStatus) int {
+		return cmp.Or(cmp.Compare(a.AutoPromote.Priority, b.AutoPromote.Priority),
+			cmp.Compare(a.AutoPromote.MinUsedQuota, b.AutoPromote.MinUsedQuota), cmp.Compare(a.Name, b.Name))
+	})
+	return tiers
 }
 
 // ResolveGroupRatio computes the effective billing multiplier for a pair of

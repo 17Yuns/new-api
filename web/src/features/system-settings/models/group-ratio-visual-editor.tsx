@@ -20,7 +20,10 @@ import {
   AlertTriangle,
   ChevronDown,
   ImagePlus,
+  Palette,
+  RefreshCw,
   Search,
+  TrendingUp,
   X,
   Info,
   Plus,
@@ -29,6 +32,7 @@ import {
 import { Reorder } from 'motion/react'
 import { useState, useMemo, useCallback, memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
@@ -78,13 +82,29 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { UserGroupBadge } from '@/components/user-group-badge'
+import { evaluateUserGroupAutoPromote } from '@/features/users/api'
 import { toIntlLocale } from '@/i18n/languages'
+import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon, getLobeIconNames } from '@/lib/lobe-icon'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  hasPositivePromoteThreshold,
+  normalizeBadgeConfig,
+  type UserGroupAutoPromoteConfig,
+  type UserGroupBadgeConfig,
+} from '@/lib/user-group-badge'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
+import {
+  UserGroupConfigSheet,
+  type UserGroupConfigTab,
+} from './user-group-config-sheet'
 
 export type GroupSettingsSection =
   | 'user-groups'
@@ -100,6 +120,8 @@ type UserGroupConfigJson = {
   default_pricing_group?: string
   extra_pricing_groups?: string[]
   excluded_pricing_groups?: string[]
+  badge?: UserGroupBadgeConfig
+  auto_promote?: UserGroupAutoPromoteConfig
 }
 
 type UserGroupRow = {
@@ -111,6 +133,8 @@ type UserGroupRow = {
   defaultPricingGroup: string
   extraPricingGroups: string[]
   excludedPricingGroups: string[]
+  badge?: UserGroupBadgeConfig
+  autoPromote?: UserGroupAutoPromoteConfig
 }
 
 type GroupRatioVisualEditorProps = {
@@ -235,8 +259,118 @@ function buildUserGroupRows(
       excludedPricingGroups: Array.isArray(cfg.excluded_pricing_groups)
         ? cfg.excluded_pricing_groups
         : [],
+      badge: cfg.badge ? { ...cfg.badge } : undefined,
+      autoPromote: cfg.auto_promote
+        ? {
+            ...cfg.auto_promote,
+            allowed_source_groups: Array.isArray(
+              cfg.auto_promote.allowed_source_groups
+            )
+              ? [...cfg.auto_promote.allowed_source_groups]
+              : [],
+          }
+        : undefined,
     }
   })
+}
+
+function serializeBadgeField(
+  raw?: UserGroupBadgeConfig
+): UserGroupBadgeConfig | undefined {
+  if (!raw) return undefined
+  const label = raw.label?.trim() || undefined
+  const icon = raw.icon || undefined
+  const style = raw.style && raw.style !== 'default' ? raw.style : undefined
+  const color = raw.color?.trim() || undefined
+  const gradientFrom = raw.gradient_from?.trim() || undefined
+  const gradientVia = raw.gradient_via?.trim() || undefined
+  const gradientTo = raw.gradient_to?.trim() || undefined
+  const textColor = raw.text_color?.trim() || undefined
+  const avatarMode =
+    raw.avatar_mode && raw.avatar_mode !== 'none' ? raw.avatar_mode : undefined
+  const hasGradient = Boolean(
+    style === 'gradient' ||
+    style === 'shimmer' ||
+    (style === 'glow' && (gradientFrom || gradientTo))
+  )
+  const gradientAngle =
+    hasGradient &&
+    typeof raw.gradient_angle === 'number' &&
+    Number.isFinite(raw.gradient_angle)
+      ? Math.max(0, Math.min(360, Math.round(raw.gradient_angle)))
+      : undefined
+
+  if (
+    !label &&
+    !icon &&
+    !style &&
+    !color &&
+    !gradientFrom &&
+    !gradientVia &&
+    !gradientTo &&
+    !textColor &&
+    !avatarMode
+  ) {
+    return undefined
+  }
+
+  return {
+    ...(label ? { label } : {}),
+    ...(icon ? { icon } : {}),
+    ...(style ? { style } : {}),
+    ...(color ? { color } : {}),
+    ...(gradientFrom ? { gradient_from: gradientFrom } : {}),
+    ...(gradientVia ? { gradient_via: gradientVia } : {}),
+    ...(gradientTo ? { gradient_to: gradientTo } : {}),
+    ...(gradientAngle !== undefined ? { gradient_angle: gradientAngle } : {}),
+    ...(textColor ? { text_color: textColor } : {}),
+    ...(avatarMode ? { avatar_mode: avatarMode } : {}),
+  }
+}
+
+function serializeAutoPromoteField(
+  raw?: UserGroupAutoPromoteConfig
+): UserGroupAutoPromoteConfig | undefined {
+  if (!raw) return undefined
+  const sources = (raw.allowed_source_groups ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const minUsed = raw.min_used_quota && raw.min_used_quota > 0 ? raw.min_used_quota : 0
+  const minTopup =
+    raw.min_topup_amount && raw.min_topup_amount > 0 ? raw.min_topup_amount : 0
+  const minReqs =
+    raw.min_request_count && raw.min_request_count > 0
+      ? Math.round(raw.min_request_count)
+      : 0
+  const minAff =
+    raw.min_aff_count && raw.min_aff_count > 0
+      ? Math.round(raw.min_aff_count)
+      : 0
+  const priority =
+    raw.priority && raw.priority > 0 ? Math.min(10000, Math.round(raw.priority)) : 0
+
+  if (
+    !raw.enabled &&
+    minUsed === 0 &&
+    minTopup === 0 &&
+    minReqs === 0 &&
+    minAff === 0 &&
+    priority === 0 &&
+    sources.length === 0
+  ) {
+    return undefined
+  }
+
+  return {
+    enabled: Boolean(raw.enabled),
+    ...(priority > 0 ? { priority } : {}),
+    match_mode: raw.match_mode === 'any' ? 'any' : 'all',
+    ...(minUsed > 0 ? { min_used_quota: minUsed } : {}),
+    ...(minTopup > 0 ? { min_topup_amount: minTopup } : {}),
+    ...(minReqs > 0 ? { min_request_count: minReqs } : {}),
+    ...(minAff > 0 ? { min_aff_count: minAff } : {}),
+    ...(sources.length > 0 ? { allowed_source_groups: sources } : {}),
+  }
 }
 
 function serializeUserGroupRows(rows: UserGroupRow[]) {
@@ -258,6 +392,14 @@ function serializeUserGroupRows(rows: UserGroupRow[]) {
     }
     if (row.excludedPricingGroups.length > 0) {
       entry.excluded_pricing_groups = row.excludedPricingGroups
+    }
+    const serializedBadge = serializeBadgeField(row.badge)
+    if (serializedBadge) {
+      entry.badge = serializedBadge
+    }
+    const serializedAutoPromote = serializeAutoPromoteField(row.autoPromote)
+    if (serializedAutoPromote) {
+      entry.auto_promote = serializedAutoPromote
     }
     userGroups[name] = entry
     topupGroupRatio[name] = topupRatio
@@ -752,17 +894,51 @@ type UserGroupsTableProps = {
   onChange: (field: string, value: string) => void
 }
 
+function formatAutoPromoteSummary(
+  rule: UserGroupAutoPromoteConfig | undefined,
+  locale: string | undefined,
+  t: (key: string) => string
+): string | null {
+  if (!rule?.enabled) return null
+  const parts: string[] = []
+  if (rule.min_used_quota && rule.min_used_quota > 0) {
+    parts.push(
+      `${t('Spend')} ≥ ${formatCurrencyFromUSD(rule.min_used_quota, { locale, abbreviate: false })}`
+    )
+  }
+  if (rule.min_topup_amount && rule.min_topup_amount > 0) {
+    parts.push(
+      `${t('Top-up')} ≥ ${formatCurrencyFromUSD(rule.min_topup_amount, { locale, abbreviate: false })}`
+    )
+  }
+  if (rule.min_request_count && rule.min_request_count > 0) {
+    parts.push(`${formatNumber(rule.min_request_count, locale)} ${t('req')}`)
+  }
+  if (rule.min_aff_count && rule.min_aff_count > 0) {
+    parts.push(`${formatNumber(rule.min_aff_count, locale)} ${t('invites')}`)
+  }
+  if (parts.length === 0) return t('Needs threshold')
+  const separator = rule.match_mode === 'any' ? ' / ' : ' + '
+  return parts.join(separator)
+}
+
 function UserGroupsTable({
   userGroups,
   topupGroupRatio,
   pricingGroupNames,
   onChange,
 }: UserGroupsTableProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  // Subscribe to currency settings so auto-promotion summary re-renders when display currency changes.
+  useSystemConfigStore((state) => state.config.currency)
   const [search, setSearch] = useState('')
   const [rows, setRows] = useState<UserGroupRow[]>(() =>
     buildUserGroupRows(userGroups, topupGroupRatio)
   )
+  const [editingRowId, setEditingRowId] = useState<string | null>(null)
+  const [editingTab, setEditingTab] = useState<UserGroupConfigTab>('badge')
+  const [evaluating, setEvaluating] = useState(false)
 
   const incomingSignature = JSON.stringify(parseUserGroupsMap(userGroups))
   const [prevSignature, setPrevSignature] = useState(incomingSignature)
@@ -800,6 +976,49 @@ function UserGroupsTable({
     },
     [emitRows, rows]
   )
+
+  const updateRowBadge = useCallback(
+    (id: string, badge?: UserGroupBadgeConfig) => {
+      emitRows(
+        rows.map((row) => (row._id === id ? { ...row, badge } : row))
+      )
+    },
+    [emitRows, rows]
+  )
+
+  const updateRowAutoPromote = useCallback(
+    (id: string, autoPromote?: UserGroupAutoPromoteConfig) => {
+      emitRows(
+        rows.map((row) => (row._id === id ? { ...row, autoPromote } : row))
+      )
+    },
+    [emitRows, rows]
+  )
+
+  const openConfigSheet = useCallback((id: string, tab: UserGroupConfigTab) => {
+    setEditingRowId(id)
+    setEditingTab(tab)
+  }, [])
+
+  const handleEvaluateAutoPromote = useCallback(async () => {
+    setEvaluating(true)
+    try {
+      const response = await evaluateUserGroupAutoPromote()
+      requireServerSuccess(response)
+      const checked = response.data?.checked ?? 0
+      const promoted = response.data?.promoted ?? 0
+      toast.success(
+        t('Evaluated {{checked}} users, promoted {{promoted}}', {
+          checked: formatNumber(checked, locale),
+          promoted: formatNumber(promoted, locale),
+        })
+      )
+    } catch (error) {
+      handleServerError(error)
+    } finally {
+      setEvaluating(false)
+    }
+  }, [locale, t])
 
   const addRow = useCallback(() => {
     setSearch('')
@@ -846,6 +1065,21 @@ function UserGroupsTable({
       .map(([name]) => name)
   }, [rows])
 
+  const allUserGroupNames = useMemo(
+    () => rows.map((row) => row.name.trim()).filter(Boolean),
+    [rows]
+  )
+
+  const hasAnyAutoPromote = useMemo(
+    () => rows.some((row) => row.autoPromote?.enabled),
+    [rows]
+  )
+
+  const editingRow = useMemo(
+    () => rows.find((row) => row._id === editingRowId) ?? null,
+    [editingRowId, rows]
+  )
+
   const query = search.trim().toLowerCase()
   const visibleRows = rows.filter(
     (row) =>
@@ -866,10 +1100,29 @@ function UserGroupsTable({
               )}
             </CardDescription>
           </div>
-          <Button onClick={addRow} size='sm' className='sm:self-start'>
-            <Plus className='mr-2 h-4 w-4' />
-            {t('Add user group')}
-          </Button>
+          <div className='flex flex-wrap items-center gap-2 sm:self-start'>
+            {hasAnyAutoPromote && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={evaluating}
+                onClick={handleEvaluateAutoPromote}
+              >
+                <RefreshCw
+                  className={cn('mr-2 h-4 w-4', evaluating && 'animate-spin')}
+                  aria-hidden='true'
+                />
+                {evaluating
+                  ? t('Evaluating...')
+                  : t('Evaluate auto-promotion')}
+              </Button>
+            )}
+            <Button onClick={addRow} size='sm'>
+              <Plus className='mr-2 h-4 w-4' />
+              {t('Add user group')}
+            </Button>
+          </div>
         </div>
       </CardHeader>
       <CardContent>
@@ -898,7 +1151,7 @@ function UserGroupsTable({
           </InputGroup>
 
           <StaticDataTable
-            tableClassName='min-w-[820px]'
+            tableClassName='min-w-[1080px]'
             tableProps={{ 'aria-label': t('User groups') }}
             data={visibleRows}
             getRowKey={(row) => row._id}
@@ -931,9 +1184,49 @@ function UserGroupsTable({
                 ),
               },
               {
+                id: 'badge',
+                header: t('Identity badge'),
+                className: 'min-w-40',
+                cell: (row) => {
+                  const normalizedBadge = normalizeBadgeConfig(row.badge)
+                  return (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      aria-label={`${t('Configure badge')}: ${row.name || t('User group name')}`}
+                      onClick={() => openConfigSheet(row._id, 'badge')}
+                      className='h-9 w-full justify-between gap-2 px-2.5 font-normal shadow-none'
+                    >
+                      <span className='flex min-w-0 items-center'>
+                        {normalizedBadge ? (
+                          <UserGroupBadge
+                            group={row.name || 'tier'}
+                            badge={normalizedBadge}
+                            size='sm'
+                          />
+                        ) : (
+                          <span className='text-muted-foreground flex items-center gap-1.5 text-xs'>
+                            <Palette
+                              className='size-3.5 shrink-0'
+                              aria-hidden='true'
+                            />
+                            {t('Customize')}
+                          </span>
+                        )}
+                      </span>
+                      <ChevronDown
+                        className='text-muted-foreground/60 size-3 shrink-0'
+                        aria-hidden='true'
+                      />
+                    </Button>
+                  )
+                },
+              },
+              {
                 id: 'discount-ratio',
                 header: t('Discount ratio'),
-                className: 'w-32',
+                className: 'w-28',
                 cell: (row) => (
                   <Input
                     type='number'
@@ -950,7 +1243,7 @@ function UserGroupsTable({
               {
                 id: 'topup-ratio',
                 header: t('Top-up ratio'),
-                className: 'w-32',
+                className: 'w-28',
                 cell: (row) => (
                   <Input
                     type='number'
@@ -967,7 +1260,7 @@ function UserGroupsTable({
               {
                 id: 'default-pricing-group',
                 header: t('Default pricing group'),
-                className: 'w-44',
+                className: 'w-40',
                 cell: (row) => (
                   <GroupNameSelect
                     className='w-full'
@@ -981,9 +1274,68 @@ function UserGroupsTable({
                 ),
               },
               {
+                id: 'auto-promote',
+                header: t('Auto-promotion'),
+                className: 'min-w-44',
+                cell: (row) => {
+                  const summary = formatAutoPromoteSummary(
+                    row.autoPromote,
+                    locale,
+                    t
+                  )
+                  const missingThreshold =
+                    Boolean(row.autoPromote?.enabled) &&
+                    !hasPositivePromoteThreshold(row.autoPromote)
+                  return (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      disabled={row.name === 'default'}
+                      aria-label={`${t('Configure auto-promotion')}: ${row.name || t('User group name')}`}
+                      onClick={() => openConfigSheet(row._id, 'promote')}
+                      className={cn(
+                        'h-9 w-full justify-between gap-1.5 px-2.5 font-normal shadow-none',
+                        missingThreshold && 'border-warning text-warning'
+                      )}
+                    >
+                      <span className='flex min-w-0 items-center gap-1.5'>
+                        <TrendingUp
+                          className={cn(
+                            'size-3.5 shrink-0',
+                            summary
+                              ? 'text-primary'
+                              : 'text-muted-foreground/70'
+                          )}
+                          aria-hidden='true'
+                        />
+                        <span
+                          className={cn(
+                            'truncate text-xs',
+                            summary
+                              ? 'text-foreground font-medium'
+                              : 'text-muted-foreground'
+                          )}
+                        >
+                          {row.name === 'default'
+                            ? t('Base tier')
+                            : (summary ?? t('Disabled'))}
+                        </span>
+                      </span>
+                      {row.name !== 'default' && (
+                        <ChevronDown
+                          className='text-muted-foreground/60 size-3 shrink-0'
+                          aria-hidden='true'
+                        />
+                      )}
+                    </Button>
+                  )
+                },
+              },
+              {
                 id: 'description',
                 header: t('Description'),
-                className: 'min-w-48',
+                className: 'min-w-44',
                 cell: (row) => (
                   <Input
                     value={row.description}
@@ -1015,6 +1367,25 @@ function UserGroupsTable({
                 ),
               },
             ]}
+          />
+
+          <UserGroupConfigSheet
+            open={editingRow !== null}
+            tab={editingTab}
+            onTabChange={setEditingTab}
+            onOpenChange={(open) => {
+              if (!open) setEditingRowId(null)
+            }}
+            groupName={editingRow?.name ?? ''}
+            allUserGroupNames={allUserGroupNames}
+            badge={editingRow?.badge}
+            autoPromote={editingRow?.autoPromote}
+            onBadgeChange={(next) => {
+              if (editingRow) updateRowBadge(editingRow._id, next)
+            }}
+            onAutoPromoteChange={(next) => {
+              if (editingRow) updateRowAutoPromote(editingRow._id, next)
+            }}
           />
 
           {duplicateNames.length > 0 && (

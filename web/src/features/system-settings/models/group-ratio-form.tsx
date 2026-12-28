@@ -252,7 +252,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'JSON map of user group → membership discount ratio, top-up ratio, and default pricing group.'
+                      'JSON map of user group → membership discount ratio, top-up ratio, default pricing group, badge appearance, and auto-promotion rules.'
                     )}
                   </FormDescription>
                   <FormMessage />

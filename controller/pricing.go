@@ -44,9 +44,9 @@ func GetPricing(c *gin.Context) {
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
 	allPricingRatios := ratio_setting.GetGroupRatioCopy()
-	groupRatio := make(map[string]float64, len(allPricingRatios))
-	baseGroupRatio := make(map[string]float64, len(allPricingRatios))
-	groupRatioMode := make(map[string]string, len(allPricingRatios))
+	groupRatio := make(map[string]float64, len(usableGroup))
+	baseGroupRatio := make(map[string]float64, len(usableGroup))
+	groupRatioMode := make(map[string]string, len(usableGroup))
 	for group := range allPricingRatios {
 		if _, ok := usableGroup[group]; !ok {
 			continue
@@ -56,25 +56,44 @@ func GetPricing(c *gin.Context) {
 		baseGroupRatio[group] = resolved.PricingGroupRatio
 		groupRatioMode[group] = resolved.Mode
 	}
+	for group := range usableGroup {
+		if group == "auto" {
+			continue
+		}
+		if _, exists := groupRatio[group]; exists {
+			continue
+		}
+		resolved := ratio_setting.ResolveGroupRatio(userGroup, group)
+		groupRatio[group] = resolved.EffectiveRatio
+		baseGroupRatio[group] = resolved.PricingGroupRatio
+		groupRatioMode[group] = resolved.Mode
+	}
 	userGroupDiscount := 1.0
+	userGroupTopupRatio := 1.0
 	if userGroup != "" {
 		userGroupDiscount = ratio_setting.GetUserGroupDiscountRatio(userGroup)
+		if topupRatio, ok := ratio_setting.GetUserGroupTopupRatio(userGroup); ok {
+			userGroupTopupRatio = topupRatio
+		} else if legacyRatio := common.GetTopupGroupRatio(userGroup); legacyRatio > 0 {
+			userGroupTopupRatio = legacyRatio
+		}
 	}
 
 	c.JSON(200, gin.H{
-		"success":             true,
-		"data":                pricing,
-		"vendors":             model.GetVendors(),
-		"group_ratio":         groupRatio,
-		"base_group_ratio":    baseGroupRatio,
-		"group_ratio_mode":    groupRatioMode,
-		"user_group":          userGroup,
-		"user_group_discount": userGroupDiscount,
-		"usable_group":        usableGroup,
-		"supported_endpoint":  model.GetSupportedEndpointMap(),
-		"auto_groups":         service.GetUserAutoGroup(userGroup),
-		"model_order":         service.BuildModelSquareOrder(pricing),
-		"pricing_version":     "a42d372ccf0b5dd13ecf71203521f9d2",
+		"success":                true,
+		"data":                   pricing,
+		"vendors":                model.GetVendors(),
+		"group_ratio":            groupRatio,
+		"base_group_ratio":       baseGroupRatio,
+		"group_ratio_mode":       groupRatioMode,
+		"user_group":             userGroup,
+		"user_group_discount":    userGroupDiscount,
+		"user_group_topup_ratio": userGroupTopupRatio,
+		"usable_group":           usableGroup,
+		"supported_endpoint":     model.GetSupportedEndpointMap(),
+		"auto_groups":            service.GetUserAutoGroup(userGroup),
+		"model_order":            service.BuildModelSquareOrder(pricing),
+		"pricing_version":        "a42d372ccf0b5dd13ecf71203521f9d2",
 	})
 }
 

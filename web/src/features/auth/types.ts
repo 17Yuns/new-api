@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { AuthBundle } from '@/stores/auth-store'
+import type { UserGroupBadgeMap } from '@/lib/user-group-badge'
 
 import type { LoginResult } from './secure-verification/types'
 
@@ -135,6 +136,7 @@ export interface SystemStatus {
     password_login_encryption_enabled?: boolean
     password_register_enabled?: boolean
     custom_oauth_providers?: CustomOAuthProviderInfo[]
+    user_group_badges?: UserGroupBadgeMap
     [key: string]: unknown
   }
   // Allow direct access to common properties
@@ -187,6 +189,7 @@ export interface SystemStatus {
   quota_remind_enabled?: boolean
   /** Site default low balance reminder threshold, in quota units */
   quota_remind_threshold?: number
+  user_group_badges?: UserGroupBadgeMap
   [key: string]: unknown
 }
 

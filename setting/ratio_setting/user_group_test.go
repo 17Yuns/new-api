@@ -1,12 +1,197 @@
 package ratio_setting
 
 import (
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUserGroupBadgeAndAutoPromoteNormalization(t *testing.T) {
+	original := GetUserGroupsCopy()
+	t.Cleanup(func() { require.NoError(t, UpdateUserGroupsFromMap(original)) })
+	label := strings.Repeat("星", 32)
+	groups, err := ValidateUserGroupsJSON(`{
+		"default":{"badge":{"style":" DEFAULT ","avatar_mode":"None","gradient_angle":90},"auto_promote":{"match_mode":"any"}},
+		"silver":{"auto_promote":{"enabled":true,"min_used_quota":0.1}},
+		"gold":{"badge":{"label":" `+label+` ","icon":" Crown ","style":" Gradient ","color":" #ABC ","gradient_from":"#ABCDEF","gradient_via":"#aBc","gradient_to":" #111 ","text_color":"#EEE","avatar_mode":" Ring "},
+			"auto_promote":{"enabled":true,"priority":10000,"match_mode":" ANY ","min_topup_amount":1000000000,"allowed_source_groups":[" silver ","","silver","partner"]}}
+	}`, false)
+	require.NoError(t, err)
+	assert.Nil(t, groups["default"].Badge)
+	assert.Nil(t, groups["default"].AutoPromote)
+	require.NotNil(t, groups["silver"].AutoPromote)
+	assert.Equal(t, "all", groups["silver"].AutoPromote.MatchMode)
+	badge := UserGroupBadge{Label: label, Icon: "crown", Style: "gradient", Color: "#abc",
+		GradientFrom: "#abcdef", GradientVia: "#abc", GradientTo: "#111", GradientAngle: 135, TextColor: "#eee", AvatarMode: "ring"}
+	rule := UserGroupAutoPromote{Enabled: true, Priority: 10000, MatchMode: "any", MinTopupAmount: 1_000_000_000, AllowedSourceGroups: []string{"silver", "partner"}}
+	assert.Equal(t, &badge, groups["gold"].Badge)
+	assert.Equal(t, &rule, groups["gold"].AutoPromote)
+
+	groups["gold"].Badge.Color = " #ABC "
+	groups["gold"].AutoPromote.MatchMode = " ANY "
+	groups["gold"].AutoPromote.AllowedSourceGroups = []string{"silver", " partner ", "silver"}
+	require.NoError(t, UpdateUserGroupsFromMap(groups))
+	assert.True(t, HasActiveAutoPromoteRules())
+	assert.True(t, NeedsTopupAmountForAutoPromote())
+	config, ok := GetUserGroupConfig(" gold ")
+	require.True(t, ok)
+	assert.Equal(t, &badge, config.Badge)
+	assert.Equal(t, &rule, config.AutoPromote)
+	for _, cfg := range []UserGroupConfig{groups["gold"], config, GetUserGroupsCopy()["gold"]} {
+		cfg.Badge.Icon = "gem"
+		cfg.AutoPromote.Priority = 1
+		cfg.AutoPromote.AllowedSourceGroups[0] = "default"
+	}
+	badges := GetUserGroupBadgesCopy()
+	assert.Equal(t, map[string]UserGroupBadge{"gold": badge}, badges)
+	delete(badges, "gold")
+	assert.Equal(t, badge, GetUserGroupBadgesCopy()["gold"])
+	stored, ok := GetUserGroupConfig("gold")
+	require.True(t, ok)
+	assert.Equal(t, &rule, stored.AutoPromote)
+	assert.Equal(t, &badge, stored.Badge)
+	groups["gold"].AutoPromote.Enabled = false
+	require.NoError(t, UpdateUserGroupsFromMap(groups))
+	assert.True(t, HasActiveAutoPromoteRules())
+	assert.False(t, NeedsTopupAmountForAutoPromote())
+	delete(groups, "silver")
+	require.NoError(t, UpdateUserGroupsFromMap(groups))
+	assert.False(t, HasActiveAutoPromoteRules())
+	assert.False(t, NeedsTopupAmountForAutoPromote())
+}
+
+func TestUserGroupBadgeAndAutoPromoteValidation(t *testing.T) {
+	for _, tc := range []struct{ field, value string }{
+		{"badge", `{"label":"` + strings.Repeat("徽", 33) + `"}`},
+		{"badge", `{"icon":"custom"}`},
+		{"badge", `{"style":"blink"}`},
+		{"badge", `{"avatar_mode":"border"}`},
+		{"badge", `{"gradient_angle":-1}`},
+		{"badge", `{"gradient_angle":361}`},
+		{"badge", `{"color":"#fff;background:url(bad)"}`},
+		{"badge", `{"gradient_from":"#abcd"}`},
+		{"badge", `{"gradient_via":"#GGGGGG"}`},
+		{"badge", `{"gradient_to":"red"}`},
+		{"badge", `{"text_color":"000"}`},
+		{"auto_promote", `{"enabled":true}`},
+		{"auto_promote", `{"allowed_source_groups":[" gold "]}`},
+		{"auto_promote", `{"allowed_source_groups":["auto"]}`},
+		{"auto_promote", `{"allowed_source_groups":[" all "]}`},
+		{"auto_promote", `{"priority":-1}`},
+		{"auto_promote", `{"priority":10001}`},
+		{"auto_promote", `{"match_mode":"one"}`},
+		{"auto_promote", `{"min_used_quota":-0.01}`},
+		{"auto_promote", `{"min_used_quota":1000000001}`},
+		{"auto_promote", `{"min_topup_amount":-1}`},
+		{"auto_promote", `{"min_topup_amount":1000000001}`},
+		{"auto_promote", `{"min_request_count":-1}`},
+		{"auto_promote", `{"min_request_count":1000000001}`},
+		{"auto_promote", `{"min_aff_count":-1}`},
+		{"auto_promote", `{"min_aff_count":1000000001}`},
+	} {
+		raw := `{"default":{},"gold":{"` + tc.field + `":` + tc.value + `}}`
+		_, err := ValidateUserGroupsJSON(raw, false)
+		assert.Error(t, err, raw)
+	}
+	_, err := ValidateUserGroupsJSON(`{"default":{"auto_promote":{"enabled":true,"min_aff_count":1}}}`, false)
+	require.ErrorContains(t, err, "default")
+	original := GetUserGroupsCopy()
+	t.Cleanup(func() { require.NoError(t, UpdateUserGroupsFromMap(original)) })
+	for _, cfg := range []UserGroupConfig{
+		{Badge: &UserGroupBadge{Color: "var(--unsafe)"}},
+		{AutoPromote: &UserGroupAutoPromote{Enabled: true, MinUsedQuota: math.NaN()}},
+		{AutoPromote: &UserGroupAutoPromote{Enabled: true, MinTopupAmount: math.Inf(1)}},
+	} {
+		require.Error(t, UpdateUserGroupsFromMap(map[string]UserGroupConfig{"bad": cfg}))
+		assert.Equal(t, original, GetUserGroupsCopy())
+	}
+}
+
+func TestEvaluateAutoPromote(t *testing.T) {
+	groups, err := ValidateUserGroupsJSON(`{
+		"default":{}, "partner":{},
+		"silver":{"auto_promote":{"enabled":true,"priority":1,"min_used_quota":0.07}},
+		"gold":{"auto_promote":{"enabled":true,"priority":2,"min_request_count":10,"min_topup_amount":5}},
+		"pro":{"auto_promote":{"enabled":true,"priority":3,"match_mode":"any","min_request_count":50,"min_aff_count":2,"allowed_source_groups":["gold","partner"]}}
+	}`, false)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name    string
+		metrics UserPromotionMetrics
+		want    string
+	}{
+		{"one unit below", UserPromotionMetrics{UsedQuota: 34999}, ""},
+		{"fallback unit boundary", UserPromotionMetrics{CurrentGroup: " ", UsedQuota: 35000}, "silver"},
+		{"decimal product", UserPromotionMetrics{CurrentGroup: "default", QuotaPerUnit: 100, UsedQuota: 7}, "silver"},
+		{"all needs both", UserPromotionMetrics{CurrentGroup: "silver", RequestCount: 10, TopupAmount: 4.99}, ""},
+		{"silver to gold", UserPromotionMetrics{CurrentGroup: " silver ", RequestCount: 10, TopupAmount: 5}, "gold"},
+		{"jump", UserPromotionMetrics{CurrentGroup: "default", UsedQuota: 35000, RequestCount: 10, TopupAmount: 5}, "gold"},
+		{"any by invites", UserPromotionMetrics{CurrentGroup: "gold", AffCount: 2}, "pro"},
+		{"any by requests", UserPromotionMetrics{CurrentGroup: "gold", RequestCount: 50}, "pro"},
+		{"restricted source", UserPromotionMetrics{CurrentGroup: "default", AffCount: 2}, ""},
+		{"existing tier", UserPromotionMetrics{CurrentGroup: "silver", UsedQuota: 35000}, ""},
+		{"no downgrade", UserPromotionMetrics{CurrentGroup: "gold", UsedQuota: 35000}, ""},
+		{"manual protected", UserPromotionMetrics{CurrentGroup: "partner", UsedQuota: 35000, RequestCount: 10, TopupAmount: 5}, ""},
+		{"manual explicit", UserPromotionMetrics{CurrentGroup: "partner", AffCount: 2}, "pro"},
+		{"unknown protected", UserPromotionMetrics{CurrentGroup: "subscription", UsedQuota: 35000}, ""},
+		{"invalid total", UserPromotionMetrics{RequestCount: 10, TopupAmount: math.NaN()}, ""},
+		{"infinite total", UserPromotionMetrics{RequestCount: 10, TopupAmount: math.Inf(1)}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, ok := EvaluateAutoPromotion(groups, tc.metrics)
+			assert.Equal(t, tc.want, target)
+			assert.Equal(t, tc.want != "", ok)
+		})
+	}
+	groups["silver"].AutoPromote.AllowedSourceGroups = []string{"gold"}
+	_, ok := EvaluateAutoPromotion(groups, UserPromotionMetrics{CurrentGroup: "gold", UsedQuota: 35000})
+	assert.False(t, ok, "explicit sources cannot override a priority downgrade")
+	groups["silver"].AutoPromote.Priority = 2
+	target, ok := EvaluateAutoPromotion(groups, UserPromotionMetrics{CurrentGroup: "gold", UsedQuota: 35000})
+	assert.True(t, ok)
+	assert.Equal(t, "silver", target)
+}
+
+func TestAutoPromoteOrderingAndTierStatus(t *testing.T) {
+	groups := map[string]UserGroupConfig{
+		"disabled": {AutoPromote: &UserGroupAutoPromote{Priority: 10, MinAffCount: 1}},
+		"empty":    {AutoPromote: &UserGroupAutoPromote{Enabled: true, Priority: 9}},
+	}
+	for _, tc := range []struct {
+		name              string
+		priority          int
+		used, topup       float64
+		requests, invites int
+	}{
+		{"a", 1, 3, 3, 3, 3}, {"b", 2, 1, 3, 3, 3}, {"c", 2, 2, 1, 3, 3},
+		{"d", 2, 2, 2, 1, 3}, {"e", 2, 2, 2, 2, 1}, {"g", 2, 2, 2, 2, 2}, {"f", 2, 2, 2, 2, 2},
+	} {
+		groups[tc.name] = UserGroupConfig{AutoPromote: &UserGroupAutoPromote{Enabled: true, Priority: tc.priority,
+			MinUsedQuota: tc.used, MinTopupAmount: tc.topup, MinRequestCount: tc.requests, MinAffCount: tc.invites}}
+	}
+	m := UserPromotionMetrics{UsedQuota: 3, QuotaPerUnit: 1, TopupAmount: 3, RequestCount: 3, AffCount: 3}
+	m.CurrentGroup = "b"
+	tiers := EvaluateAutoPromotionTiers(groups, m)
+	require.Len(t, tiers, 8)
+	for i, name := range []string{"a", "b", "c", "d", "e", "f", "g", "empty"} {
+		assert.Equal(t, name, tiers[i].Name)
+		assert.Equal(t, name != "empty", tiers[i].Qualified)
+		if name != "empty" {
+			assert.False(t, tiers[i].EligibleFromCurrent)
+		}
+	}
+	m.CurrentGroup = "default"
+	for _, want := range []string{"f", "g", "e", "d", "c", "b", "a", ""} {
+		got, ok := EvaluateAutoPromotion(groups, m)
+		require.Equal(t, want, got)
+		assert.Equal(t, want != "", ok)
+		delete(groups, want)
+	}
+}
 
 func TestResolveGroupRatio(t *testing.T) {
 	origUserGroups := UserGroups2JSONString()

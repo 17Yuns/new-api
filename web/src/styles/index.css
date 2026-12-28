@@ -745,3 +745,122 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+
+/* ── User group identity shimmer & glow animations ── */
+@keyframes user-group-badge-shimmer-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes user-group-badge-sheen-sweep {
+  0% {
+    transform: translateX(-180%) skewX(-22deg);
+  }
+  36% {
+    transform: translateX(280%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(280%) skewX(-22deg);
+  }
+}
+
+@keyframes user-group-badge-glow-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--user-group-glow-color, #eab308) 42%, transparent),
+      0 1px 6px -1px color-mix(in srgb, var(--user-group-glow-color, #eab308) 32%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--user-group-glow-color, #eab308) 72%, transparent),
+      0 1px 10px 0px color-mix(in srgb, var(--user-group-glow-color, #eab308) 48%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+}
+
+.user-group-badge-shimmer {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background-size: 200% 200%;
+  animation: user-group-badge-shimmer-flow 4s ease-in-out infinite;
+}
+
+.user-group-badge-shimmer::after {
+  content: '';
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  left: 0;
+  width: 34%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.12) 28%,
+    rgba(255, 255, 255, 0.42) 50%,
+    rgba(255, 255, 255, 0.12) 72%,
+    transparent 100%
+  );
+  transform: translateX(-180%) skewX(-22deg);
+  animation: user-group-badge-sheen-sweep 3.4s cubic-bezier(0.4, 0, 0.2, 1)
+    infinite;
+}
+
+/* Ring-only subtle gradient flow (no white sheen cutting over the avatar letter). */
+.user-group-ring-shimmer {
+  background-size: 200% 200%;
+  animation: user-group-badge-shimmer-flow 4s ease-in-out infinite;
+}
+
+.user-group-badge-glow {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--user-group-glow-color, #eab308) 48%, transparent),
+    0 1px 8px -1px color-mix(in srgb, var(--user-group-glow-color, #eab308) 38%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  animation: user-group-badge-glow-pulse 3s ease-in-out infinite;
+}
+
+.user-group-badge-glow::after {
+  content: '';
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  left: 0;
+  width: 30%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  transform: translateX(-180%) skewX(-22deg);
+  animation: user-group-badge-sheen-sweep 4.2s cubic-bezier(0.4, 0, 0.2, 1)
+    infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .user-group-badge-shimmer,
+  .user-group-ring-shimmer,
+  .user-group-badge-glow {
+    animation: none;
+    background-position: 50% 50%;
+  }
+  .user-group-badge-shimmer::after,
+  .user-group-badge-glow::after {
+    display: none;
+  }
+}

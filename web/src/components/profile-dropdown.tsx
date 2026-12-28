@@ -31,14 +31,14 @@ import {
   User,
   Wallet,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfigDrawer } from '@/components/config-drawer'
 import { LanguageDialog } from '@/components/language-dialog'
 import { SignOutDialog } from '@/components/sign-out-dialog'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import { UserGroupAvatar, UserGroupBadge } from '@/components/user-group-badge'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -57,9 +57,10 @@ import useDialogState from '@/hooks/use-dialog'
 import { useInterfaceLanguage } from '@/hooks/use-interface-language'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
-import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
+import { useUserGroupBadge } from '@/hooks/use-user-group-badges'
 import { ROLE } from '@/lib/roles'
 import { THEME_PRESETS, type ThemePreset } from '@/lib/theme-customization'
+import { hasCustomBadgeVisual } from '@/lib/user-group-badge'
 import { useAuthStore } from '@/stores/auth-store'
 
 const avatarFallbackClassName = 'font-semibold text-white'
@@ -86,10 +87,9 @@ export function ProfileDropdown(props: ProfileDropdownProps) {
   const isSidebarVariant = props.variant === 'sidebar'
   const canOpenThemeDrawer = props.showThemeSettings ?? isSidebarVariant
   const avatarName = user?.username || displayName
-  const avatarFallback = getUserAvatarFallback(avatarName)
-  const avatarFallbackStyle = useMemo(
-    () => getUserAvatarStyle(avatarName),
-    [avatarName]
+  const groupBadge = useUserGroupBadge(user?.group)
+  const hasStyledGroupBadge = Boolean(
+    user?.group && hasCustomBadgeVisual(groupBadge)
   )
 
   const themeLabels = {
@@ -114,28 +114,39 @@ export function ProfileDropdown(props: ProfileDropdownProps) {
             )
           }
         >
-          <Avatar
+          <UserGroupAvatar
+            name={avatarName}
+            group={user?.group}
             className={
-              isSidebarVariant ? 'size-8 shrink-0 rounded-lg' : 'size-6'
+              isSidebarVariant ? 'size-7 shrink-0 rounded-[7px]' : 'size-6'
             }
-          >
-            <AvatarFallback
-              className={`${avatarFallbackClassName} ${isSidebarVariant ? 'rounded-lg text-xs' : 'text-[11px]'}`}
-              style={avatarFallbackStyle}
-            >
-              {avatarFallback}
-            </AvatarFallback>
-          </Avatar>
+            ringClassName={isSidebarVariant ? 'rounded-[10px]' : 'rounded-full'}
+            gapClassName={
+              isSidebarVariant
+                ? 'bg-sidebar rounded-[8.5px]'
+                : 'rounded-full p-[1px]'
+            }
+            fallbackClassName={`${avatarFallbackClassName} ${isSidebarVariant ? 'rounded-[7px] text-xs' : 'text-[11px]'}`}
+          />
           {isSidebarVariant && (
             <>
               <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
                 <span className='text-foreground truncate text-[13px] leading-tight font-medium'>
                   {displayName}
                 </span>
-                <span className='text-muted-foreground truncate text-[11px] leading-tight'>
-                  {user?.group
-                    ? `${roleLabel} · ${String(user.group)}`
-                    : roleLabel}
+                <span className='text-muted-foreground flex min-w-0 items-center gap-1.5 text-[11px] leading-tight'>
+                  <span className='shrink-0'>{roleLabel}</span>
+                  {user?.group &&
+                    (hasStyledGroupBadge ? (
+                      <UserGroupBadge group={String(user.group)} size='xs' />
+                    ) : (
+                      <>
+                        <span aria-hidden='true' className='shrink-0'>
+                          ·
+                        </span>
+                        <span className='truncate'>{String(user.group)}</span>
+                      </>
+                    ))}
                 </span>
               </span>
               <ChevronDown
@@ -151,31 +162,39 @@ export function ProfileDropdown(props: ProfileDropdownProps) {
           sideOffset={8}
           className='w-64 rounded-xl p-1.5'
         >
-          <div className='flex items-center gap-2 px-2 py-1.5'>
-            <Avatar className='size-8 rounded-lg'>
-              <AvatarFallback
-                className={`${avatarFallbackClassName} rounded-lg text-xs`}
-                style={avatarFallbackStyle}
-              >
-                {avatarFallback}
-              </AvatarFallback>
-            </Avatar>
+          <div className='flex items-center gap-2.5 px-2 py-1.5'>
+            <UserGroupAvatar
+              name={avatarName}
+              group={user?.group}
+              className='size-7 rounded-[7px]'
+              ringClassName='rounded-[10px]'
+              gapClassName='bg-popover rounded-[8.5px]'
+              fallbackClassName={`${avatarFallbackClassName} rounded-[7px] text-xs`}
+            />
             <div className='flex flex-1 flex-col gap-0.5 overflow-hidden'>
               <p className='text-foreground truncate text-sm font-medium'>
                 {displayName}
               </p>
-              <div className='flex items-center gap-1.5'>
-                <span className='text-muted-foreground text-xs'>
+              <div className='flex min-w-0 items-center gap-1.5'>
+                <span className='text-muted-foreground shrink-0 text-xs'>
                   {roleLabel}
                 </span>
-                {user?.group && (
-                  <>
-                    <span className='text-muted-foreground text-xs'>·</span>
-                    <span className='text-muted-foreground truncate text-xs'>
-                      {String(user.group)}
-                    </span>
-                  </>
-                )}
+                {user?.group &&
+                  (hasStyledGroupBadge ? (
+                    <UserGroupBadge group={String(user.group)} size='xs' />
+                  ) : (
+                    <>
+                      <span
+                        aria-hidden='true'
+                        className='text-muted-foreground shrink-0 text-xs'
+                      >
+                        ·
+                      </span>
+                      <span className='text-muted-foreground truncate text-xs'>
+                        {String(user.group)}
+                      </span>
+                    </>
+                  ))}
               </div>
             </div>
           </div>

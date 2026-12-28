@@ -19,24 +19,30 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
+import { DEFAULT_TOKEN_UNIT, FILTER_ALL } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getDynamicDisplayGroupRatio,
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
-import { isTokenBasedModel } from '../lib/model-helpers'
+import {
+  getDisplayGroupSelection,
+  isTokenBasedModel,
+} from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, stripTrailingZeros } from '../lib/price'
+import { formatGroupPrice, formatPrice, stripTrailingZeros } from '../lib/price'
 import type { PricingModel } from '../types'
 import type { ModelPriceCellOptions } from './model-price-cell'
 
 export function CachedPriceCell(props: {
   model: PricingModel
   options: ModelPriceCellOptions
+  align?: 'left' | 'right'
+  hideUnit?: boolean
 }) {
   const { t } = useTranslation()
   const {
@@ -48,10 +54,26 @@ export function CachedPriceCell(props: {
   } = props.options
 
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
+  const isRight = props.align === 'right'
 
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const currency = useSystemConfigStore((state) => state.config.currency)
   const billingTime = useBillingTime(model.billing_expr)
+  const displaySelection = useMemo(
+    () => getDisplayGroupSelection(model, selectedGroup),
+    [model, selectedGroup]
+  )
+  const activeGroupName =
+    selectedGroup && selectedGroup !== FILTER_ALL
+      ? selectedGroup
+      : displaySelection.group
+  const baseRatioForActive = activeGroupName
+    ? model.base_group_ratio?.[activeGroupName]
+    : undefined
+  const isDiscountedFromBase =
+    baseRatioForActive != null &&
+    Number.isFinite(baseRatioForActive) &&
+    displaySelection.ratio < baseRatioForActive
   const dynamicSummary = useMemo(
     () =>
       getDynamicPricingSummary(model, {
@@ -75,11 +97,49 @@ export function CachedPriceCell(props: {
       currency,
     ]
   )
+  const baseDynamicCacheMap = useMemo(() => {
+    if (!isDiscountedFromBase || baseRatioForActive == null) return null
+    const baseSummary = getDynamicPricingSummary(model, {
+      now: billingTime === undefined ? undefined : new Date(billingTime),
+      tokenUnit,
+      showRechargePrice,
+      priceRate,
+      usdExchangeRate,
+      groupRatioMultiplier: baseRatioForActive,
+    })
+    if (!baseSummary) return null
+    return new Map(
+      baseSummary.entries
+        .filter(
+          (entry) =>
+            entry.field === 'cacheReadPrice' ||
+            entry.field === 'imageCachePrice'
+        )
+        .map((entry) => [entry.field, stripTrailingZeros(entry.formatted)])
+    )
+    // Currency is read indirectly by the price formatter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    model,
+    tokenUnit,
+    showRechargePrice,
+    priceRate,
+    usdExchangeRate,
+    billingTime,
+    isDiscountedFromBase,
+    baseRatioForActive,
+    currency,
+  ])
 
   if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
       return (
-        <span className='text-muted-foreground/50 text-xs'>
+        <span
+          className={cn(
+            'text-muted-foreground/50 block text-xs',
+            isRight && 'text-right'
+          )}
+        >
           {t('Special billing expression')}
         </span>
       )
@@ -90,15 +150,27 @@ export function CachedPriceCell(props: {
         entry.field === 'cacheReadPrice' || entry.field === 'imageCachePrice'
     )
     if (!cacheEntries.length) {
-      return <span className='text-muted-foreground/30 text-xs'>—</span>
+      return (
+        <span
+          className={cn(
+            'text-muted-foreground/35 block text-xs',
+            isRight && 'text-right'
+          )}
+        >
+          —
+        </span>
+      )
     }
 
     return (
-      <div className='max-w-full min-w-0'>
+      <div className={cn('max-w-full min-w-0', isRight && 'text-right')}>
         {cacheEntries.map((entry) => (
           <div
             key={entry.field}
-            className='flex flex-wrap items-baseline gap-x-1'
+            className={cn(
+              'flex flex-wrap items-baseline gap-x-1',
+              isRight && 'justify-end'
+            )}
           >
             {(cacheEntries.length > 1 || entry.field === 'imageCachePrice') && (
               <span className='text-muted-foreground text-xs'>
@@ -107,26 +179,51 @@ export function CachedPriceCell(props: {
                   : t('Cache Read')}
               </span>
             )}
-            <span className='font-mono text-sm tabular-nums'>
+            <span className='text-foreground font-mono text-[13px] font-medium tabular-nums'>
               {stripTrailingZeros(entry.formatted)}
             </span>
+            {baseDynamicCacheMap?.get(entry.field) && (
+              <span className='text-muted-foreground/60 font-mono text-[11px] tabular-nums line-through'>
+                {baseDynamicCacheMap.get(entry.field)}
+              </span>
+            )}
           </div>
         ))}
-        <div className='text-muted-foreground/50 text-[10px]'>
-          / {tokenUnitLabel}
-        </div>
+        {!props.hideUnit && (
+          <div className='text-muted-foreground/50 text-[10px]'>
+            / {tokenUnitLabel}
+          </div>
+        )}
       </div>
     )
   }
 
   if (isUnconfiguredTaskUsageModel(model)) {
-    return <span className='text-muted-foreground/30 text-xs'>—</span>
+    return (
+      <span
+        className={cn(
+          'text-muted-foreground/35 block text-xs',
+          isRight && 'text-right'
+        )}
+      >
+        —
+      </span>
+    )
   }
 
   const isTokenBased = isTokenBasedModel(model)
 
   if (!isTokenBased || model.cache_ratio == null) {
-    return <span className='text-muted-foreground/30 text-xs'>—</span>
+    return (
+      <span
+        className={cn(
+          'text-muted-foreground/35 block text-xs',
+          isRight && 'text-right'
+        )}
+      >
+        —
+      </span>
+    )
   }
 
   const cachedPrice = stripTrailingZeros(
@@ -140,13 +237,44 @@ export function CachedPriceCell(props: {
       selectedGroup
     )
   )
+  const originalCachedPrice =
+    isDiscountedFromBase && activeGroupName && baseRatioForActive != null
+      ? stripTrailingZeros(
+          formatGroupPrice(
+            model,
+            activeGroupName,
+            'cache',
+            tokenUnit,
+            showRechargePrice,
+            priceRate,
+            usdExchangeRate,
+            { [activeGroupName]: baseRatioForActive }
+          )
+        )
+      : null
 
   return (
-    <div className='max-w-full min-w-0'>
-      <span className='font-mono text-sm tabular-nums'>{cachedPrice}</span>
-      <div className='text-muted-foreground/50 text-[10px]'>
-        / {tokenUnitLabel}
+    <div className={cn('max-w-full min-w-0', isRight && 'text-right')}>
+      <div
+        className={cn(
+          'flex flex-wrap items-baseline gap-x-1',
+          isRight && 'justify-end'
+        )}
+      >
+        <span className='text-foreground font-mono text-[13px] font-medium tabular-nums'>
+          {cachedPrice}
+        </span>
+        {originalCachedPrice && (
+          <span className='text-muted-foreground/60 font-mono text-[11px] tabular-nums line-through'>
+            {originalCachedPrice}
+          </span>
+        )}
       </div>
+      {!props.hideUnit && (
+        <div className='text-muted-foreground/50 text-[10px]'>
+          / {tokenUnitLabel}
+        </div>
+      )}
     </div>
   )
 }

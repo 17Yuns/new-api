@@ -30,10 +30,9 @@ import { useTranslation } from 'react-i18next'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Dialog } from '@/components/dialog'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import { UserGroupAvatar } from '@/components/user-group-badge'
 import { useStatus } from '@/hooks/use-status'
-import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import type { AuthUser } from '@/stores/auth-store'
 
@@ -243,11 +242,6 @@ export function HomeHeader(props: HomeHeaderProps) {
 
   const userDisplayName =
     props.user?.display_name || props.user?.username || 'U'
-  const avatarStyle = useMemo(
-    () => getUserAvatarStyle(userDisplayName),
-    [userDisplayName]
-  )
-  const avatarInitial = getUserAvatarFallback(userDisplayName)
 
   const renderNavAnchor = (item: HomeNavLinkItem, closeMenu = false) => {
     if (item.external) {
@@ -302,14 +296,14 @@ export function HomeHeader(props: HomeHeaderProps) {
             <div className='auth'>
               {props.isAuthenticated ? (
                 <Link to='/dashboard' className='sign is-authed'>
-                  <Avatar size='sm' className='auth-avatar'>
-                    <AvatarFallback
-                      style={avatarStyle}
-                      className='text-[11px] font-semibold'
-                    >
-                      {avatarInitial}
-                    </AvatarFallback>
-                  </Avatar>
+                  <UserGroupAvatar
+                    name={userDisplayName}
+                    group={props.user?.group}
+                    size='sm'
+                    className='auth-avatar'
+                    ringClassName='rounded-full'
+                    fallbackClassName='text-[11px] font-semibold'
+                  />
                   <span>{t('Console')}</span>
                 </Link>
               ) : (

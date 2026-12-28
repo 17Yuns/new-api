@@ -22,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { getCurrencyLabel } from '@/lib/currency'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
+import { DEFAULT_TOKEN_UNIT, FILTER_ALL } from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getDynamicDisplayGroupRatio,
@@ -30,7 +30,10 @@ import {
   getDynamicPricingSummary,
   isUnconfiguredTaskUsageModel,
 } from '../lib/dynamic-price'
-import { isTokenBasedModel } from '../lib/model-helpers'
+import {
+  getDisplayGroupSelection,
+  isTokenBasedModel,
+} from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
 import { formatPrice, formatRequestPrice } from '../lib/price'
 import { taskUsageUnitLabel } from '../lib/task-price-display'
@@ -85,6 +88,29 @@ export function ModelPriceCell(props: {
       currency,
     ]
   )
+  const displaySelection = useMemo(
+    () => getDisplayGroupSelection(model, options.selectedGroup),
+    [model, options.selectedGroup]
+  )
+  const activeGroupName =
+    options.selectedGroup && options.selectedGroup !== FILTER_ALL
+      ? options.selectedGroup
+      : displaySelection.group
+  const hasGroupMultiplierNote =
+    (Boolean(model.group_ratio) ||
+      (Boolean(options.selectedGroup) && options.selectedGroup !== FILTER_ALL) ||
+      (model.user_group_discount != null && model.user_group_discount !== 1)) &&
+    (displaySelection.ratio !== 1 ||
+      (Boolean(options.selectedGroup) && options.selectedGroup !== FILTER_ALL))
+  const formattedActiveRatio = Number.isInteger(displaySelection.ratio)
+    ? `${displaySelection.ratio}x`
+    : `${displaySelection.ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}x`
+  let groupMultiplierNote = ''
+  if (hasGroupMultiplierNote) {
+    groupMultiplierNote = activeGroupName
+      ? `${activeGroupName} ${formattedActiveRatio}`
+      : formattedActiveRatio
+  }
   let metrics: Array<{ label: string; value: string }>
   const providerCaption = dynamic?.providerCount
     ? t('{{count}} providers', { count: dynamic.providerCount })
@@ -230,6 +256,9 @@ export function ModelPriceCell(props: {
       ]
       caption = `${currencyLabel} / ${t('request')}`
     }
+  }
+  if (groupMultiplierNote) {
+    caption += ` · ${groupMultiplierNote}`
   }
   return (
     <span className='block w-full max-w-full min-w-0 space-y-1.5'>

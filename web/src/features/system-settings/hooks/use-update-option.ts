@@ -49,6 +49,28 @@ const STATUS_RELATED_KEYS = new Set([
   'passkey.origins',
   'QuotaRemindEnabled',
   'QuotaRemindThreshold',
+  'user_group_setting.groups',
+])
+
+const PRICING_RELATED_KEYS = new Set([
+  'user_group_setting.groups',
+  'GroupRatio',
+  'TopupGroupRatio',
+  'UserUsableGroups',
+  'GroupIcons',
+  'GroupGroupRatio',
+  'AutoGroups',
+  'group_ratio_setting.group_special_usable_group',
+  'ModelRatio',
+  'CompletionRatio',
+  'ModelPrice',
+  'Price',
+  'USDExchangeRate',
+  'QuotaPerUnit',
+  'DisplayInCurrencyEnabled',
+  'general_setting.quota_display_type',
+  'general_setting.custom_currency_symbol',
+  'general_setting.custom_currency_exchange_rate',
 ])
 
 export function useUpdateOption() {
@@ -61,6 +83,16 @@ export function useUpdateOption() {
       if (data.success) {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
+
+        if (variables.key === 'user_group_setting.groups') {
+          queryClient.invalidateQueries({ queryKey: ['admin-user-groups'] })
+          queryClient.invalidateQueries({ queryKey: ['self-group-promotion'] })
+        }
+
+        if (PRICING_RELATED_KEYS.has(variables.key)) {
+          queryClient.invalidateQueries({ queryKey: ['pricing'] })
+          queryClient.invalidateQueries({ queryKey: ['user-groups'] })
+        }
 
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {

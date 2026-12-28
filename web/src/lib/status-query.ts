@@ -20,6 +20,7 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query'
 
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
+import type { UserGroupBadgeMap } from '@/lib/user-group-badge'
 import {
   useSystemConfigStore,
   type CurrencyConfig,
@@ -100,6 +101,12 @@ export function mapStatusDataToConfig(
       | boolean
       | undefined,
     currency,
+    userGroupBadges:
+      data.user_group_badges &&
+      typeof data.user_group_badges === 'object' &&
+      !Array.isArray(data.user_group_badges)
+        ? (data.user_group_badges as UserGroupBadgeMap)
+        : {},
   }
 }
 

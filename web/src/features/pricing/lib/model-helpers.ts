@@ -33,10 +33,11 @@ export function getAvailableGroups(
   const modelEnableGroups = Array.isArray(model.enable_groups)
     ? model.enable_groups
     : []
+  const allowAll = modelEnableGroups.includes('all')
 
   return Object.keys(usableGroup)
     .filter((g) => !EXCLUDED_GROUPS.includes(g))
-    .filter((g) => modelEnableGroups.includes(g))
+    .filter((g) => allowAll || modelEnableGroups.includes(g))
 }
 
 /**
@@ -44,10 +45,80 @@ export function getAvailableGroups(
  */
 export function getConfiguredGroupRatio(
   groupRatio: Record<string, number>,
-  group: string
+  group: string,
+  fallback = 1
 ): number {
   const ratio = groupRatio[group]
-  return typeof ratio === 'number' && Number.isFinite(ratio) ? ratio : 1
+  return typeof ratio === 'number' && Number.isFinite(ratio) ? ratio : fallback
+}
+
+export type DisplayGroupSelection = {
+  group: string | null
+  ratio: number
+}
+
+/**
+ * Resolve both the effective pricing group and its multiplier for summary prices.
+ *
+ * When no specific group is selected, selects the lowest effective ratio among
+ * the model's enabled groups (falling back to the user's group discount for
+ * wildcard "all" or unmapped groups).
+ */
+export function getDisplayGroupSelection(
+  model: PricingModel,
+  selectedGroup?: string
+): DisplayGroupSelection {
+  const modelEnableGroups = Array.isArray(model.enable_groups)
+    ? model.enable_groups
+    : []
+  const groupRatio = model.group_ratio || {}
+  const fallbackRatio =
+    typeof model.user_group_discount === 'number' &&
+    Number.isFinite(model.user_group_discount) &&
+    model.user_group_discount >= 0
+      ? model.user_group_discount
+      : 1
+
+  if (
+    selectedGroup &&
+    selectedGroup !== FILTER_ALL &&
+    (modelEnableGroups.includes(selectedGroup) ||
+      modelEnableGroups.includes('all'))
+  ) {
+    return {
+      group: selectedGroup,
+      ratio: getConfiguredGroupRatio(groupRatio, selectedGroup, fallbackRatio),
+    }
+  }
+
+  if (modelEnableGroups.length === 0) {
+    return { group: null, ratio: fallbackRatio }
+  }
+
+  let bestGroup: string | null = null
+  let minRatio = Number.POSITIVE_INFINITY
+
+  const candidateGroups = modelEnableGroups.includes('all')
+    ? Object.keys(groupRatio)
+    : modelEnableGroups
+
+  for (const group of candidateGroups) {
+    const ratio = groupRatio[group]
+    if (
+      typeof ratio === 'number' &&
+      Number.isFinite(ratio) &&
+      ratio < minRatio
+    ) {
+      minRatio = ratio
+      bestGroup = group
+    }
+  }
+
+  if (minRatio === Number.POSITIVE_INFINITY) {
+    return { group: null, ratio: fallbackRatio }
+  }
+
+  return { group: bestGroup, ratio: minRatio }
 }
 
 /**
@@ -61,37 +132,89 @@ export function getDisplayGroupRatio(
   model: PricingModel,
   selectedGroup?: string
 ): number {
-  const modelEnableGroups = Array.isArray(model.enable_groups)
-    ? model.enable_groups
-    : []
-  const groupRatio = model.group_ratio || {}
+  return getDisplayGroupSelection(model, selectedGroup).ratio
+}
 
+/**
+ * Format a numeric multiplier without a trailing "x" (e.g. 0.56 -> "0.56").
+ */
+export function formatRatioValue(ratio: number | undefined): string | null {
+  if (ratio == null || !Number.isFinite(ratio)) return null
+  return Number.isInteger(ratio)
+    ? ratio.toString()
+    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+/**
+ * Format a numeric multiplier with a trailing "x" (e.g. 0.56 -> "0.56x").
+ */
+export function formatCompactMultiplier(
+  ratio: number | undefined
+): string | null {
+  const formatted = formatRatioValue(ratio)
+  return formatted ? `${formatted}x` : null
+}
+
+/**
+ * Compute integer percentage savings when effectiveRatio is lower than baseRatio.
+ */
+export function getDiscountSavingsPercent(
+  effectiveRatio: number,
+  baseRatio: number | undefined
+): number | null {
   if (
-    selectedGroup &&
-    selectedGroup !== FILTER_ALL &&
-    modelEnableGroups.includes(selectedGroup)
+    baseRatio == null ||
+    !Number.isFinite(baseRatio) ||
+    baseRatio <= 0 ||
+    !Number.isFinite(effectiveRatio) ||
+    effectiveRatio < 0 ||
+    effectiveRatio >= baseRatio
   ) {
-    return getConfiguredGroupRatio(groupRatio, selectedGroup)
+    return null
   }
+  const pct = Math.round((1 - effectiveRatio / baseRatio) * 100)
+  return pct > 0 ? pct : null
+}
 
-  if (modelEnableGroups.length === 0) {
-    return 1
+/**
+ * Format compact model context length label (e.g. 200000 -> "200K", 1048576 -> "1.0M").
+ */
+export function formatCompactContext(tokens?: number): string | null {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return null
+  if (tokens >= 1_000_000) {
+    const val = tokens / 1_000_000
+    return `${Number.isInteger(val) ? val : val.toFixed(1)}M`
   }
-
-  let minRatio = Number.POSITIVE_INFINITY
-
-  for (const group of modelEnableGroups) {
-    const ratio = groupRatio[group]
-    if (
-      typeof ratio === 'number' &&
-      Number.isFinite(ratio) &&
-      ratio < minRatio
-    ) {
-      minRatio = ratio
-    }
+  if (tokens >= 1_000) {
+    const val = tokens / 1_000
+    return `${Number.isInteger(val) ? val : val.toFixed(0)}K`
   }
+  return String(tokens)
+}
 
-  return minRatio === Number.POSITIVE_INFINITY ? 1 : minRatio
+/**
+ * Build a human-readable multiplier breakdown (e.g. "svip 0.7x × gemini 0.8x").
+ */
+export function formatRatioBreakdown(params: {
+  group: string
+  baseRatio?: number
+  mode?: string
+  userGroup?: string
+  userGroupDiscount?: number
+  specialOverrideLabel: string
+}): string | null {
+  if (params.mode === 'override') {
+    return params.specialOverrideLabel
+  }
+  if (
+    params.userGroup &&
+    params.userGroupDiscount != null &&
+    params.userGroupDiscount !== 1 &&
+    params.baseRatio != null
+  ) {
+    return `${params.userGroup} ${formatCompactMultiplier(params.userGroupDiscount)} × ${params.group} ${formatCompactMultiplier(params.baseRatio)}`
+  }
+  return null
 }
 
 /**

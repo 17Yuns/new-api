@@ -22,6 +22,10 @@ import type { PermissionCatalog } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import type {
+  UserGroupAutoPromoteConfig,
+  UserGroupBadgeConfig,
+} from '@/lib/user-group-badge'
 
 import type {
   User,
@@ -209,6 +213,13 @@ export interface AdminUserGroupItem {
   default_pricing_group: string
   extra_pricing_groups?: string[]
   excluded_pricing_groups?: string[]
+  badge?: UserGroupBadgeConfig
+  auto_promote?: UserGroupAutoPromoteConfig
+}
+
+export interface EvaluateAutoPromoteResult {
+  checked: number
+  promoted: number
 }
 
 /**
@@ -226,6 +237,16 @@ export async function getAdminUserGroups(): Promise<
   ApiResponse<AdminUserGroupItem[]>
 > {
   const res = await api.get('/api/user_group/')
+  return res.data
+}
+
+/**
+ * Evaluate auto-promotion rules across all enabled users (root admin)
+ */
+export async function evaluateUserGroupAutoPromote(): Promise<
+  ApiResponse<EvaluateAutoPromoteResult>
+> {
+  const res = await api.post('/api/user_group/evaluate')
   return res.data
 }
 

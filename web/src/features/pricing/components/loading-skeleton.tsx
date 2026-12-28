@@ -66,12 +66,29 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
       </div>
 
       {props.viewMode === VIEW_MODES.TABLE ? (
-        <div className='overflow-hidden rounded-2xl border'>
-          {Array.from({ length: 8 }, (_, index) => (
-            <div key={index} className='flex gap-4 border-b p-4 last:border-0'>
-              <Skeleton className='h-5 w-44 max-w-full' />
-              <Skeleton className='h-5 flex-1' />
-              <Skeleton className='h-5 w-24' />
+        <div className='bg-card overflow-hidden rounded-2xl border'>
+          <div className='bg-muted/35 flex items-center gap-4 border-b px-4 py-2.5'>
+            <Skeleton className='h-3.5 w-24' />
+            <div className='flex-1' />
+            <Skeleton className='h-3.5 w-20' />
+            <Skeleton className='h-3.5 w-20' />
+            <Skeleton className='h-3.5 w-16' />
+            <Skeleton className='h-3.5 w-28' />
+          </div>
+          {Array.from({ length: 10 }, (_, index) => (
+            <div
+              key={index}
+              className='flex items-center gap-4 border-b px-4 py-3 last:border-0'
+            >
+              <Skeleton className='size-8 shrink-0 rounded-lg' />
+              <div className='flex min-w-0 flex-1 flex-col gap-1.5'>
+                <Skeleton className='h-4 w-44 max-w-full' />
+                <Skeleton className='h-3 w-64 max-w-full' />
+              </div>
+              <Skeleton className='h-4 w-20' />
+              <Skeleton className='h-4 w-20' />
+              <Skeleton className='h-4 w-16' />
+              <Skeleton className='h-5 w-28 rounded-md' />
             </div>
           ))}
         </div>

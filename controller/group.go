@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -13,13 +14,15 @@ import (
 )
 
 type AdminUserGroupItem struct {
-	Name                  string   `json:"name"`
-	Description           string   `json:"description"`
-	DiscountRatio         float64  `json:"discount_ratio"`
-	TopupRatio            float64  `json:"topup_ratio"`
-	DefaultPricingGroup   string   `json:"default_pricing_group"`
-	ExtraPricingGroups    []string `json:"extra_pricing_groups,omitempty"`
-	ExcludedPricingGroups []string `json:"excluded_pricing_groups,omitempty"`
+	Name                  string                              `json:"name"`
+	Description           string                              `json:"description"`
+	DiscountRatio         float64                             `json:"discount_ratio"`
+	TopupRatio            float64                             `json:"topup_ratio"`
+	DefaultPricingGroup   string                              `json:"default_pricing_group"`
+	ExtraPricingGroups    []string                            `json:"extra_pricing_groups,omitempty"`
+	ExcludedPricingGroups []string                            `json:"excluded_pricing_groups,omitempty"`
+	Badge                 *ratio_setting.UserGroupBadge       `json:"badge,omitempty"`
+	AutoPromote           *ratio_setting.UserGroupAutoPromote `json:"auto_promote,omitempty"`
 }
 
 func GetGroups(c *gin.Context) {
@@ -69,6 +72,8 @@ func GetAdminUserGroups(c *gin.Context) {
 			DefaultPricingGroup:   cfg.DefaultPricingGroup,
 			ExtraPricingGroups:    cfg.ExtraPricingGroups,
 			ExcludedPricingGroups: cfg.ExcludedPricingGroups,
+			Badge:                 cfg.Badge,
+			AutoPromote:           cfg.AutoPromote,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -76,6 +81,27 @@ func GetAdminUserGroups(c *gin.Context) {
 		"message": "",
 		"data":    items,
 	})
+}
+
+func EvaluateUserGroupAutoPromote(c *gin.Context) {
+	checked, promoted, err := model.EvaluateAllUsersAutoPromotion()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	result := map[string]any{"checked": checked, "promoted": promoted}
+	recordManageAudit(c, "user_group.evaluate_auto_promote", result)
+	common.ApiSuccess(c, result)
+}
+
+func GetSelfGroupPromotion(c *gin.Context) {
+	userId := c.GetInt("id")
+	status, err := model.GetUserGroupPromotionStatus(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, status)
 }
 
 func GetUserGroups(c *gin.Context) {

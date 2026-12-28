@@ -3,10 +3,12 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -15,6 +17,86 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUserGroupPromotionEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	initModelListColumnNames(t)
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	original := ratio_setting.GetUserGroupsCopy()
+	unit := common.QuotaPerUnit
+	t.Cleanup(func() {
+		common.QuotaPerUnit = unit
+		require.NoError(t, ratio_setting.UpdateUserGroupsFromMap(original))
+	})
+	common.QuotaPerUnit = 500000
+	require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(`{
+		"default":{"discount_ratio":1},
+		"vip":{"description":"VIP","discount_ratio":0.8,"topup_ratio":0.95,"badge":{"icon":"gem"},
+			"auto_promote":{"enabled":true,"min_request_count":2}}
+	}`))
+
+	engine := gin.New()
+	engine.Use(middleware.RequestId(), middleware.AccessTokenAudit())
+	engine.GET("/api/user/self/group_promotion", middleware.DisableCache(), middleware.UserAuth(), GetSelfGroupPromotion)
+	engine.POST("/api/user_group/evaluate", middleware.AdminAuth(), middleware.RootAuth(), EvaluateUserGroupAutoPromote)
+
+	users := []model.User{
+		{Username: "member", AffCode: "member", Role: common.RoleCommonUser, RequestCount: 2, UsedQuota: 125000, AffCount: 3},
+		{Username: "admin", AffCode: "admin", Role: common.RoleAdminUser, RequestCount: 2},
+		{Username: "root", AffCode: "root", Role: common.RoleRootUser},
+	}
+	require.NoError(t, db.Create(&users).Error)
+	for _, tc := range []struct {
+		method, path, scope string
+		user                int
+		code                int
+	}{
+		{http.MethodPost, "/api/user_group/evaluate", "", -1, http.StatusUnauthorized},
+		{http.MethodPost, "/api/user_group/evaluate", "option:write", 1, http.StatusForbidden},
+		{http.MethodPost, "/api/user_group/evaluate", "group:read", 2, http.StatusForbidden},
+		{http.MethodGet, "/api/user/self/group_promotion", "", -1, http.StatusUnauthorized},
+		{http.MethodGet, "/api/user/self/group_promotion?user_id=" + strconv.Itoa(users[1].Id), "profile:read", 0, http.StatusOK},
+		{http.MethodPost, "/api/user_group/evaluate", "option:write", 2, http.StatusOK},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.user >= 0 {
+			key, err := common.GenerateRandomCharsKey(43)
+			require.NoError(t, err)
+			raw := model.AccessTokenPrefix + key
+			token := model.UserAccessToken{Name: tc.scope, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+			require.NoError(t, token.SetScopes([]string{tc.scope}))
+			require.NoError(t, model.CreateUserAccessToken(users[tc.user].Id, &token, service.AccessTokenMaxPerUser))
+			req.Header.Set("Authorization", "Bearer "+raw)
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, tc.code, rec.Code, "%s %s: %s", tc.method, tc.path, rec.Body.String())
+		if tc.code != http.StatusOK {
+			continue
+		}
+		if tc.method == http.MethodGet {
+			assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+			assert.JSONEq(t, `{"success":true,"message":"","data":{
+				"current_group":"vip","promoted":true,
+				"metrics":{"used_quota_usd":0.25,"topup_amount":0,"request_count":2,"aff_count":3},
+				"tiers":[{"name":"vip","description":"VIP","discount_ratio":0.8,"topup_ratio":0.95,
+					"badge":{"icon":"gem"},"auto_promote":{"enabled":true,"match_mode":"all","min_request_count":2},
+					"eligible_from_current":false,"qualified":true}]
+			}}`, rec.Body.String())
+		} else {
+			assert.JSONEq(t, `{"success":true,"message":"","data":{"checked":3,"promoted":1}}`, rec.Body.String())
+		}
+	}
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action = ?", "user_group.evaluate_auto_promote").Find(&audits).Error)
+	require.Len(t, audits, 1)
+	assert.Equal(t, users[2].Id, audits[0].UserId)
+	require.NotNil(t, audits[0].Other.Op)
+	params, err := common.Marshal(audits[0].Other.Op.Params)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"checked":3,"promoted":1}`, string(params))
+}
 
 func TestGetUserGroupsIncludesConfiguredIcons(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -70,11 +152,12 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 	})
 
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"claude":1.3,"claude_private":1.5}`))
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","claude":"Claude"}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","claude":"Claude","unmapped_pool":"Unmapped pool"}`))
 	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
 	require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(`{
 		"default":{"description":"Default tier","discount_ratio":1,"topup_ratio":1,"default_pricing_group":"default"},
-		"vip":{"description":"VIP tier","discount_ratio":0.8,"topup_ratio":0.95,"default_pricing_group":"claude","extra_pricing_groups":["claude_private"]}
+		"vip":{"description":"VIP tier","discount_ratio":0.8,"topup_ratio":0.95,"default_pricing_group":"claude","extra_pricing_groups":["claude_private"],
+			"badge":{"label":"VIP","icon":"Crown","color":"#ABC"},"auto_promote":{"enabled":true,"priority":5,"min_aff_count":2}}
 	}`))
 
 	// 1. /api/group/ returns only pricing groups (no user-only "vip").
@@ -106,6 +189,24 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 	assert.Equal(t, "vip", userGroupsResp.Data[1].Name)
 	assert.Equal(t, 0.8, userGroupsResp.Data[1].DiscountRatio)
 	assert.Equal(t, "claude", userGroupsResp.Data[1].DefaultPricingGroup)
+	assert.Nil(t, userGroupsResp.Data[0].Badge)
+	assert.Nil(t, userGroupsResp.Data[0].AutoPromote)
+	assert.Equal(t, &ratio_setting.UserGroupBadge{Label: "VIP", Icon: "crown", Color: "#abc"}, userGroupsResp.Data[1].Badge)
+	assert.Equal(t, &ratio_setting.UserGroupAutoPromote{Enabled: true, Priority: 5, MatchMode: "all", MinAffCount: 2}, userGroupsResp.Data[1].AutoPromote)
+
+	recStatus := httptest.NewRecorder()
+	cStatus, _ := gin.CreateTestContext(recStatus)
+	cStatus.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	GetStatus(cStatus)
+	require.Equal(t, http.StatusOK, recStatus.Code)
+	var public struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recStatus.Body.Bytes(), &public))
+	require.True(t, public.Success)
+	assert.Equal(t, map[string]any{"vip": map[string]any{"label": "VIP", "icon": "crown", "color": "#abc"}}, public.Data["user_group_badges"])
+	assert.NotContains(t, public.Data, "auto_promote")
 
 	// 3. Default pricing group resolution + visibility separation.
 	resolvedDefault, ok := service.ResolveDefaultPricingGroup("vip")
@@ -133,19 +234,23 @@ func TestSeparatedUserGroupsAndPricingGroupsEndpoints(t *testing.T) {
 	GetPricing(cPricing)
 	require.Equal(t, http.StatusOK, recPricing.Code)
 	var pricingResp struct {
-		Success           bool               `json:"success"`
-		GroupRatio        map[string]float64 `json:"group_ratio"`
-		BaseGroupRatio    map[string]float64 `json:"base_group_ratio"`
-		UserGroup         string             `json:"user_group"`
-		UserGroupDiscount float64            `json:"user_group_discount"`
+		Success            bool               `json:"success"`
+		GroupRatio         map[string]float64 `json:"group_ratio"`
+		BaseGroupRatio     map[string]float64 `json:"base_group_ratio"`
+		UserGroup          string             `json:"user_group"`
+		UserGroupDiscount  float64            `json:"user_group_discount"`
+		UserGroupTopupRate float64            `json:"user_group_topup_ratio"`
 	}
 	require.NoError(t, common.Unmarshal(recPricing.Body.Bytes(), &pricingResp))
 	require.True(t, pricingResp.Success)
 	assert.Equal(t, 1.04, pricingResp.GroupRatio["claude"])
 	assert.Equal(t, 1.3, pricingResp.BaseGroupRatio["claude"])
 	assert.Equal(t, 0.8, pricingResp.GroupRatio["default"])
+	assert.Equal(t, 0.8, pricingResp.GroupRatio["unmapped_pool"])
+	assert.Equal(t, 1.0, pricingResp.BaseGroupRatio["unmapped_pool"])
 	assert.Equal(t, "vip", pricingResp.UserGroup)
 	assert.Equal(t, 0.8, pricingResp.UserGroupDiscount)
+	assert.Equal(t, 0.95, pricingResp.UserGroupTopupRate)
 	_, hasGhostVip := pricingResp.GroupRatio["vip"]
 	assert.False(t, hasGhostVip)
 }

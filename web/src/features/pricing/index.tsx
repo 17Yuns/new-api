@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { LayoutGrid, Layers } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { ArrowUpRight, LayoutGrid, Layers } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,12 +29,15 @@ import {
   SectionPageLayout,
 } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { UserGroupBadge } from '@/components/user-group-badge'
 import { getUserGroups } from '@/lib/api'
+import { getCurrencyLabel } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   LoadingSkeleton,
@@ -47,14 +51,12 @@ import {
 import { EXCLUDED_GROUPS, FILTER_ALL, VIEW_MODES } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
-
-function formatRatioCompact(ratio: number | undefined): string | undefined {
-  if (ratio == null || !Number.isFinite(ratio)) return undefined
-  const formatted = Number.isInteger(ratio)
-    ? ratio.toString()
-    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `${formatted}x`
-}
+import {
+  formatCompactMultiplier,
+  formatRatioBreakdown,
+  formatRatioValue,
+  getDiscountSavingsPercent,
+} from './lib/model-helpers'
 
 function resolveGroupIconName(
   group: string,
@@ -104,6 +106,9 @@ export function Pricing() {
   const { t } = useTranslation()
   const userId = useAuthStore((s) => s.auth.user?.id)
   const signedIn = userId != null
+  const currency = useSystemConfigStore((s) => s.config.currency)
+  const currencyLabel =
+    currency.quotaDisplayType === 'TOKENS' ? 'USD' : getCurrencyLabel()
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
@@ -116,6 +121,7 @@ export function Pricing() {
     groupRatioMode,
     userGroup,
     userGroupDiscount,
+    userGroupTopupRatio,
     usableGroup,
     endpointMap,
     autoGroups,
@@ -248,6 +254,8 @@ export function Pricing() {
         tokenUnit={tokenUnit}
         showRechargePrice={showRechargePrice}
         selectedGroup={groupFilter}
+        sortBy={sortBy}
+        onSortChange={setSortBy}
         onModelClick={handleModelClick}
       />
     )
@@ -340,6 +348,95 @@ export function Pricing() {
       </div>
     ) : null
 
+  const userSavingsPercent = getDiscountSavingsPercent(userGroupDiscount, 1)
+  const userDiscountText = formatCompactMultiplier(userGroupDiscount) ?? '1x'
+  const userTopupText = formatCompactMultiplier(userGroupTopupRatio) ?? '1x'
+  const hasTierPerksBar = Boolean(signedIn && userGroup)
+
+  const tierBenefitsBar = hasTierPerksBar ? (
+    <div className='border-border/75 bg-card/85 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]'>
+      <div className='flex min-w-0 flex-wrap items-center gap-2 text-xs'>
+        <span className='text-muted-foreground font-medium'>
+          {t('Current tier')}
+        </span>
+        <UserGroupBadge group={userGroup} size='sm' />
+
+        <span
+          title={
+            userGroupDiscount !== 1
+              ? t(
+                  'Your user group {{userGroup}} applies a {{discount}}x discount to pricing group ratios',
+                  {
+                    userGroup,
+                    discount:
+                      formatRatioValue(userGroupDiscount) ??
+                      String(userGroupDiscount),
+                  }
+                )
+              : undefined
+          }
+          className={cn(
+            'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums',
+            userGroupDiscount < 1 &&
+              'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+            userGroupDiscount > 1 &&
+              'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+            userGroupDiscount === 1 &&
+              'border-border/70 bg-muted/45 text-muted-foreground'
+          )}
+        >
+          <span className='font-sans'>{t('Discount ratio')}</span>
+          <span>{userDiscountText}</span>
+        </span>
+
+        {userSavingsPercent != null && (
+          <span className='inline-flex items-center rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums dark:bg-emerald-500/20 dark:text-emerald-300'>
+            {t('Save {{percent}}%', { percent: userSavingsPercent })}
+          </span>
+        )}
+
+        {userGroupDiscount === 1 && (
+          <span className='text-muted-foreground hidden sm:inline'>
+            {t('Standard rate')}
+          </span>
+        )}
+
+        {userGroupTopupRatio !== 1 && (
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums',
+              showRechargePrice
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-border/70 bg-muted/40 text-muted-foreground'
+            )}
+          >
+            <span className='font-sans'>{t('Top-up ratio')}</span>
+            <span>{userTopupText}</span>
+          </span>
+        )}
+
+        {userGroupDiscount < 1 && (
+          <span className='text-muted-foreground hidden xl:inline'>
+            · {t('Prices below reflect your current group discount')}
+          </span>
+        )}
+      </div>
+
+      <div className='flex shrink-0 items-center gap-2.5 text-xs'>
+        <span className='border-border/65 bg-muted/40 text-muted-foreground hidden rounded-md border px-2 py-0.5 font-mono text-[11px] sm:inline-flex'>
+          {showRechargePrice ? t('Recharge') : t('Standard')} · {currencyLabel}
+        </span>
+        <Link
+          to='/profile'
+          className='text-muted-foreground hover:text-foreground inline-flex items-center gap-1 font-medium transition-colors'
+        >
+          <span>{t('View tier benefits')}</span>
+          <ArrowUpRight className='size-3.5' aria-hidden='true' />
+        </Link>
+      </div>
+    </div>
+  ) : null
+
   const groupPills =
     availableGroups.length > 0 ? (
       <div
@@ -351,24 +448,6 @@ export function Pricing() {
           <Layers className='size-3.5' aria-hidden='true' />
           {t('Groups')}
         </span>
-        {signedIn && userGroup && userGroupDiscount !== 1 && (
-          <span
-            title={t(
-              'Your user group {{userGroup}} applies a {{discount}}x discount to pricing group ratios',
-              {
-                userGroup,
-                discount:
-                  formatRatioCompact(userGroupDiscount) ?? userGroupDiscount,
-              }
-            )}
-            className='inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 text-xs font-medium text-emerald-700 tabular-nums dark:text-emerald-300'
-          >
-            <span>{userGroup}</span>
-            <span className='font-mono text-[11px]'>
-              {formatRatioCompact(userGroupDiscount)}x
-            </span>
-          </span>
-        )}
         <button
           type='button'
           aria-pressed={groupFilter === FILTER_ALL}
@@ -387,26 +466,26 @@ export function Pricing() {
           const ratio = groupRatio?.[group]
           const baseRatio = baseGroupRatio?.[group]
           const ratioMode = groupRatioMode?.[group]
-          const ratioLabel = formatRatioCompact(ratio)
+          const ratioLabel = formatCompactMultiplier(ratio) ?? undefined
           const iconName = resolveGroupIconName(group, groupIcons)
           const rawDescription: unknown = usableGroup?.[group]
           const description =
             typeof rawDescription === 'string'
               ? rawDescription
               : (rawDescription as { desc?: string } | undefined)?.desc
+          const breakdown = formatRatioBreakdown({
+            group,
+            baseRatio,
+            mode: ratioMode,
+            userGroup,
+            userGroupDiscount,
+            specialOverrideLabel: t('Special override'),
+          })
           let breakdownNote = ''
           if (ratioLabel) {
-            if (ratioMode === 'override') {
-              breakdownNote = `${ratioLabel}x (${t('Special override')})`
-            } else if (
-              userGroup &&
-              userGroupDiscount !== 1 &&
-              baseRatio != null
-            ) {
-              breakdownNote = `${ratioLabel}x (${userGroup} ${formatRatioCompact(userGroupDiscount)}x × ${group} ${formatRatioCompact(baseRatio)}x)`
-            } else {
-              breakdownNote = `${ratioLabel}x`
-            }
+            breakdownNote = breakdown
+              ? `${ratioLabel} (${breakdown})`
+              : ratioLabel
           }
           const tooltipTitle = [
             description ? `${group} — ${description}` : group,
@@ -475,6 +554,8 @@ export function Pricing() {
         )}
 
         <main className='min-w-0 space-y-4'>
+          {tierBenefitsBar}
+
           <PricingToolbar
             filteredCount={filteredModels.length}
             totalCount={models?.length}
@@ -521,6 +602,11 @@ export function Pricing() {
           }}
           model={selectedModel}
           groupRatio={groupRatio || {}}
+          baseGroupRatio={baseGroupRatio}
+          groupRatioMode={groupRatioMode}
+          userGroup={userGroup}
+          userGroupDiscount={userGroupDiscount}
+          selectedGroup={groupFilter}
           usableGroup={usableGroup || {}}
           endpointMap={
             (endpointMap as Record<

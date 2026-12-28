@@ -22,12 +22,14 @@ import { AnimatePresence, motion, type Variants } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 
 import { SignOutDialog } from '@/components/sign-out-dialog'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { UserGroupAvatar, UserGroupBadge } from '@/components/user-group-badge'
 import useDialogState from '@/hooks/use-dialog'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
+import { useUserGroupBadge } from '@/hooks/use-user-group-badges'
+import { hasCustomBadgeVisual } from '@/lib/user-group-badge'
 import type { AuthUser } from '@/stores/auth-store'
 
 import { MOBILE_DRAWER_ANIMATION, MOBILE_DRAWER_CONFIG } from '../constants'
@@ -81,8 +83,13 @@ interface MobileUserProfileProps {
 function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
   const { t } = useTranslation()
   const [signOutOpen, setSignOutOpen] = useDialogState()
-  const { displayName, initials, roleLabel } = useUserDisplay(user)
+  const { displayName, roleLabel } = useUserDisplay(user)
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
+  const avatarName = user?.username || displayName
+  const groupBadge = useUserGroupBadge(user?.group)
+  const hasStyledGroupBadge = Boolean(
+    user?.group && hasCustomBadgeVisual(groupBadge)
+  )
 
   if (!user) return null
 
@@ -92,24 +99,38 @@ function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
       <div className='flex flex-col text-sm'>
         {/* User header - simplified */}
         <div className='border-border flex items-center gap-2.5 border-b p-2.5'>
-          <Avatar className='size-9'>
-            <AvatarImage src='/avatars/01.png' alt={`@${displayName}`} />
-            <AvatarFallback className='text-xs'>{initials}</AvatarFallback>
-          </Avatar>
+          <UserGroupAvatar
+            name={avatarName}
+            group={user.group}
+            className='size-8 rounded-lg'
+            ringClassName='rounded-[11px]'
+            gapClassName='bg-background rounded-[9.5px]'
+            fallbackClassName='rounded-lg text-xs'
+          />
           <div className='flex flex-1 flex-col gap-0.5 overflow-hidden'>
             <p className='text-foreground truncate font-medium'>
               {displayName}
             </p>
-            <div className='flex items-center gap-1.5'>
-              <span className='text-muted-foreground text-xs'>{roleLabel}</span>
-              {user.group && (
-                <>
-                  <span className='text-muted-foreground text-xs'>·</span>
-                  <span className='text-muted-foreground text-xs'>
-                    {String(user.group)}
-                  </span>
-                </>
-              )}
+            <div className='flex min-w-0 items-center gap-1.5'>
+              <span className='text-muted-foreground shrink-0 text-xs'>
+                {roleLabel}
+              </span>
+              {user.group &&
+                (hasStyledGroupBadge ? (
+                  <UserGroupBadge group={String(user.group)} size='xs' />
+                ) : (
+                  <>
+                    <span
+                      aria-hidden='true'
+                      className='text-muted-foreground shrink-0 text-xs'
+                    >
+                      ·
+                    </span>
+                    <span className='text-muted-foreground truncate text-xs'>
+                      {String(user.group)}
+                    </span>
+                  </>
+                ))}
             </div>
           </div>
         </div>

@@ -1,6 +1,7 @@
 package types
 
 import (
+	"maps"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -49,6 +50,15 @@ func (m *RWMap[K, V]) AddAll(other map[K]V) {
 	for k, v := range other {
 		m.data[k] = v
 	}
+}
+
+// ReplaceAll swaps in a shallow copy without exposing an empty map to readers.
+func (m *RWMap[K, V]) ReplaceAll(other map[K]V) {
+	data := make(map[K]V, len(other))
+	maps.Copy(data, other)
+	m.mutex.Lock()
+	m.data = data
+	m.mutex.Unlock()
 }
 
 func (m *RWMap[K, V]) Clear() {
