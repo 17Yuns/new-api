@@ -388,6 +388,9 @@ func LoadOptionsFromDatabase() error {
 			passkeyOptions[option.Key] = option.Value
 			continue
 		}
+		if option.Key == ratio_setting.GroupAccessRulesOptionKey {
+			continue
+		}
 		if option.Key == ratio_setting.UserGroupOptionKey || (hasUserGroups && option.Key == "TopupGroupRatio") {
 			continue
 		}
@@ -405,7 +408,8 @@ func LoadOptionsFromDatabase() error {
 		}
 	}
 	applyPasskeyDomainOptions(passkeyOptions)
-	return nil
+	// A removed row must clear an earlier snapshot on this node.
+	return updateOptionMap(ratio_setting.GroupAccessRulesOptionKey, stored[ratio_setting.GroupAccessRulesOptionKey])
 }
 
 func SyncOptions(frequency int) {
@@ -471,6 +475,10 @@ func validateOptionValue(key string, value string) error {
 		_, err := ratio_setting.ValidateUserGroupsJSON(value, true)
 		return err
 	}
+	if key == ratio_setting.GroupAccessRulesOptionKey {
+		_, err := ratio_setting.ValidateGroupAccessRulesJSON(value)
+		return err
+	}
 	if key == "GroupRatio" {
 		return ratio_setting.CheckGroupRatio(value)
 	}
@@ -495,7 +503,7 @@ func canonicalGroupOption(key string) string {
 
 func isGroupRatioOption(key string) bool {
 	switch key {
-	case "GroupRatio", "GroupGroupRatio", ratio_setting.UserGroupOptionKey, "TopupGroupRatio":
+	case "GroupRatio", "GroupGroupRatio", ratio_setting.UserGroupOptionKey, ratio_setting.GroupAccessRulesOptionKey, "TopupGroupRatio":
 		return true
 	}
 	return false
@@ -711,6 +719,13 @@ func updateOptionMap(key string, value string) (err error) {
 		}
 		common.OptionMap[key] = ratio_setting.UserGroups2JSONString()
 		common.OptionMap["TopupGroupRatio"] = common.TopupGroupRatio2JSONString()
+		return nil
+	}
+	if key == ratio_setting.GroupAccessRulesOptionKey {
+		if err := ratio_setting.UpdateGroupAccessRulesByJSONString(value); err != nil {
+			return err
+		}
+		common.OptionMap[key] = ratio_setting.GroupAccessRules2JSONString()
 		return nil
 	}
 	common.OptionMap[key] = value

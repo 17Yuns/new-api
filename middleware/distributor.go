@@ -91,6 +91,17 @@ func Distribute() func(c *gin.Context) {
 						abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
 						return
 					}
+					if group != "auto" {
+						eval, accessErr := service.EvaluatePricingGroupAccessFromContext(c, group)
+						if accessErr != nil {
+							abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+							return
+						}
+						if !eval.Allowed {
+							abortWithOpenAiMessage(c, http.StatusForbidden, service.FormatGroupAccessDeniedMessage(c, group, eval), types.ErrorCodeAccessDenied)
+							return
+						}
+					}
 					common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
 				}
 			}

@@ -977,4 +977,8 @@ export const STATIC_I18N_KEYS = [
   'Accent ring',
   'Match badge fill',
   'User group auto-promoted from {{from}} to {{to}}',
+  // Pricing group dynamic access rules.
+  '{{requirement}} (current {{current}})',
+  'Group {{group}} is currently locked because access requirements are not met',
+  'Group {{group}} is currently locked: {{reason}}',
 ] as const

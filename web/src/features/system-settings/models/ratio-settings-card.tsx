@@ -138,6 +138,7 @@ const createGroupSchema = (t: Translate) =>
     TopupGroupRatio: createJsonStringField(t),
     UserUsableGroups: createJsonStringField(t),
     GroupIcons: createJsonStringField(t).optional(),
+    GroupAccessRules: createJsonStringField(t).optional(),
     GroupGroupRatio: createJsonStringField(t),
     AutoGroups: createJsonStringField(t, {
       predicate: (parsed) =>
@@ -267,6 +268,9 @@ export function RatioSettingsCard({
     TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
     UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
     GroupIcons: normalizeJsonString(groupDefaults.GroupIcons ?? '{}'),
+    GroupAccessRules: normalizeJsonString(
+      groupDefaults.GroupAccessRules ?? '{}'
+    ),
     GroupGroupRatio: normalizeJsonString(groupDefaults.GroupGroupRatio),
     AutoGroups: normalizeJsonString(groupDefaults.AutoGroups),
     MaxTokenAutoGroups: groupDefaults.MaxTokenAutoGroups,
@@ -309,6 +313,9 @@ export function RatioSettingsCard({
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupIcons: formatJsonForTextarea(groupDefaults.GroupIcons ?? '{}'),
+      GroupAccessRules: formatJsonForTextarea(
+        groupDefaults.GroupAccessRules ?? '{}'
+      ),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
       AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
       GroupSpecialUsableGroup: formatJsonForTextarea(
@@ -360,6 +367,9 @@ export function RatioSettingsCard({
       TopupGroupRatio: normalizeJsonString(groupDefaults.TopupGroupRatio),
       UserUsableGroups: normalizeJsonString(groupDefaults.UserUsableGroups),
       GroupIcons: normalizeJsonString(groupDefaults.GroupIcons ?? '{}'),
+      GroupAccessRules: normalizeJsonString(
+        groupDefaults.GroupAccessRules ?? '{}'
+      ),
       GroupGroupRatio: normalizeJsonString(groupDefaults.GroupGroupRatio),
       AutoGroups: normalizeJsonString(groupDefaults.AutoGroups),
       MaxTokenAutoGroups: groupDefaults.MaxTokenAutoGroups,
@@ -376,6 +386,9 @@ export function RatioSettingsCard({
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupIcons: formatJsonForTextarea(groupDefaults.GroupIcons ?? '{}'),
+      GroupAccessRules: formatJsonForTextarea(
+        groupDefaults.GroupAccessRules ?? '{}'
+      ),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
       AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
       GroupSpecialUsableGroup: formatJsonForTextarea(
@@ -442,6 +455,7 @@ export function RatioSettingsCard({
         TopupGroupRatio: normalizeJsonString(values.TopupGroupRatio),
         UserUsableGroups: normalizeJsonString(values.UserUsableGroups),
         GroupIcons: normalizeJsonString(values.GroupIcons ?? '{}'),
+        GroupAccessRules: normalizeJsonString(values.GroupAccessRules ?? '{}'),
         GroupGroupRatio: normalizeJsonString(values.GroupGroupRatio),
         AutoGroups: normalizeJsonString(values.AutoGroups),
         MaxTokenAutoGroups: values.MaxTokenAutoGroups,
@@ -456,6 +470,7 @@ export function RatioSettingsCard({
       // validates user_group_setting.groups default_pricing_group references.
       const apiKeyMap: Record<string, string> = {
         UserGroups: 'user_group_setting.groups',
+        GroupAccessRules: 'group_ratio_setting.group_access_rules',
         GroupSpecialUsableGroup:
           'group_ratio_setting.group_special_usable_group',
       }
@@ -466,9 +481,21 @@ export function RatioSettingsCard({
         (key) => normalized[key] !== groupNormalizedDefaults.current[key]
       )
 
-      for (const key of updates) {
-        const apiKey = apiKeyMap[key] || key
-        await updateOption.mutateAsync({ key: apiKey, value: normalized[key] })
+      const paired = updates.includes('GroupRatio') && updates.includes('GroupAccessRules')
+      try {
+        for (const key of updates) {
+          if (paired && key === 'GroupAccessRules') continue
+          await updateOption.mutateAsync({
+            key: apiKeyMap[key] || key,
+            value: normalized[key],
+            ...(paired && key === 'GroupRatio'
+              ? { group_access_rules: normalized.GroupAccessRules }
+              : {}),
+          })
+        }
+      } catch (error) {
+        handleServerError(error)
+        return
       }
 
       groupNormalizedDefaults.current = normalized

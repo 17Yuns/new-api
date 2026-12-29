@@ -136,8 +136,9 @@ func GetOptions(c *gin.Context) {
 }
 
 type OptionUpdateRequest struct {
-	Key   string `json:"key"`
-	Value any    `json:"value"`
+	Key              string  `json:"key"`
+	Value            any     `json:"value"`
+	GroupAccessRules *string `json:"group_access_rules,omitempty"`
 }
 
 func UpdatePasskeyDomains(c *gin.Context) {
@@ -298,6 +299,12 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case ratio_setting.GroupAccessRulesOptionKey:
+		_, err = ratio_setting.ValidateGroupAccessRulesJSON(option.Value.(string))
+		if err != nil {
+			common.ApiErrorT(c, "Invalid JSON format or values out of allowed range")
+			return
+		}
 	case "gemini.safety_settings":
 		err = model_setting.ValidateGeminiSafetySettings(option.Value.(string))
 		if err != nil {
@@ -441,7 +448,21 @@ func UpdateOption(c *gin.Context) {
 		common.ApiSuccess(c, change)
 		return
 	}
-	err = model.UpdateOption(option.Key, option.Value.(string))
+	if option.Key == "GroupRatio" && option.GroupAccessRules != nil {
+		if _, err := ratio_setting.ValidateGroupAccessRulesJSON(*option.GroupAccessRules); err != nil {
+			common.ApiErrorT(c, "Invalid JSON format or values out of allowed range")
+			return
+		}
+		err = model.UpdateOptionsBulk(map[string]string{
+			"GroupRatio":                            option.Value.(string),
+			ratio_setting.GroupAccessRulesOptionKey: *option.GroupAccessRules,
+		})
+		if err == nil {
+			recordManageAudit(c, "option.update", map[string]any{"key": ratio_setting.GroupAccessRulesOptionKey})
+		}
+	} else {
+		err = model.UpdateOption(option.Key, option.Value.(string))
+	}
 	if err != nil {
 		if errors.Is(err, system_setting.ErrPasskeyRPIDInvalid) {
 			writeSecurityOperationError(c, err)

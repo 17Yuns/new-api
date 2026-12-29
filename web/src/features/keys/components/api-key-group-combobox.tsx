@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronsUpDown } from 'lucide-react'
+import { ChevronsUpDown, Lock } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -50,6 +50,8 @@ export type ApiKeyGroupOption = {
   desc?: string
   ratio?: number | string
   icon?: string
+  locked?: boolean
+  lockReason?: string
 }
 
 type ApiKeyGroupComboboxProps = {
@@ -91,6 +93,8 @@ export function ApiKeyGroupCombobox({
   }, [options, searchValue])
 
   const handleSelect = (selectedValue: string) => {
+    const target = options.find((option) => option.value === selectedValue)
+    if (target?.locked) return
     onValueChange(selectedValue)
     setOpen(false)
     setSearchValue('')
@@ -134,15 +138,27 @@ export function ApiKeyGroupCombobox({
                 </span>
               )}
               <span className='flex min-w-0 items-baseline gap-2'>
-                <span className='text-foreground shrink-0 text-[13.5px] font-medium'>
+                <span className='text-foreground inline-flex shrink-0 items-center gap-1.5 text-[13.5px] font-medium'>
+                  {selectedOption.locked && (
+                    <Lock
+                      className='text-warning size-3.5 shrink-0'
+                      aria-hidden='true'
+                    />
+                  )}
                   {selectedOption.label}
                 </span>
-                {selectedOption.desc &&
+                {selectedOption.locked ? (
+                  <span className='text-warning truncate text-xs'>
+                    {t('Locked')}
+                  </span>
+                ) : (
+                  selectedOption.desc &&
                   selectedOption.desc !== selectedOption.label && (
                     <span className='text-muted-foreground truncate text-xs'>
                       {selectedOption.desc}
                     </span>
-                  )}
+                  )
+                )}
               </span>
             </span>
           ) : (
@@ -188,11 +204,15 @@ export function ApiKeyGroupCombobox({
                   <CommandItem
                     key={option.value}
                     value={option.value}
+                    disabled={option.locked}
                     data-checked={value === option.value ? 'true' : undefined}
+                    data-locked={option.locked ? 'true' : undefined}
                     data-auto-group-effect={isAutoOption ? 'option' : undefined}
                     onSelect={() => handleSelect(option.value)}
+                    title={option.locked ? option.lockReason : undefined}
                     className={cn(
                       'data-[selected=true]:bg-muted/75 flex items-center gap-3 rounded-lg px-2 py-2 transition-colors',
+                      option.locked && 'cursor-not-allowed opacity-65',
                       isAutoOption &&
                         cn(
                           AUTO_GROUP_FRAME_CLASS_NAME,
@@ -215,13 +235,25 @@ export function ApiKeyGroupCombobox({
                       </span>
                     )}
                     <span className='min-w-0 flex-1'>
-                      <span className='text-foreground block truncate text-[13.5px] font-medium'>
-                        {option.label}
+                      <span className='text-foreground flex items-center gap-1.5 truncate text-[13.5px] font-medium'>
+                        <span className='truncate'>{option.label}</span>
+                        {option.locked && (
+                          <span className='border-warning/40 bg-warning/10 text-warning inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] leading-none font-medium'>
+                            <Lock className='size-2.5' aria-hidden='true' />
+                            {t('Locked')}
+                          </span>
+                        )}
                       </span>
-                      {showDesc && (
-                        <span className='text-muted-foreground block truncate text-xs'>
-                          {option.desc}
+                      {option.locked && option.lockReason ? (
+                        <span className='text-warning block truncate text-xs'>
+                          {option.lockReason}
                         </span>
+                      ) : (
+                        showDesc && (
+                          <span className='text-muted-foreground block truncate text-xs'>
+                            {option.desc}
+                          </span>
+                        )
                       )}
                     </span>
                     <GroupRatioBadge

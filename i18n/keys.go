@@ -17,7 +17,18 @@ const (
 	MsgAuthTokenIPNotAllowed      = "auth.token_ip_not_allowed"
 	MsgAuthTokenGroupForbidden    = "auth.token_group_forbidden"
 	MsgAuthTokenGroupDeprecated   = "auth.token_group_deprecated"
+	MsgAuthTokenGroupRuleUnmet    = "auth.token_group_rule_unmet"
+	MsgAuthTokenGroupRuleUnmetAny = "auth.token_group_rule_unmet_any"
 	MsgAuthChannelSelectForbidden = "auth.channel_select_forbidden"
+
+	MsgGroupAccessCondBalanceGt    = "group_access.cond_balance_gt"
+	MsgGroupAccessCondBalanceGte   = "group_access.cond_balance_gte"
+	MsgGroupAccessCondUsedQuota    = "group_access.cond_used_quota"
+	MsgGroupAccessCondTopupAmount  = "group_access.cond_topup_amount"
+	MsgGroupAccessCondRequestCount = "group_access.cond_request_count"
+	MsgGroupAccessCondAffCount     = "group_access.cond_aff_count"
+	MsgGroupAccessJoinAll          = "group_access.join_all"
+	MsgGroupAccessJoinAny          = "group_access.join_any"
 
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"

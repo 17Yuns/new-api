@@ -86,9 +86,11 @@ export function PlaygroundInput({
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const isCentered = variant === 'centered'
+  const ready = !isModelLoading && groups.some((g) => !g.locked && g.value === groupValue) &&
+    models.some((model) => model.value === modelValue)
 
   const handleSubmit = (message: PromptInputMessage) => {
-    const submittableText = getSubmittableInputText(message, disabled)
+    const submittableText = getSubmittableInputText(message, disabled || !ready)
 
     if (!submittableText) return
     onSubmit(submittableText)
@@ -130,7 +132,7 @@ export function PlaygroundInput({
             onGroupChange={onGroupChange}
             onModelChange={onModelChange}
             onStop={onStop}
-            text={text}
+            text={ready ? text : ''}
             tools={
               <PlaygroundInputTools
                 config={config}

@@ -144,19 +144,65 @@ func FilterUserTokenAutoGroups(userGroup string, groups []string) []string {
 	return filtered
 }
 
-// GetRequestAutoGroups resolves the ordered Auto groups for the current token.
+// GetRequestAutoGroups resolves the ordered Auto groups for the current token,
+// automatically skipping pricing groups whose dynamic access rules are unmet.
 // The absence of the context value means that the token inherits the complete
 // global Auto list; a present (even empty) value is an explicit token snapshot.
 func GetRequestAutoGroups(c *gin.Context, userGroup string) []string {
+	unlocked, _, _ := GetRequestAutoGroupsWithLocked(c, userGroup)
+	return unlocked
+}
+
+// GetRequestAutoGroupsWithLocked splits the request's candidate Auto groups
+// into currently unlocked groups and groups temporarily locked by access rules.
+func GetRequestAutoGroupsWithLocked(
+	c *gin.Context,
+	userGroup string,
+) (unlocked []string, lockedOrder []string, lockedMap map[string]ratio_setting.GroupAccessEvalResult) {
+	var candidates []string
 	value, ok := common.GetContextKey(c, constant.ContextKeyTokenAutoGroups)
 	if !ok {
-		return GetUserAutoGroup(userGroup)
+		candidates = GetUserAutoGroup(userGroup)
+	} else {
+		groups, ok := value.([]string)
+		if !ok {
+			return []string{}, nil, nil
+		}
+		candidates = FilterUserTokenAutoGroups(userGroup, groups)
 	}
-	groups, ok := value.([]string)
-	if !ok {
-		return []string{}
+	if len(candidates) == 0 || !ratio_setting.HasActiveGroupAccessRules() {
+		return candidates, nil, nil
 	}
-	return FilterUserTokenAutoGroups(userGroup, groups)
+	accessMap, err := EvaluatePricingGroupsAccessFromContext(c, candidates)
+	if err != nil {
+		// Fail closed on rule evaluation error only when a group actually has
+		// an active rule; groups without rules remain usable.
+		allRules := ratio_setting.GetGroupAccessRulesCopy()
+		unlocked = make([]string, 0, len(candidates))
+		for _, g := range candidates {
+			if rule, exists := allRules[g]; exists && rule.Enabled {
+				continue
+			}
+			unlocked = append(unlocked, g)
+		}
+		return unlocked, nil, nil
+	}
+	if len(accessMap) == 0 {
+		return candidates, nil, nil
+	}
+	unlocked = make([]string, 0, len(candidates))
+	for _, g := range candidates {
+		if eval, hasRule := accessMap[g]; hasRule && !eval.Allowed {
+			if lockedMap == nil {
+				lockedMap = make(map[string]ratio_setting.GroupAccessEvalResult)
+			}
+			lockedOrder = append(lockedOrder, g)
+			lockedMap[g] = eval
+			continue
+		}
+		unlocked = append(unlocked, g)
+	}
+	return unlocked, lockedOrder, lockedMap
 }
 
 // GetGroupsEnabledModels 按 groups 顺序获取各分组启用的模型并去重

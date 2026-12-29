@@ -39,6 +39,7 @@ import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getUserGroups, getUserModels } from '../api'
@@ -70,25 +71,34 @@ export function usePlaygroundOptions({
 }: UsePlaygroundOptionsParams) {
   const { t } = useTranslation()
 
+  const user = useAuthStore((s) => s.auth.user)
+  const viewer = [user?.id, user?.group, user?.quota, user?.used_quota,
+    user?.request_count, user?.aff_count, user?.role]
+  const {
+    data: groupsData,
+    error: groupsError,
+    isError: isGroupsError,
+    isLoading: loadingGroups,
+    isFetchedAfterMount,
+  } = useQuery({
+    queryKey: ['playground-groups', ...viewer],
+    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    staleTime: 0,
+    refetchOnMount: 'always',
+  })
+  const ready = isFetchedAfterMount && !isGroupsError && !!currentGroup &&
+    !!groupsData?.some((g) => !g.locked && g.value === currentGroup)
+
   const {
     data: modelsData,
     error: modelsError,
     isError: isModelsError,
     isLoading: isLoadingModels,
   } = useQuery({
-    queryKey: ['playground-models', currentGroup],
-    queryFn: async () =>
-      requireServerSuccess(await getUserModels(currentGroup)),
-    enabled: currentGroup !== '',
-  })
-
-  const {
-    data: groupsData,
-    error: groupsError,
-    isError: isGroupsError,
-  } = useQuery({
-    queryKey: ['playground-groups'],
-    queryFn: async () => requireServerSuccess(await getUserGroups()),
+    queryKey: ['playground-models', currentGroup, ...viewer],
+    queryFn: async () => requireServerSuccess(await getUserModels(currentGroup)),
+    enabled: ready,
+    staleTime: 0,
   })
 
   useEffect(() => {
@@ -116,7 +126,11 @@ export function usePlaygroundOptions({
   }, [isGroupsError, groupsError, t])
 
   useEffect(() => {
-    if (!modelsData) return
+    if (!ready || !modelsData || isModelsError) {
+      setModels([])
+      if (isFetchedAfterMount && groupsData && !ready && !isGroupsError && currentModel) updateConfig('model', '')
+      return
+    }
 
     setModels(modelsData)
     const fallback = getModelFallback(modelsData, currentModel)
@@ -129,20 +143,20 @@ export function usePlaygroundOptions({
     if (shouldClearModelForGroup(modelsData, currentModel)) {
       updateConfig('model', '')
     }
-  }, [modelsData, currentModel, setModels, updateConfig])
+  }, [isFetchedAfterMount, ready, groupsData, isGroupsError, isModelsError, modelsData, currentModel, setModels, updateConfig])
 
   useEffect(() => {
-    if (!groupsData) return
+    if (!groupsData || !isFetchedAfterMount || isGroupsError) return
 
     setGroups(groupsData)
     const fallback = getGroupFallback(groupsData, currentGroup)
 
-    if (fallback) {
+    if (fallback !== null) {
       updateConfig('group', fallback)
     }
-  }, [groupsData, currentGroup, setGroups, updateConfig])
+  }, [isFetchedAfterMount, isGroupsError, groupsData, currentGroup, setGroups, updateConfig])
 
   return {
-    isLoadingModels,
+    isLoadingModels: loadingGroups || isLoadingModels,
   }
 }

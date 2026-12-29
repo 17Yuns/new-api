@@ -1,6 +1,7 @@
 package model
 
 import (
+	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -8,6 +9,8 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -36,7 +39,9 @@ func TestEnsureUserGroupsBootstrappedLegacySafeAndIdempotent(t *testing.T) {
 	origUserGroups := ratio_setting.UserGroups2JSONString()
 	origGroupRatio := ratio_setting.GroupRatio2JSONString()
 	origTopup := common.TopupGroupRatio2JSONString()
+	origRules := ratio_setting.GroupAccessRules2JSONString()
 	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupAccessRulesByJSONString(origRules))
 		DB = origDB
 		commonGroupCol = origGroupCol
 		require.NoError(t, ratio_setting.UpdateUserGroupsByJSONString(origUserGroups))
@@ -56,6 +61,17 @@ func TestEnsureUserGroupsBootstrappedLegacySafeAndIdempotent(t *testing.T) {
 	require.NoError(t, db.Create(&User{Username: "legacy-vip", Password: "password123", Group: "vip"}).Error)
 
 	InitOptionMap()
+	key := ratio_setting.GroupAccessRulesOptionKey
+	require.NoError(t, UpdateOption(key, `{"vip":{"enabled":true,"min_balance":1}}`))
+	require.Error(t, UpdateOptionsBulk(map[string]string{key: `{"vip":{"enabled":true}}`, "GroupRatio": "{}"}))
+	require.NoError(t, ratio_setting.UpdateGroupAccessRulesByJSONString("{}"))
+	require.NoError(t, LoadOptionsFromDatabase())
+	rule, found := ratio_setting.GetGroupAccessRule("vip")
+	require.True(t, found)
+	assert.Equal(t, 1.0, rule.MinBalance)
+	require.NoError(t, db.Where(Option{Key: key}).Delete(&Option{}).Error)
+	require.NoError(t, LoadOptionsFromDatabase())
+	assert.Empty(t, ratio_setting.GetGroupAccessRulesCopy())
 
 	vipCfg, ok := ratio_setting.GetUserGroupConfig("vip")
 	require.True(t, ok)
@@ -106,4 +122,103 @@ func TestEnsureUserGroupsBootstrappedLegacySafeAndIdempotent(t *testing.T) {
 	require.NoError(t, db.Migrator().DropTable(&Option{}))
 	assert.Error(t, UpdateOption("GroupRatio", `{"default":10}`))
 	assert.Equal(t, 1.0, ratio_setting.GetGroupRatio("default"))
+}
+
+func TestGetUserGroupAccessMetricsTopUpUnits(t *testing.T) {
+	origQuotaPerUnit := common.QuotaPerUnit
+	t.Cleanup(func() { common.QuotaPerUnit = origQuotaPerUnit })
+	common.QuotaPerUnit = 500000
+
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+
+			if dialect == "sqlite" {
+				require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}))
+			} else if !db.Migrator().HasTable(&User{}) || !db.Migrator().HasTable(&TopUp{}) {
+				require.NoError(t, db.AutoMigrate(&User{}, &TopUp{}))
+			}
+
+			var version string
+			query := "SELECT version()"
+			if dialect == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(query).Scan(&version).Error)
+			t.Logf("database version (%s): %s", dialect, version)
+
+			tx := db.Begin()
+			require.NoError(t, tx.Error)
+			prevDB, prevType := DB, common.MainDatabaseType()
+			DB = tx
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			initCol()
+			t.Cleanup(func() {
+				DB = prevDB
+				common.SetMainDatabaseType(prevType)
+				initCol()
+				_ = tx.Rollback().Error
+			})
+
+			user := User{
+				Username:     "group_access_topup_test_user",
+				Password:     "password123",
+				AffCode:      "gatest01",
+				Role:         common.RoleCommonUser,
+				Status:       common.UserStatusEnabled,
+				Group:        "default",
+				Quota:        6_000_000,
+				UsedQuota:    2_500_000,
+				RequestCount: 12,
+				AffCount:     3,
+			}
+			require.NoError(t, tx.Create(&user).Error)
+
+			orders := []TopUp{
+				{UserId: user.Id, Amount: 10, Money: 70, TradeNo: "ga-epay-1", PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusSuccess},
+				{UserId: user.Id, Amount: 20, Money: 15.5, TradeNo: "ga-stripe-1", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusSuccess},
+				{UserId: user.Id, Amount: 1_250_000, Money: 2.5, TradeNo: "ga-creem-1", PaymentProvider: PaymentProviderCreem, Status: common.TopUpStatusSuccess},
+				{UserId: user.Id, Amount: 0, Money: 99, TradeNo: "ga-sub-0", PaymentProvider: PaymentProviderStripe, Status: common.TopUpStatusSuccess},
+				{UserId: user.Id, Amount: 100, Money: 700, TradeNo: "ga-pending-1", PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusPending},
+			}
+			require.NoError(t, tx.Create(&orders).Error)
+
+			knownQuota, knownRole := user.Quota, user.Role
+			metrics, err := GetUserGroupAccessMetrics(user.Id, &knownQuota, &knownRole, true, true)
+			require.NoError(t, err)
+			assert.Equal(t, int64(6_000_000), metrics.BalanceQuota)
+			assert.Equal(t, int64(2_500_000), metrics.UsedQuota)
+			assert.Equal(t, 12, metrics.RequestCount)
+			assert.Equal(t, 3, metrics.AffCount)
+			require.NotNil(t, metrics.TopupQuota)
+			assert.Equal(t, "14000000", metrics.TopupQuota.String())
+			assert.Equal(t, 28.0, metrics.TopupAmount)
+
+			ruleExact := ratio_setting.GroupAccessRule{Enabled: true, MinTopupAmount: 28}
+			assert.True(t, ratio_setting.EvaluateGroupAccess(ruleExact, true, metrics).Allowed)
+			ruleHigher := ratio_setting.GroupAccessRule{Enabled: true, MinTopupAmount: 28.000002}
+			assert.False(t, ratio_setting.EvaluateGroupAccess(ruleHigher, true, metrics).Allowed)
+		})
+	}
 }

@@ -26,6 +26,7 @@ import {
   HeartPulse,
   Info,
   Layers,
+  Lock,
   Maximize2,
   Sparkles,
   Timer,
@@ -60,6 +61,11 @@ import {
   getSuccessRateTextClass,
 } from '@/features/performance-metrics/lib/format'
 import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatGroupAccessUnmetReason,
+  type GroupAccessEvalResult,
+} from '@/lib/group-access-rule'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -1081,7 +1087,7 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
     ? props.model.enable_groups
     : []
   const autoChain = props.autoGroups.filter((g) =>
-    modelEnableGroups.includes(g)
+    modelEnableGroups.includes('all') || modelEnableGroups.includes(g)
   )
 
   if (autoChain.length === 0) return null
@@ -1157,6 +1163,7 @@ type GroupPricingSectionProps = {
   userGroup?: string
   userGroupDiscount?: number
   usableGroup: Record<string, { desc: string; ratio: number }>
+  groupAccess?: Record<string, GroupAccessEvalResult>
   autoGroups: string[]
   priceRate: number
   usdExchangeRate: number
@@ -1243,6 +1250,8 @@ function ProviderGroupPricingSection(
   props: GroupPricingSectionProps & { hideTitle?: boolean }
 ) {
   const { t, i18n } = useTranslation()
+  const signedIn = useAuthStore((state) => state.auth.user?.id != null)
+  useSystemConfigStore((state) => state.config.currency)
   const showRechargePrice = props.showRechargePrice ?? false
 
   const availableGroups = useMemo(
@@ -1393,10 +1402,37 @@ function ProviderGroupPricingSection(
               formattedPricesByGroup.get(group) ??
               new Map<DynamicPricingTier, Map<string, string>>()
 
+            const accessStatus = props.groupAccess?.[group]
+            const isLocked = Boolean(accessStatus && !accessStatus.allowed)
+            const lockReason = isLocked
+              ? formatGroupAccessUnmetReason(
+                  accessStatus,
+                  toIntlLocale(i18n.resolvedLanguage || i18n.language),
+                  t,
+                  signedIn
+                )
+              : null
+
             return (
               <div key={group} className='overflow-hidden rounded-lg border'>
                 <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
-                  <GroupBadge group={group} size='sm' />
+                  <div className='flex min-w-0 flex-wrap items-center gap-2'>
+                    <GroupBadge group={group} size='sm' />
+                    {isLocked && (
+                      <span
+                        title={lockReason ?? undefined}
+                        className='border-warning/40 bg-warning/10 text-warning inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium'
+                      >
+                        <Lock className='size-3 shrink-0' aria-hidden='true' />
+                        <span>{t('Locked')}</span>
+                        {lockReason && (
+                          <span className='font-normal opacity-90'>
+                            · {lockReason}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
                   <span className='text-muted-foreground font-mono text-xs tabular-nums'>
                     {formatRatioLabel(ratio)}
                     {breakdown && (
@@ -1592,7 +1628,32 @@ function ProviderGroupPricingSection(
             header: t('Group'),
             className: thClass,
             cellClassName: 'py-2.5',
-            cell: (group) => <GroupBadge group={group} size='sm' />,
+            cell: (group) => {
+              const accessStatus = props.groupAccess?.[group]
+              const isLocked = Boolean(accessStatus && !accessStatus.allowed)
+              const lockReason = isLocked
+                ? formatGroupAccessUnmetReason(
+                    accessStatus,
+                    toIntlLocale(i18n.resolvedLanguage || i18n.language),
+                    t,
+                    signedIn
+                  )
+                : null
+              return (
+                <div className='flex flex-wrap items-center gap-1.5'>
+                  <GroupBadge group={group} size='sm' />
+                  {isLocked && (
+                    <span
+                      title={lockReason ?? undefined}
+                      className='border-warning/40 bg-warning/10 text-warning inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium'
+                    >
+                      <Lock className='size-2.5 shrink-0' aria-hidden='true' />
+                      <span>{t('Locked')}</span>
+                    </span>
+                  )}
+                </div>
+              )
+            },
           },
           {
             id: 'ratio',
@@ -1683,6 +1744,7 @@ export interface ModelDetailsContentProps {
   userGroupDiscount?: number
   selectedGroup?: string
   usableGroup: Record<string, { desc: string; ratio: number }>
+  groupAccess?: Record<string, GroupAccessEvalResult>
   endpointMap: Record<string, { path?: string; method?: string }>
   autoGroups: string[]
   priceRate: number
@@ -1810,6 +1872,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
               userGroup={props.userGroup}
               userGroupDiscount={props.userGroupDiscount}
               usableGroup={props.usableGroup}
+              groupAccess={props.groupAccess}
               autoGroups={props.autoGroups}
               priceRate={props.priceRate}
               usdExchangeRate={props.usdExchangeRate}
@@ -1884,6 +1947,7 @@ export function ModelDetails() {
     userGroup,
     userGroupDiscount,
     usableGroup,
+    groupAccess,
     endpointMap,
     autoGroups,
     isLoading,
@@ -1995,6 +2059,7 @@ export function ModelDetails() {
       userGroupDiscount={userGroupDiscount}
       selectedGroup={search.group}
       usableGroup={usableGroup || {}}
+      groupAccess={groupAccess}
       autoGroups={autoGroups || []}
       priceRate={priceRate ?? 1}
       usdExchangeRate={usdExchangeRate ?? 1}

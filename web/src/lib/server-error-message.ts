@@ -20,6 +20,9 @@ import { isCancelledError } from '@tanstack/react-query'
 import { isCancel } from 'axios'
 import i18next from 'i18next'
 
+import { toIntlLocale } from '@/i18n/languages'
+import { formatGroupAccessUnmetReason, type GroupAccessEvalResult } from './group-access-rule'
+
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
 const serverErrorMessageKeys = {
@@ -162,6 +165,19 @@ function messageText(value: unknown): string | undefined {
 export function getServerMessage(value: unknown): string | undefined {
   if (!isRecord(value)) return undefined
   if (typeof value.message_key === 'string' && value.message_key) {
+    const params = value.message_params
+    if (value.message_key === 'Group {{group}} is currently locked: {{reason}}' &&
+        isRecord(params) && isRecord(params.access_status) &&
+        Array.isArray(params.access_status.unmet_conditions) &&
+        params.access_status.unmet_conditions.length > 0 &&
+        params.access_status.unmet_conditions.every(isRecord)) {
+      const reason = formatGroupAccessUnmetReason(
+        params.access_status as GroupAccessEvalResult,
+        toIntlLocale(i18next.resolvedLanguage || i18next.language),
+        (key, options) => i18next.t(key, options)
+      )
+      if (reason) return i18next.t(value.message_key, { group: params.group, reason })
+    }
     return i18next.t(
       value.message_key,
       isRecord(value.message_params) ? value.message_params : undefined

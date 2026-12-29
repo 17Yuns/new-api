@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ChevronsUpDown, Check, CpuIcon, LayersIcon } from 'lucide-react'
+import { ChevronsUpDown, Check, CpuIcon, LayersIcon, Lock } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -60,6 +60,11 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { toIntlLocale } from '@/i18n/languages'
+import {
+  formatGroupAccessUnmetReason,
+  type GroupAccessEvalResult,
+} from '@/lib/group-access-rule'
 import { cn } from '@/lib/utils'
 
 import { formatGroupDetail } from './model-group-selector/group-detail'
@@ -81,6 +86,8 @@ interface GroupOption {
   ratio?: number | string
   desc?: string
   description?: string
+  locked?: boolean
+  accessStatus?: GroupAccessEvalResult
 }
 
 interface ModelSelectorProps {
@@ -372,7 +379,7 @@ ModelSelector.displayName = 'ModelSelector'
  */
 export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
   ({ selectedGroup, groups, onGroupChange, className, disabled = false }) => {
-    const { t } = useTranslation()
+    const { t, i18n } = useTranslation()
     const [open, setOpen] = useState(false)
     const isMobile = useIsMobile()
 
@@ -422,38 +429,66 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
             <div className='text-muted-foreground px-2 py-1 text-[10px] font-medium'>
               {t('Model Group')}
             </div>
-            {groups.map((group) => (
-              <CommandItem
-                key={group.value}
-                value={group.value}
-                onSelect={handleGroupChange}
-                className={cn(
-                  'mb-0.5 flex items-center justify-between rounded-lg px-2 py-2 text-xs',
-                  'transition-all duration-200',
-                  'hover:bg-accent',
-                  'data-[selected=true]:bg-accent'
-                )}
-              >
-                <div className='flex min-w-0 flex-1 items-center gap-2 pr-4'>
-                  <div className='flex min-w-0 flex-1 flex-col'>
-                    <span className='text-foreground truncate text-[11px] font-medium'>
-                      {group.label}
-                    </span>
-                    {(group.desc || group.description) && (
-                      <div className='text-muted-foreground truncate text-[9px] leading-tight'>
-                        {formatGroupDetail(group, t)}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <Check
+            {groups.map((group) => {
+              const lockReason = group.locked
+                ? formatGroupAccessUnmetReason(
+                    group.accessStatus,
+                    toIntlLocale(i18n.resolvedLanguage || i18n.language),
+                    t
+                  )
+                : null
+              return (
+                <CommandItem
+                  key={group.value}
+                  value={group.value}
+                  disabled={group.locked}
+                  onSelect={() => {
+                    if (!group.locked) handleGroupChange(group.value)
+                  }}
+                  title={lockReason ?? undefined}
                   className={cn(
-                    'ml-auto h-4 w-4',
-                    selectedGroup === group.value ? 'opacity-100' : 'opacity-0'
+                    'mb-0.5 flex items-center justify-between rounded-lg px-2 py-2 text-xs',
+                    'transition-all duration-200',
+                    'hover:bg-accent',
+                    'data-[selected=true]:bg-accent',
+                    group.locked && 'cursor-not-allowed opacity-60'
                   )}
-                />
-              </CommandItem>
-            ))}
+                >
+                  <div className='flex min-w-0 flex-1 items-center gap-2 pr-4'>
+                    <div className='flex min-w-0 flex-1 flex-col'>
+                      <span className='text-foreground flex items-center gap-1.5 truncate text-[11px] font-medium'>
+                        <span className='truncate'>{group.label}</span>
+                        {group.locked && (
+                          <Lock
+                            className='text-warning size-3 shrink-0'
+                            aria-hidden='true'
+                          />
+                        )}
+                      </span>
+                      {group.locked && lockReason ? (
+                        <div className='text-warning truncate text-[9px] leading-tight'>
+                          {lockReason}
+                        </div>
+                      ) : (
+                        (group.desc || group.description) && (
+                          <div className='text-muted-foreground truncate text-[9px] leading-tight'>
+                            {formatGroupDetail(group, t)}
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </div>
+                  <Check
+                    className={cn(
+                      'ml-auto h-4 w-4',
+                      selectedGroup === group.value
+                        ? 'opacity-100'
+                        : 'opacity-0'
+                    )}
+                  />
+                </CommandItem>
+              )
+            })}
           </CommandGroup>
         </CommandList>
       </Command>
@@ -475,41 +510,66 @@ export const GroupSelector: React.FC<GroupSelectorProps> = React.memo(
           </DrawerHeader>
           <div className='max-h-[calc(80vh-100px)] overflow-y-auto px-4 pb-6'>
             <div className='space-y-2'>
-              {groups.map((group) => (
-                <Button
-                  key={group.value}
-                  variant='outline'
-                  onClick={() => handleGroupChange(group.value)}
-                  className={cn(
-                    'flex h-auto w-full items-center justify-between rounded-lg p-4 text-left whitespace-normal',
-                    'border-border hover:bg-accent',
-                    selectedGroup === group.value
-                      ? 'bg-accent border-primary/20'
-                      : 'bg-background'
-                  )}
-                >
-                  <div className='flex min-w-0 flex-1 items-center gap-3'>
-                    <div className='flex min-w-0 flex-1 flex-col'>
-                      <span className='text-foreground text-sm font-medium'>
-                        {group.label}
-                      </span>
-                      {(group.desc || group.description) && (
-                        <div className='text-muted-foreground mt-0.5 text-xs'>
-                          {formatGroupDetail(group, t)}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <Check
+              {groups.map((group) => {
+                const lockReason = group.locked
+                  ? formatGroupAccessUnmetReason(
+                      group.accessStatus,
+                      toIntlLocale(i18n.resolvedLanguage || i18n.language),
+                      t
+                    )
+                  : null
+                return (
+                  <Button
+                    key={group.value}
+                    variant='outline'
+                    disabled={disabled || group.locked}
+                    onClick={() => {
+                      if (!group.locked) handleGroupChange(group.value)
+                    }}
                     className={cn(
-                      'ml-3 h-5 w-5 shrink-0',
+                      'flex h-auto w-full items-center justify-between rounded-lg p-4 text-left whitespace-normal',
+                      'border-border hover:bg-accent',
                       selectedGroup === group.value
-                        ? 'opacity-100'
-                        : 'opacity-0'
+                        ? 'bg-accent border-primary/20'
+                        : 'bg-background',
+                      group.locked && 'opacity-65'
                     )}
-                  />
-                </Button>
-              ))}
+                  >
+                    <div className='flex min-w-0 flex-1 items-center gap-3'>
+                      <div className='flex min-w-0 flex-1 flex-col'>
+                        <span className='text-foreground flex items-center gap-1.5 text-sm font-medium'>
+                          <span>{group.label}</span>
+                          {group.locked && (
+                            <Lock
+                              className='text-warning size-3.5 shrink-0'
+                              aria-hidden='true'
+                            />
+                          )}
+                        </span>
+                        {group.locked && lockReason ? (
+                          <div className='text-warning mt-0.5 text-xs'>
+                            {lockReason}
+                          </div>
+                        ) : (
+                          (group.desc || group.description) && (
+                            <div className='text-muted-foreground mt-0.5 text-xs'>
+                              {formatGroupDetail(group, t)}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    </div>
+                    <Check
+                      className={cn(
+                        'ml-3 h-5 w-5 shrink-0',
+                        selectedGroup === group.value
+                          ? 'opacity-100'
+                          : 'opacity-0'
+                      )}
+                    />
+                  </Button>
+                )
+              })}
             </div>
           </div>
         </DrawerContent>
@@ -571,7 +631,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
   className,
   disabled = false,
 }) => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const isMobile = useIsMobile()
@@ -689,6 +749,13 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
       >
         {groups.map((group) => {
           const isSelected = selectedGroup === group.value
+          const lockReason = group.locked
+            ? formatGroupAccessUnmetReason(
+                group.accessStatus,
+                toIntlLocale(i18n.resolvedLanguage || i18n.language),
+                t
+              )
+            : null
 
           return (
             <button
@@ -696,16 +763,33 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
                 'flex min-w-0 items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[12px] leading-4 transition-colors',
                 isSelected
                   ? 'bg-primary/10 text-foreground'
-                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                group.locked && 'cursor-not-allowed opacity-60'
               )}
-              disabled={disabled}
+              disabled={disabled || group.locked}
               key={group.value}
-              onClick={() => handleGroupChange(group.value)}
+              onClick={() => {
+                if (!group.locked) handleGroupChange(group.value)
+              }}
               ref={isSelected ? selectedGroupOptionRef : undefined}
+              title={lockReason ?? undefined}
               type='button'
             >
-              <span className='min-w-0 truncate font-medium'>
-                {group.label}
+              <span className='min-w-0 flex-1'>
+                <span className='flex items-center gap-1.5 truncate font-medium'>
+                  <span className='truncate'>{group.label}</span>
+                  {group.locked && (
+                    <Lock
+                      className='text-warning size-3 shrink-0'
+                      aria-hidden='true'
+                    />
+                  )}
+                </span>
+                {group.locked && lockReason && (
+                  <span className='text-warning block truncate text-[10px] leading-tight font-normal'>
+                    {lockReason}
+                  </span>
+                )}
               </span>
               <Check
                 className={cn(

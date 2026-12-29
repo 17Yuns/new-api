@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Settings2 } from 'lucide-react'
+import { ChevronDown, Lock, Settings2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, useWatch, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -48,14 +48,17 @@ import { Textarea } from '@/components/ui/textarea'
 import { ModelLogo } from '@/features/dashboard/components/model-logo'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
+import { toIntlLocale } from '@/i18n/languages'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { formatGroupAccessUnmetReason } from '@/lib/group-access-rule'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
   translateServerText,
 } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
   createApiKey,
@@ -106,7 +109,8 @@ export function ApiKeysMutateDrawer({
   onOpenChange,
   currentRow,
 }: ApiKeyMutateDrawerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
   const { triggerRefresh } = useApiKeys()
@@ -115,6 +119,7 @@ export function ApiKeysMutateDrawer({
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>('never')
   const initializedTargetRef = useRef<string | null>(null)
+  const currency = useSystemConfigStore((state) => state.config.currency)
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
   // Fetch models
@@ -169,17 +174,21 @@ export function ApiKeysMutateDrawer({
       })),
     [modelsData]
   )
-  const groups = useMemo<ApiKeyGroupOption[]>(
-    () =>
-      Object.entries(groupsData?.data || {}).map(([key, info]) => ({
-        value: key,
-        label: key,
-        desc: info.desc ? translateServerText(t, info.desc) : undefined,
-        ratio: info.ratio,
-        icon: info.icon,
-      })),
-    [groupsData, t]
-  )
+  const defaultGroup = groupsData?.default_group ?? 'default'
+  const groups = useMemo<ApiKeyGroupOption[]>(() => {
+    void currency
+    return Object.entries(groupsData?.data || {}).map(([key, info]) => ({
+      value: key,
+      label: key,
+      desc: info.desc ? translateServerText(t, info.desc) : undefined,
+      ratio: info.ratio,
+      icon: info.icon,
+      locked: key !== 'auto' && Boolean(info.locked),
+      lockReason:
+        formatGroupAccessUnmetReason(info.access_status, locale, t) ??
+        undefined,
+    }))
+  }, [groupsData, locale, t, currency])
   const backendHasAuto = groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== 'auto').map((g) => g.value),
@@ -217,6 +226,7 @@ export function ApiKeysMutateDrawer({
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized =
     open &&
+    Boolean(groupsData?.success && autoGroupsData?.success) &&
     groupsFetched &&
     !groupsFetching &&
     autoGroupsFetched &&
@@ -250,9 +260,14 @@ export function ApiKeysMutateDrawer({
         initializedTargetRef.current = formTarget
       }
     } else {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
+      const available = groups.filter((g) => !g.locked && g.value !== 'auto')
+      const inherit = globalAutoGroupOptions.some((g) => !g.locked)
+      const defaults = getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto && inherit)
+      if (!defaults.group && !available.some((g) => g.value === defaultGroup)) {
+        defaults.group = available.find((g) => g.value === 'default')?.value ??
+          available[0]?.value ?? ''
+      }
+      form.reset(defaults)
       initializedTargetRef.current = formTarget
     }
   }, [
@@ -262,6 +277,9 @@ export function ApiKeysMutateDrawer({
     form,
     defaultUseAutoGroup,
     backendHasAuto,
+    defaultGroup,
+    groups,
+    globalAutoGroupOptions,
     apiKeyData,
     availableAutoGroupNames,
     maxAutoGroups,
@@ -271,25 +289,23 @@ export function ApiKeysMutateDrawer({
 
   const selectedGroup = useWatch({ control: form.control, name: 'group' })
 
-  // Correct group after groups load: if the form value is not in available groups, fall back
-  useEffect(() => {
-    if (groups.length === 0) return
-    const currentGroup = selectedGroup
-    if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
-      const fallback =
-        groups.find((g) => g.value === 'default')?.value ??
-        groups[0]?.value ??
-        ''
-      form.setValue('group', fallback)
-      if (currentGroup === 'auto') {
-        form.setValue('auto_groups', [])
-        form.setValue('auto_groups_mode', 'inherit')
-        form.setValue('cross_group_retry', false)
-      }
-    }
-  }, [groups, form, selectedGroup])
+  const selectedGroupOption = groups.find((g) => g.value === (selectedGroup || defaultGroup))
+  const order = useWatch({ control: form.control, name: 'auto_groups' })
+  const autoGroupsMode = useWatch({ control: form.control, name: 'auto_groups_mode' })
+  const original = isUpdate ? apiKeyData?.data : undefined
+  const unchanged = original != null && (original.group ?? '') === selectedGroup
+  let blocked = !unchanged && (!selectedGroupOption || !!selectedGroupOption.locked)
+  if (selectedGroup === 'auto' && autoGroupsMode === 'custom') {
+    blocked = blocked || order.some((name) =>
+      !original?.auto_groups?.includes(name) &&
+      !groups.some((g) => g.value === name && !g.locked)
+    )
+  } else if (selectedGroup === 'auto' && (!unchanged || original?.auto_groups?.length)) {
+    blocked = blocked || !globalAutoGroupOptions.some((g) => !g.locked)
+  }
 
   const onSubmit = async (data: ApiKeyFormValues) => {
+    if (!isFormInitialized || blocked) return
     setIsSubmitting(true)
     try {
       const basePayload = transformFormDataToPayload(data)
@@ -370,10 +386,6 @@ export function ApiKeysMutateDrawer({
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
-  const autoGroupsMode = useWatch({
-    control: form.control,
-    name: 'auto_groups_mode',
-  })
   const unlimitedQuota = useWatch({
     control: form.control,
     name: 'unlimited_quota',
@@ -441,7 +453,7 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting}
+            disabled={!isFormInitialized || isSubmitting || blocked}
             className='h-9 w-full px-4 text-[13px] sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}
@@ -548,6 +560,27 @@ export function ApiKeysMutateDrawer({
                     placeholder={t('Select a group')}
                   />
                 </FormControl>
+                {blocked && !selectedGroupOption?.locked && (
+                  <p role='alert'>{t('Select a group')}</p>
+                )}
+                {selectedGroupOption?.locked && (
+                  <p className='border-warning/40 bg-warning/10 text-warning flex items-start gap-2 rounded-lg border px-3 py-2 text-xs'>
+                    <Lock
+                      className='mt-0.5 size-3.5 shrink-0'
+                      aria-hidden='true'
+                    />
+                    <span>
+                      {selectedGroupOption.lockReason && unchanged
+                        ? t(
+                            'This group is currently locked ({{reason}}). Existing keys keep this binding and will automatically resume once unlocked.',
+                            { reason: selectedGroupOption.lockReason }
+                          )
+                        : t(
+                            'This group is currently locked until access requirements are met.'
+                          )}
+                    </span>
+                  </p>
+                )}
                 <FormMessage />
               </FormItem>
             )}

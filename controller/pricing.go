@@ -49,14 +49,27 @@ func GetPricing(c *gin.Context) {
 	groupRatio := make(map[string]float64, capHint)
 	baseGroupRatio := make(map[string]float64, capHint)
 	groupRatioMode := make(map[string]string, capHint)
+	pricingGroupNames := make([]string, 0, len(usableGroup))
 	for _, group := range slices.AppendSeq(displayOnly, maps.Keys(usableGroup)) {
 		if group == "auto" {
 			continue
+		}
+		if _, ok := usableGroup[group]; ok {
+			pricingGroupNames = append(pricingGroupNames, group)
 		}
 		resolved := ratio_setting.ResolveGroupRatio(userGroup, group)
 		groupRatio[group] = resolved.EffectiveRatio
 		baseGroupRatio[group] = resolved.PricingGroupRatio
 		groupRatioMode[group] = resolved.Mode
+	}
+	groupAccess, accessErr := service.EvaluatePricingGroupsAccessFromContext(c, pricingGroupNames)
+	if accessErr != nil {
+		common.SysError(common.LogText("failed to evaluate group access rules in GetPricing: %v", accessErr))
+		common.ApiErrorT(c, "Unable to load groups")
+		return
+	}
+	if groupAccess == nil {
+		groupAccess = map[string]ratio_setting.GroupAccessEvalResult{}
 	}
 	userGroupDiscount := 1.0
 	userGroupTopupRatio := 1.0
@@ -80,6 +93,7 @@ func GetPricing(c *gin.Context) {
 		"user_group_discount":    userGroupDiscount,
 		"user_group_topup_ratio": userGroupTopupRatio,
 		"usable_group":           usableGroup,
+		"group_access":           groupAccess,
 		"supported_endpoint":     model.GetSupportedEndpointMap(),
 		"auto_groups":            service.GetUserAutoGroup(userGroup),
 		"model_order":            service.BuildModelSquareOrder(pricing),

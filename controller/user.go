@@ -652,7 +652,9 @@ func GetUserModels(c *gin.Context) {
 	switch {
 	case group == "":
 		for g := range groups {
-			groupsToQuery = append(groupsToQuery, g)
+			if g != "auto" {
+				groupsToQuery = append(groupsToQuery, g)
+			}
 		}
 	case group == "auto":
 		if _, ok := groups[group]; ok {
@@ -661,6 +663,23 @@ func GetUserModels(c *gin.Context) {
 	default:
 		if _, ok := groups[group]; ok {
 			groupsToQuery = []string{group}
+		}
+	}
+	if len(groupsToQuery) > 0 && ratio_setting.HasActiveGroupAccessRules() {
+		accessMap, accessErr := service.EvaluatePricingGroupsAccess(user.Id, &user.Quota, &user.Role, groupsToQuery)
+		if accessErr != nil {
+			common.ApiError(c, accessErr)
+			return
+		}
+		if len(accessMap) > 0 {
+			unlocked := make([]string, 0, len(groupsToQuery))
+			for _, g := range groupsToQuery {
+				if eval, hasRule := accessMap[g]; hasRule && !eval.Allowed {
+					continue
+				}
+				unlocked = append(unlocked, g)
+			}
+			groupsToQuery = unlocked
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{

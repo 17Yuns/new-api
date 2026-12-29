@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { Lock } from 'lucide-react'
 import { Reorder } from 'motion/react'
 import { useMemo, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -66,6 +67,8 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
 
   const handleAdd = (group: string) => {
     if (atLimit || props.value.includes(group)) return
+    const candidate = props.options.find((option) => option.value === group)
+    if (candidate?.locked) return
     props.onChange({
       groups: [...props.value, group],
       mode: 'custom',
@@ -152,7 +155,14 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
           aria-label={t('Inherit global Auto order')}
           className='flex max-h-24 flex-wrap content-start gap-1.5 overflow-y-auto'
         >
-          {props.globalOptions.map((option, index) => (
+          {props.globalOptions.map((option, index) => {
+            let chipTitle = option.desc
+            if (option.locked) {
+              chipTitle = option.lockReason
+                ? `${t('Locked')} · ${option.lockReason}`
+                : t('Locked')
+            }
+            return (
             <li key={option.value} className='flex min-w-0 items-center gap-1'>
               {index > 0 && (
                 <HugeiconsIcon
@@ -165,8 +175,11 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
               )}
               <span
                 data-slot='global-auto-order-chip'
-                title={option.desc}
-                className='bg-muted/30 flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1'
+                title={chipTitle}
+                className={cn(
+                  'bg-muted/30 flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1',
+                  option.locked && 'border-warning/40 opacity-70'
+                )}
               >
                 <span
                   data-slot='global-auto-order-index'
@@ -175,6 +188,12 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
                 >
                   {index + 1}
                 </span>
+                {option.locked && (
+                  <Lock
+                    className='text-warning size-3 shrink-0'
+                    aria-hidden='true'
+                  />
+                )}
                 <span
                   data-slot='global-auto-order-name'
                   className='max-w-40 truncate text-xs font-medium'
@@ -192,7 +211,8 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
                 <GroupRatioBadge ratio={option.ratio} />
               </span>
             </li>
-          ))}
+            )
+          })}
         </ol>
       )}
 
@@ -216,7 +236,9 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
           onReorder={(groups) => props.onChange({ groups, mode: 'custom' })}
           className='flex flex-col gap-2'
         >
-          {props.value.map((group, index) => (
+          {props.value.map((group, index) => {
+            const option = props.options.find((item) => item.value === group)
+            return (
             <AutoGroupOrderItem
               key={group}
               group={group}
@@ -224,8 +246,15 @@ export function AutoGroupOrderEditor(props: AutoGroupOrderEditorProps) {
               count={props.value.length}
               onMove={handleMove}
               onRemove={handleRemove}
-            />
-          ))}
+            >
+              {option?.locked && (
+                <span className='text-warning text-xs'>
+                  {t('Locked')} {option.lockReason}
+                </span>
+              )}
+            </AutoGroupOrderItem>
+            )
+          })}
         </Reorder.Group>
       )}
     </div>

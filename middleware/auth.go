@@ -653,6 +653,18 @@ func TokenAuth() func(c *gin.Context) {
 			}
 			usingGroup = resolvedGroup
 		}
+		if usingGroup != "auto" {
+			eval, accessErr := service.EvaluatePricingGroupAccess(token.UserId, &userCache.Quota, &userCache.Role, usingGroup)
+			if accessErr != nil {
+				common.SysLog(common.LogText("TokenAuth group access check error for user %d group %s: %v", token.UserId, usingGroup, accessErr))
+				abortWithOpenAiMessage(c, http.StatusInternalServerError, common.TranslateMessage(c, i18n.MsgDatabaseError))
+				return
+			}
+			if !eval.Allowed {
+				abortWithOpenAiMessage(c, http.StatusForbidden, service.FormatGroupAccessDeniedMessage(c, usingGroup, eval), types.ErrorCodeAccessDenied)
+				return
+			}
+		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
 
 		err = SetupContextForToken(c, token, parts...)

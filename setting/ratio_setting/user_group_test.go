@@ -412,3 +412,135 @@ func TestValidateUserGroupsJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupAccessRulesValidationAndEvaluation(t *testing.T) {
+	origRules := GroupAccessRules2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, UpdateGroupAccessRulesByJSONString(origRules))
+	})
+
+	// Missing exempt_admin defaults to true; missing balance_operator defaults to gt.
+	rules, err := ValidateGroupAccessRulesJSON(`{
+		"claude":{"enabled":true,"min_balance":10},
+		"pro":{"enabled":true,"match_mode":"ANY","min_balance":20,"balance_operator":"gte","min_used_quota":5,"min_topup_amount":10,"min_request_count":3,"min_aff_count":1,"exempt_admin":false},
+		"empty_disabled":{"enabled":false}
+	}`)
+	require.NoError(t, err)
+	assert.NotContains(t, rules, "empty_disabled")
+	require.Contains(t, rules, "claude")
+	assert.True(t, rules["claude"].ExemptAdmin)
+	assert.Equal(t, BalanceCompareGt, rules["claude"].BalanceOperator)
+	assert.Equal(t, "all", rules["claude"].MatchMode)
+	require.Contains(t, rules, "pro")
+	assert.False(t, rules["pro"].ExemptAdmin)
+	assert.Equal(t, BalanceCompareGte, rules["pro"].BalanceOperator)
+	assert.Equal(t, "any", rules["pro"].MatchMode)
+
+	require.NoError(t, UpdateGroupAccessRulesFromMap(rules))
+	assert.True(t, HasActiveGroupAccessRules())
+	assert.True(t, NeedsAccountStatsForGroupAccess())
+	assert.True(t, NeedsTopupAmountForGroupAccess())
+
+	// Pure balance rule does not require stats or topup queries.
+	require.NoError(t, UpdateGroupAccessRulesByJSONString(`{"claude":{"enabled":true,"min_balance":10}}`))
+	assert.True(t, HasActiveGroupAccessRules())
+	assert.False(t, NeedsAccountStatsForGroupAccess())
+	assert.False(t, NeedsTopupAmountForGroupAccess())
+
+	// Validation errors.
+	for _, invalid := range []string{
+		`null`,
+		`{"a":null}`,
+		`{"a":{"enabled":true,"min_balance":1,"min_used_quota":null}}`,
+		`{"a":{"enabled":true,"min_balance":1.00000000000000001}}`,
+		`{"a":{"enabled":true,"min_balance":1e-999,"min_request_count":2}}`,
+		`{"a":{"enabled":true,"min_balance":1,"min_balnce":2}}`,
+		`{"a":{"enabled":false}," a ":{"enabled":false}}`,
+		`{"auto":{"enabled":true,"min_balance":10}}`,
+		`{"all":{"enabled":true,"min_balance":10}}`,
+		`{"claude":{"enabled":true}}`,
+		`{"claude":{"enabled":true,"min_balance":-1}}`,
+		`{"claude":{"enabled":true,"min_balance":10,"balance_operator":"lt"}}`,
+		`{"claude":{"enabled":true,"min_balance":10,"match_mode":"one"}}`,
+		`{"claude":{"enabled":true,"min_request_count":1000000001}}`,
+	} {
+		_, err := ValidateGroupAccessRulesJSON(invalid)
+		assert.Error(t, err, invalid)
+	}
+
+	rule := GroupAccessRule{Enabled: true, MinBalance: 0.07}
+	metrics := GroupAccessMetrics{QuotaPerUnit: 100, BalanceQuota: 7}
+	assert.False(t, EvaluateGroupAccess(rule, true, metrics).Allowed)
+	rule.BalanceOperator = BalanceCompareGte
+	assert.True(t, EvaluateGroupAccess(rule, true, metrics).Allowed)
+	rule.MinRequestCount = 2
+	res := EvaluateGroupAccess(rule, true, metrics)
+	require.Len(t, res.UnmetConditions, 1)
+	assert.Equal(t, GroupAccessMetricRequestCount, res.UnmetConditions[0].Metric)
+	metrics.QuotaPerUnit = 10_000_000
+	res = EvaluateGroupAccess(rule, true, metrics)
+	require.Len(t, res.UnmetConditions, 2)
+	assert.Equal(t, 0.0000007, res.UnmetConditions[0].Current)
+
+	// Evaluation boundary checks (QuotaPerUnit = 500000 => $10 = 5,000,000 quota).
+	claudeRule := rules["claude"] // gt $10, exempt_admin=true
+	proRule := rules["pro"]       // any, gte $20 OR used>=5 OR topup>=10 OR req>=3 OR aff>=1, exempt_admin=false
+
+	evalCases := []struct {
+		name        string
+		rule        GroupAccessRule
+		metrics     GroupAccessMetrics
+		wantAllowed bool
+		wantExempt  bool
+		wantUnmet   int
+	}{
+		{
+			name:        "strict gt blocks exact boundary 10.00",
+			rule:        claudeRule,
+			metrics:     GroupAccessMetrics{UserRole: common.RoleCommonUser, BalanceQuota: 5_000_000, QuotaPerUnit: 500000},
+			wantAllowed: false,
+			wantUnmet:   1,
+		},
+		{
+			name:        "strict gt allows 10.000002",
+			rule:        claudeRule,
+			metrics:     GroupAccessMetrics{UserRole: common.RoleCommonUser, BalanceQuota: 5_000_001, QuotaPerUnit: 500000},
+			wantAllowed: true,
+		},
+		{
+			name:        "exempt admin passes with zero balance",
+			rule:        claudeRule,
+			metrics:     GroupAccessMetrics{UserRole: common.RoleAdminUser, BalanceQuota: 0, QuotaPerUnit: 500000},
+			wantAllowed: true,
+			wantExempt:  true,
+		},
+		{
+			name:        "non-exempt admin blocked when all any-conditions fail",
+			rule:        proRule,
+			metrics:     GroupAccessMetrics{UserRole: common.RoleAdminUser, BalanceQuota: 9_999_999, QuotaPerUnit: 500000},
+			wantAllowed: false,
+			wantUnmet:   5,
+		},
+		{
+			name:        "gte allows exact boundary 20.00 in any mode",
+			rule:        proRule,
+			metrics:     GroupAccessMetrics{UserRole: common.RoleCommonUser, BalanceQuota: 10_000_000, QuotaPerUnit: 500000},
+			wantAllowed: true,
+		},
+		{
+			name:        "any mode passes via request count alone",
+			rule:        proRule,
+			metrics:     GroupAccessMetrics{UserRole: common.RoleCommonUser, BalanceQuota: 0, RequestCount: 3, QuotaPerUnit: 500000},
+			wantAllowed: true,
+		},
+	}
+
+	for _, tc := range evalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := EvaluateGroupAccess(tc.rule, true, tc.metrics)
+			assert.Equal(t, tc.wantAllowed, res.Allowed)
+			assert.Equal(t, tc.wantExempt, res.Exempt)
+			assert.Len(t, res.UnmetConditions, tc.wantUnmet)
+		})
+	}
+}

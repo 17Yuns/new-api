@@ -30,6 +30,8 @@ import { useForm } from 'react-hook-form'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
+import { toIntlLocale } from '@/i18n/languages'
+import { formatGroupAccessRuleSummary } from '@/lib/group-access-rule'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -46,6 +48,7 @@ const defaults = {
   TopupGroupRatio: '{"vip":1.2}',
   UserUsableGroups: '{"default":"Standard access","vip":"Premium access"}',
   GroupIcons: '{}',
+  GroupAccessRules: '{}',
   GroupGroupRatio: '{}',
   AutoGroups: '["default","vip"]',
   MaxTokenAutoGroups: 5,
@@ -59,6 +62,7 @@ const schema = z.object({
   TopupGroupRatio: z.string(),
   UserUsableGroups: z.string(),
   GroupIcons: z.string().optional(),
+  GroupAccessRules: z.string().optional(),
   GroupGroupRatio: z.string(),
   AutoGroups: z.string(),
   MaxTokenAutoGroups: positiveIntegerSchema('Enter a positive integer'),
@@ -96,6 +100,21 @@ describe('group settings workspace', () => {
       .getState()
       .setConfig({ currency: { ...DEFAULT_CURRENCY_CONFIG } })
   })
+
+  it.each(['zhCN', 'zhTW', 'en', 'fr', 'ja', 'ru', 'vi', 'invalid_locale'])(
+    'preserves single-unit precision for %s',
+    (language) => {
+      useSystemConfigStore.getState().setConfig({
+        currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'USD' },
+      })
+      const summary = formatGroupAccessRuleSummary(
+        { enabled: true, min_balance: 1.000002 },
+        toIntlLocale(language),
+        (key) => key
+      )
+      expect(summary).toMatch(/1[.,]000002/)
+    }
+  )
 
   it('requires an explicit zero to make a discount free', async () => {
     const user = userEvent.setup()
@@ -614,5 +633,102 @@ describe('group settings workspace', () => {
 
     const savedGroups = JSON.parse(onSave.mock.calls[0][0].UserGroups ?? '{}')
     expect(savedGroups.vip.auto_promote.min_used_quota).toBe(100)
+  })
+
+  it('blocks invalid rule JSON before changing modes or saving', () => {
+    render(<Fixture initial={{ GroupAccessRules: '{"vip":{"enabled":true}}' }} />)
+    expect(screen.getByRole('button', { name: 'Save group settings' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Switch to Visual' })).toBeDisabled()
+  })
+
+  it('keeps a large token threshold attached to a renamed pricing group', async () => {
+    useSystemConfigStore.getState().setConfig({
+      currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+    })
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+    await user.click(screen.getByRole('button', { name: 'Configure access rule: vip' }))
+    await user.click(screen.getByRole('switch', { name: 'Enable access rule' }))
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Minimum balance/ }), {
+      target: { value: '1500000000' },
+    })
+    await user.keyboard('{Escape}')
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Group name' })[1], {
+      target: { value: 'plus' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupAccessRules ?? '{}')).toEqual({
+      plus: expect.objectContaining({ min_balance: 3000 }),
+    })
+  })
+
+  it('configures a pricing group balance access rule with currency conversion and blocks saving without thresholds', async () => {
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7,
+      },
+    })
+
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(
+      <Fixture
+        onSave={onSave}
+        initial={{
+          GroupRatio: '{"default":1,"claude":1.2}',
+          UserUsableGroups: '{"default":"Standard","claude":"Claude"}',
+        }}
+      />
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: 'Configure access rule: claude' })
+    )
+    await user.click(screen.getByRole('switch', { name: 'Enable access rule' }))
+    expect(
+      screen.getByText(
+        'Set at least one threshold greater than 0 before saving when the access rule is enabled.'
+      )
+    ).toBeVisible()
+    await user.keyboard('{Escape}')
+    expect(
+      screen.getByRole('button', { name: 'Save group settings' })
+    ).toBeDisabled()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Configure access rule: claude' })
+    )
+    const balanceInput = screen.getByRole('spinbutton', {
+      name: 'Minimum balance (CNY)',
+    })
+    await user.clear(balanceInput)
+    await user.type(balanceInput, '70')
+    await user.click(screen.getByRole('button', { name: 'Greater than (>)' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Exempt administrators' })
+    )
+
+    await user.keyboard('{Escape}')
+    expect(screen.getByText(/Balance > ¥70/)).toBeInTheDocument()
+
+    const save = screen.getByRole('button', { name: 'Save group settings' })
+    expect(save).toBeEnabled()
+    await user.click(save)
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+
+    const savedRules = JSON.parse(
+      onSave.mock.calls[0][0].GroupAccessRules ?? '{}'
+    )
+    expect(savedRules.claude).toEqual({
+      enabled: true,
+      match_mode: 'all',
+      min_balance: 10,
+      balance_operator: 'gt',
+      exempt_admin: false,
+    })
   })
 })

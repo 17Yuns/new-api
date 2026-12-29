@@ -60,7 +60,9 @@ const PRICING_RELATED_KEYS = new Set([
   'GroupIcons',
   'GroupGroupRatio',
   'AutoGroups',
+  'MaxTokenAutoGroups',
   'group_ratio_setting.group_special_usable_group',
+  'group_ratio_setting.group_access_rules',
   'ModelRatio',
   'CompletionRatio',
   'ModelPrice',
@@ -92,6 +94,9 @@ export function useUpdateOption() {
         if (PRICING_RELATED_KEYS.has(variables.key)) {
           queryClient.invalidateQueries({ queryKey: ['pricing'] })
           queryClient.invalidateQueries({ queryKey: ['user-groups'] })
+          for (const key of ['user-models', 'token-auto-groups', 'playground-groups', 'playground-models']) {
+            queryClient.invalidateQueries({ queryKey: [key] })
+          }
         }
 
         // If updating frontend-display-related config, also refresh status

@@ -116,14 +116,19 @@ func (p *RetryParam) ResetRetryNextTry() {
 //
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
+var errAutoGroupsAllLocked = errors.New("all auto groups are locked by access rules")
+
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
 	filters := GetChannelConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
 	if param.TokenGroup == "auto" {
 		userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
-		autoGroups := GetRequestAutoGroups(param.Ctx, userGroup)
+		autoGroups, lockedOrder, _ := GetRequestAutoGroupsWithLocked(param.Ctx, userGroup)
 		if len(autoGroups) == 0 {
+			if len(lockedOrder) > 0 {
+				return nil, param.TokenGroup, errAutoGroupsAllLocked
+			}
 			return nil, param.TokenGroup, errors.New("auto groups is not enabled")
 		}
 
@@ -371,12 +376,33 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		var err error
 		var configured bool
 		channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
-		if channel == nil && err == nil {
-			groups := []string{usingGroup}
-			if usingGroup == "auto" {
-				groups = GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+		if usingGroup == "auto" && (errors.Is(err, errAutoGroupsAllLocked) || (channel == nil && err == nil)) {
+			userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+			unlocked, lockedOrder, lockedMap := GetRequestAutoGroupsWithLocked(c, userGroup)
+			if len(unlocked) > 0 && err == nil {
+				configured, err = model.IsModelConfiguredForGroups(unlocked, modelName)
 			}
-			configured, err = model.IsModelConfiguredForGroups(groups, modelName)
+			if (errors.Is(err, errAutoGroupsAllLocked) || (err == nil && !configured)) && len(lockedOrder) > 0 {
+				lockedTarget := ""
+				for _, g := range lockedOrder {
+					if ok, cfgErr := model.IsModelConfiguredForGroups([]string{g}, modelName); cfgErr == nil && ok {
+						lockedTarget = g
+						break
+					}
+				}
+				if lockedTarget == "" && errors.Is(err, errAutoGroupsAllLocked) {
+					lockedTarget = lockedOrder[0]
+				}
+				if lockedTarget != "" {
+					return nil, lockedTarget, &ChannelSelectError{
+						StatusCode: http.StatusForbidden,
+						Code:       types.ErrorCodeAccessDenied,
+						Message:    FormatGroupAccessDeniedMessage(c, lockedTarget, lockedMap[lockedTarget]),
+					}
+				}
+			}
+		} else if channel == nil && err == nil {
+			configured, err = model.IsModelConfiguredForGroups([]string{usingGroup}, modelName)
 		}
 		if err != nil {
 			showGroup := usingGroup

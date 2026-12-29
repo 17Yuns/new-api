@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowUpRight, LayoutGrid, Layers } from 'lucide-react'
+import { ArrowUpRight, LayoutGrid, Layers, Lock } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -30,8 +30,13 @@ import {
 } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
 import { UserGroupBadge } from '@/components/user-group-badge'
+import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
 import { getCurrencyLabel } from '@/lib/currency'
+import {
+  formatGroupAccessUnmetReason,
+  hasBalanceOrTopupUnmet,
+} from '@/lib/group-access-rule'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -103,7 +108,8 @@ function PricingShell(props: {
 }
 
 export function Pricing() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const userId = useAuthStore((s) => s.auth.user?.id)
   const signedIn = userId != null
   const currency = useSystemConfigStore((s) => s.config.currency)
@@ -123,6 +129,7 @@ export function Pricing() {
     userGroupDiscount,
     userGroupTopupRatio,
     usableGroup,
+    groupAccess,
     endpointMap,
     autoGroups,
     modelOrder,
@@ -178,7 +185,7 @@ export function Pricing() {
 
   const handleModelClick = useCallback((modelName: string) => {
     setSelectedModelName(modelName)
-  }, [])
+  }, [setSelectedModelName])
 
   const selectedModel = useMemo(
     () =>
@@ -487,9 +494,15 @@ export function Pricing() {
               ? `${ratioLabel} (${breakdown})`
               : ratioLabel
           }
+          const accessStatus = groupAccess?.[group]
+          const isLocked = Boolean(accessStatus && !accessStatus.allowed)
+          const lockReason = isLocked
+            ? formatGroupAccessUnmetReason(accessStatus, locale, t, signedIn)
+            : null
           const tooltipTitle = [
             description ? `${group} — ${description}` : group,
             breakdownNote,
+            lockReason ? `${t('Locked')}: ${lockReason}` : '',
           ]
             .filter(Boolean)
             .join(' · ')
@@ -505,9 +518,16 @@ export function Pricing() {
                 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors',
                 active
                   ? 'border-foreground/25 bg-background text-foreground shadow-2xs'
-                  : 'text-muted-foreground hover:border-border hover:bg-background/70 hover:text-foreground border-transparent'
+                  : 'text-muted-foreground hover:border-border hover:bg-background/70 hover:text-foreground border-transparent',
+                isLocked && !active && 'border-warning/30 bg-warning/5'
               )}
             >
+              {isLocked ? (
+                <Lock
+                  className='text-warning size-3 shrink-0'
+                  aria-hidden='true'
+                />
+              ) : null}
               {iconName ? (
                 <span className='flex size-3.5 shrink-0 items-center justify-center'>
                   {getLobeIcon(iconName, 14)}
@@ -526,6 +546,21 @@ export function Pricing() {
         })}
       </div>
     ) : null
+
+  const activeLockedGroupAccess =
+    groupFilter !== FILTER_ALL &&
+    groupAccess?.[groupFilter] &&
+    !groupAccess[groupFilter].allowed
+      ? groupAccess[groupFilter]
+      : null
+  const activeLockedGroupReason = activeLockedGroupAccess
+    ? formatGroupAccessUnmetReason(
+        activeLockedGroupAccess,
+        locale,
+        t,
+        signedIn
+      )
+    : null
 
   return (
     <PricingShell
@@ -590,6 +625,37 @@ export function Pricing() {
             groupPills={groupPills}
           />
 
+          {activeLockedGroupAccess && (
+            <div className='border-warning/35 bg-warning/10 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs'>
+              <div className='flex min-w-0 items-center gap-2'>
+                <Lock
+                  className='text-warning size-3.5 shrink-0'
+                  aria-hidden='true'
+                />
+                <span className='text-foreground font-medium'>
+                  {t('Group {{group}} is currently locked', {
+                    group: groupFilter,
+                  })}
+                </span>
+                {activeLockedGroupReason && (
+                  <span className='text-muted-foreground'>
+                    · {activeLockedGroupReason}
+                  </span>
+                )}
+              </div>
+              {signedIn &&
+                hasBalanceOrTopupUnmet(activeLockedGroupAccess) && (
+                  <Link
+                    to='/wallet'
+                    className='text-primary inline-flex shrink-0 items-center gap-1 font-medium hover:underline'
+                  >
+                    <span>{t('Top up to unlock')}</span>
+                    <ArrowUpRight className='size-3.5' aria-hidden='true' />
+                  </Link>
+                )}
+            </div>
+          )}
+
           {renderPricingContent()}
         </main>
       </div>
@@ -608,6 +674,7 @@ export function Pricing() {
           userGroupDiscount={userGroupDiscount}
           selectedGroup={groupFilter}
           usableGroup={usableGroup || {}}
+          groupAccess={groupAccess}
           endpointMap={
             (endpointMap as Record<
               string,

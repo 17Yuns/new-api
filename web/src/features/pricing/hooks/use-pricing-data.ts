@@ -29,11 +29,13 @@ export function usePricingData(enabled = true) {
   const { status } = useStatus()
   const authUserId = useAuthStore((s) => s.auth.user?.id ?? null)
   const authUserGroup = useAuthStore((s) => s.auth.user?.group ?? '')
+  const user = useAuthStore((s) => s.auth.user)
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing', authUserId ?? 'anon', authUserGroup],
+    queryKey: ['pricing', authUserId ?? 'anon', authUserGroup, user?.quota,
+      user?.used_quota, user?.request_count, user?.aff_count, user?.role],
     queryFn: async () => requireServerSuccess(await getPricing()),
-    staleTime: 60 * 1000,
+    staleTime: 0,
     enabled,
   })
 
@@ -92,8 +94,11 @@ export function usePricingData(enabled = true) {
     userGroupDiscount: data?.user_group_discount ?? 1,
     userGroupTopupRatio,
     usableGroup: data?.usable_group ?? {},
+    groupAccess: data?.group_access ?? {},
     endpointMap: data?.supported_endpoint ?? {},
-    autoGroups: data?.auto_groups ?? [],
+    autoGroups: (data?.auto_groups ?? []).filter(
+      (group) => data?.group_access?.[group]?.allowed !== false
+    ),
     modelOrder: data?.model_order,
     isLoading,
     error,

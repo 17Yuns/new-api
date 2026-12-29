@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -89,7 +90,7 @@ func getTokenRequestUserGroup(c *gin.Context) (string, error) {
 	return model.GetUserGroup(c.GetInt("id"), false)
 }
 
-func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
+func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string, existing []string) bool {
 	if len(groups) == 0 {
 		if err := token.SetAutoGroups(nil); err != nil {
 			common.ApiError(c, err)
@@ -119,6 +120,17 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 		if !service.IsUserSelectableGroup(userGroup, group) {
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
+		}
+		if !slices.Contains(existing, group) {
+			eval, accessErr := service.EvaluatePricingGroupAccessFromContext(c, group)
+			if accessErr != nil {
+				common.ApiError(c, accessErr)
+				return false
+			}
+			if !eval.Allowed {
+				common.ApiError(c, service.FormatGroupAccessDeniedWebMessage(c, group, eval))
+				return false
+			}
 		}
 	}
 
@@ -335,7 +347,7 @@ func AddToken(c *gin.Context) {
 	}
 	token.Group = strings.TrimSpace(token.Group)
 	if token.Group == "auto" {
-		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+		if !setTokenAutoGroups(c, &token, request.AutoGroups.Groups, nil) {
 			return
 		}
 	} else {
@@ -347,6 +359,15 @@ func AddToken(c *gin.Context) {
 			}
 			if !service.IsUserSelectableGroup(userGroup, token.Group) {
 				common.ApiErrorT(c, "Group {{group}} is unavailable or unauthorized", map[string]any{"group": token.Group})
+				return
+			}
+			eval, accessErr := service.EvaluatePricingGroupAccessFromContext(c, token.Group)
+			if accessErr != nil {
+				common.ApiError(c, accessErr)
+				return
+			}
+			if !eval.Allowed {
+				common.ApiError(c, service.FormatGroupAccessDeniedWebMessage(c, token.Group, eval))
 				return
 			}
 		}
@@ -482,6 +503,15 @@ func UpdateToken(c *gin.Context) {
 				common.ApiErrorT(c, "Group {{group}} is unavailable or unauthorized", map[string]any{"group": token.Group})
 				return
 			}
+			eval, accessErr := service.EvaluatePricingGroupAccessFromContext(c, token.Group)
+			if accessErr != nil {
+				common.ApiError(c, accessErr)
+				return
+			}
+			if !eval.Allowed {
+				common.ApiError(c, service.FormatGroupAccessDeniedWebMessage(c, token.Group, eval))
+				return
+			}
 		}
 		cleanToken.Group = token.Group
 		cleanToken.CrossGroupRetry = token.CrossGroupRetry
@@ -489,7 +519,8 @@ func UpdateToken(c *gin.Context) {
 			cleanToken.CrossGroupRetry = false
 			_ = cleanToken.SetAutoGroups(nil)
 		} else if request.AutoGroups.Set {
-			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
+			previousAutoGroups, _ := previous.GetAutoGroups()
+			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups, previousAutoGroups) {
 				return
 			}
 		}

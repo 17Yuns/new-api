@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
 const { useState } = await import('react')
@@ -154,6 +154,22 @@ function getCommandItem(label: string): HTMLElement {
 }
 
 describe('Auto group order editor', () => {
+  test('labels retained locked entries in custom orders', () => {
+    render(
+      <I18nextProvider i18n={i18n}>
+        <AutoGroupOrderEditor
+          mode='custom'
+          options={[{ value: 'vip', label: 'vip', locked: true, lockReason: 'Balance > $10' }]}
+          value={['vip']}
+          globalOptions={[]}
+          maxCount={2}
+          onChange={() => {}}
+        />
+      </I18nextProvider>
+    )
+    expect(screen.getByText(/Locked.*Balance/)).toBeVisible()
+  })
+
   test('enforces the limit and exposes accessible reorder controls', () => {
     const { container } = render(<Harness />)
 

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { GroupAccessEvalResult } from '@/lib/group-access-rule'
+
 // ----------------------------------------------------------------------------
 // Pricing Types
 // ----------------------------------------------------------------------------
@@ -142,6 +144,7 @@ export type PricingData = {
   user_group_discount?: number
   user_group_topup_ratio?: number
   usable_group: Record<string, { desc: string; ratio: number }>
+  group_access?: Record<string, GroupAccessEvalResult>
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_order?: ModelOrder

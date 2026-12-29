@@ -52,6 +52,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { validGroupAccessRules } from '@/lib/group-access-rule'
 
 import {
   SettingsForm,
@@ -71,6 +72,7 @@ type GroupFormValues = {
   TopupGroupRatio: string
   UserUsableGroups: string
   GroupIcons?: string
+  GroupAccessRules?: string
   GroupGroupRatio: string
   AutoGroups: string
   MaxTokenAutoGroups: number
@@ -91,11 +93,13 @@ export const GroupRatioForm = memo(function GroupRatioForm({
 }: GroupRatioFormProps) {
   const { t } = useTranslation()
   const values = useWatch({ control: form.control })
-  const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
+  const invalidRules = !validGroupAccessRules(values.GroupAccessRules ?? '{}', values.GroupRatio ?? '{}')
+  const [mode, setEditMode] = useState<'visual' | 'json'>(invalidRules ? 'json' : 'visual')
+  const editMode = invalidRules ? 'json' : mode
   const [guideOpen, setGuideOpen] = useState(false)
   const [invalidUserRows, setInvalidUserRows] = useState(false)
   const [invalidPricingRows, setInvalidPricingRows] = useState(false)
-  const invalidRows = invalidUserRows || invalidPricingRows
+  const invalidRows = invalidRules || invalidUserRows || invalidPricingRows
   const [section, setSection] = useState<GroupSettingsSection>('pricing')
 
   const handleFieldChange = useCallback(
@@ -184,6 +188,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             topupGroupRatio={values.TopupGroupRatio ?? ''}
             userUsableGroups={values.UserUsableGroups ?? ''}
             groupIcons={values.GroupIcons ?? '{}'}
+            groupAccessRules={values.GroupAccessRules ?? '{}'}
             groupGroupRatio={values.GroupGroupRatio ?? ''}
             autoGroups={values.AutoGroups ?? ''}
             maxTokenAutoGroupsField={
@@ -244,7 +249,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             }
           />
         ) : (
-          <SettingsForm onSubmit={form.handleSubmit(onSave)}>
+          <SettingsForm onSubmit={invalidRows ? (event) => event.preventDefault() : form.handleSubmit(onSave)}>
             <FormField
               control={form.control}
               name='UserGroups'
@@ -369,6 +374,37 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                       'JSON map of group → icon key (e.g. Claude.Color, OpenAI.Color) displayed in group selectors.'
                     )}
                   </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name='GroupAccessRules'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Pricing group access rules')}</FormLabel>
+                  <FormControl>
+                    <JsonCodeEditor
+                      value={field.value ?? '{}'}
+                      onChange={field.onChange}
+                      name={field.name}
+                      onBlur={field.onBlur}
+                      textareaRef={field.ref}
+                      heightClassName='h-40 min-h-40 max-h-40'
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      'JSON map of pricing group → real-time eligibility conditions (balance, cumulative spend/top-up, requests, invites) that automatically open or close access.'
+                    )}
+                  </FormDescription>
+                  {invalidRules && (
+                    <p role='alert' className='text-destructive text-xs'>
+                      {t('Invalid JSON format or values out of allowed range')}
+                    </p>
+                  )}
                   <FormMessage />
                 </FormItem>
               )}

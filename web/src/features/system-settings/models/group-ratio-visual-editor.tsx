@@ -23,6 +23,7 @@ import {
   Palette,
   RefreshCw,
   Search,
+  ShieldCheck,
   TrendingUp,
   X,
   Info,
@@ -30,7 +31,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
-import { useState, useMemo, useCallback, memo, type ReactNode } from 'react'
+import { useEffect, useState, useMemo, useCallback, memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -87,6 +88,13 @@ import { evaluateUserGroupAutoPromote } from '@/features/users/api'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import {
+  formatGroupAccessRuleSummary,
+  validAccessRule,
+  parseGroupAccessRulesMap,
+  serializeGroupAccessRule,
+  type GroupAccessRuleConfig,
+} from '@/lib/group-access-rule'
 import { handleServerError } from '@/lib/handle-server-error'
 import { getLobeIcon, getLobeIconNames } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -101,6 +109,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
+import { PricingGroupAccessRuleSheet } from './pricing-group-access-rule-sheet'
 import {
   UserGroupConfigSheet,
   type UserGroupConfigTab,
@@ -149,6 +158,7 @@ type GroupRatioVisualEditorProps = {
   topupGroupRatio: string
   userUsableGroups: string
   groupIcons?: string
+  groupAccessRules?: string
   groupGroupRatio: string
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
@@ -163,6 +173,7 @@ type GroupPricingRow = {
   ratio: string
   selectable: boolean
   description: string
+  accessRule?: GroupAccessRuleConfig
 }
 
 const POPULAR_GROUP_ICONS = [
@@ -441,14 +452,28 @@ function userGroupSignature(rows: UserGroupRow[]): string {
   )
 }
 
+function invalidPricingRows(rows: GroupPricingRow[]): boolean {
+  return (
+    rows.some(
+      (row) =>
+        !row.name.trim() ||
+        (Boolean(row.accessRule) && ['auto', 'all'].includes(row.name.trim())) ||
+        !validGroupRatio(row.ratio) ||
+        !validAccessRule(row.accessRule)
+    ) || duplicateGroupNames(rows).length > 0
+  )
+}
+
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  groupIcons: string
+  groupIcons: string,
+  groupAccessRules: string
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
   const iconMap = parseUsableMap(groupIcons)
+  const accessRuleMap = parseGroupAccessRulesMap(groupAccessRules)
   const names = Object.keys(ratioMap)
 
   return names.map((name) => ({
@@ -458,6 +483,7 @@ function buildGroupPricingRows(
     ratio: String(normalizeRatio(ratioMap[name])),
     selectable: Object.hasOwn(usableMap, name),
     description: String(usableMap[name] ?? ''),
+    accessRule: accessRuleMap[name] ? { ...accessRuleMap[name] } : undefined,
   }))
 }
 
@@ -466,9 +492,11 @@ function serializeGroupPricingRows(
   autoDescription?: string,
   autoIcon?: string
 ) {
-  const groupRatio: Record<string, number> = {}
-  const userUsableGroups: Record<string, string> = {}
-  const groupIcons: Record<string, string> = {}
+  const groupRatio: Record<string, number> = Object.create(null)
+  const userUsableGroups: Record<string, string> = Object.create(null)
+  const groupIcons: Record<string, string> = Object.create(null)
+  const groupAccessRules: Record<string, GroupAccessRuleConfig> =
+    Object.create(null)
   // Auto controls routing and is not a separately priced pool.
   if (autoDescription !== undefined) userUsableGroups.auto = autoDescription
   if (autoIcon !== undefined) groupIcons.auto = autoIcon
@@ -484,12 +512,17 @@ function serializeGroupPricingRows(
     if (icon !== '') {
       groupIcons[name] = icon
     }
+    const serializedRule = serializeGroupAccessRule(row.accessRule)
+    if (serializedRule) {
+      groupAccessRules[name] = serializedRule
+    }
   }
 
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
     GroupIcons: JSON.stringify(groupIcons, null, 2),
+    GroupAccessRules: JSON.stringify(groupAccessRules, null, 2),
   }
 }
 
@@ -503,18 +536,21 @@ function groupPricingSignature(
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
     groupIcons: parseUsableMap(serialized.GroupIcons),
+    groupAccessRules: parseGroupAccessRulesMap(serialized.GroupAccessRules),
   })
 }
 
 function sourceGroupPricingSignature(
   groupRatio: string,
   userUsableGroups: string,
-  groupIcons: string
+  groupIcons: string,
+  groupAccessRules: string
 ): string {
   return JSON.stringify({
     groupRatio: parseRatioMap(groupRatio),
     userUsableGroups: parseUsableMap(userUsableGroups),
     groupIcons: parseUsableMap(groupIcons),
+    groupAccessRules: parseGroupAccessRulesMap(groupAccessRules),
   })
 }
 
@@ -702,6 +738,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   topupGroupRatio,
   userUsableGroups,
   groupIcons = '{}',
+  groupAccessRules = '{}',
   groupGroupRatio,
   autoGroups,
   maxTokenAutoGroupsField,
@@ -821,6 +858,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
           groupIcons={groupIcons}
+          groupAccessRules={groupAccessRules}
           onChange={onChange}
           onShowDetail={setDetailGroup}
         />
@@ -1451,6 +1489,7 @@ type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
   groupIcons: string
+  groupAccessRules: string
   onChange: (field: string, value: string) => void
   onShowDetail: (name: string) => void
 }
@@ -1460,13 +1499,23 @@ function GroupPricingTable({
   groupRatio,
   userUsableGroups,
   groupIcons,
+  groupAccessRules,
   onChange,
   onShowDetail,
 }: GroupPricingTableProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  // Subscribe to currency settings so access rule summaries update live on currency change.
+  useSystemConfigStore((state) => state.config.currency)
   const [search, setSearch] = useState('')
+  const [editingRuleRowId, setEditingRuleRowId] = useState<string | null>(null)
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, groupIcons)
+    buildGroupPricingRows(
+      groupRatio,
+      userUsableGroups,
+      groupIcons,
+      groupAccessRules
+    )
   )
 
   const autoDescription = parseUsableMap(userUsableGroups).auto
@@ -1474,7 +1523,8 @@ function GroupPricingTable({
   const incomingSignature = sourceGroupPricingSignature(
     groupRatio,
     userUsableGroups,
-    groupIcons
+    groupIcons,
+    groupAccessRules
   )
   const [prevSignature, setPrevSignature] = useState(incomingSignature)
   if (prevSignature !== incomingSignature) {
@@ -1483,19 +1533,26 @@ function GroupPricingTable({
       groupPricingSignature(rows, autoDescription, autoIcon) !==
       incomingSignature
     ) {
-      setRows(buildGroupPricingRows(groupRatio, userUsableGroups, groupIcons))
+      setRows(
+        buildGroupPricingRows(
+          groupRatio,
+          userUsableGroups,
+          groupIcons,
+          groupAccessRules
+        )
+      )
     }
   }
+
+  const invalid = invalidPricingRows(rows)
+  useEffect(() => {
+    onInvalidRows?.(invalid)
+  }, [invalid, onInvalidRows])
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
       setRows(nextRows)
-      const invalid =
-        nextRows.some(
-          (row) => !row.name.trim() || !validGroupRatio(row.ratio)
-        ) || duplicateGroupNames(nextRows).length > 0
-      onInvalidRows?.(invalid)
-      if (invalid) return
+      if (invalidPricingRows(nextRows)) return
       const serialized = serializeGroupPricingRows(
         nextRows,
         autoDescription,
@@ -1504,14 +1561,15 @@ function GroupPricingTable({
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
       onChange('GroupIcons', serialized.GroupIcons)
+      onChange('GroupAccessRules', serialized.GroupAccessRules)
     },
-    [onChange, onInvalidRows, autoDescription, autoIcon]
+    [onChange, autoDescription, autoIcon]
   )
 
   const updateRow = useCallback(
     (
       id: string,
-      field: Exclude<keyof GroupPricingRow, '_id'>,
+      field: Exclude<keyof GroupPricingRow, '_id' | 'accessRule'>,
       value: string | number | boolean
     ) => {
       emitRows(
@@ -1519,6 +1577,20 @@ function GroupPricingTable({
       )
     },
     [emitRows, rows]
+  )
+
+  const updateRowAccessRule = useCallback(
+    (id: string, accessRule?: GroupAccessRuleConfig) => {
+      emitRows(
+        rows.map((row) => (row._id === id ? { ...row, accessRule } : row))
+      )
+    },
+    [emitRows, rows]
+  )
+
+  const editingRuleRow = useMemo(
+    () => rows.find((row) => row._id === editingRuleRowId) ?? null,
+    [editingRuleRowId, rows]
   )
 
   const addRow = useCallback(() => {
@@ -1603,7 +1675,7 @@ function GroupPricingTable({
             )}
           </InputGroup>
           <StaticDataTable
-            tableClassName='min-w-[880px]'
+            tableClassName='min-w-[1040px]'
             tableProps={{ 'aria-label': t('Pricing groups') }}
             data={visibleRows}
             getRowKey={(row) => row._id}
@@ -1643,6 +1715,8 @@ function GroupPricingTable({
                     }
                     aria-invalid={
                       !row.name.trim() ||
+                      (Boolean(row.accessRule) &&
+                        ['auto', 'all'].includes(row.name.trim())) ||
                       duplicateNames.includes(row.name.trim())
                     }
                   />
@@ -1693,6 +1767,58 @@ function GroupPricingTable({
                     />
                   </div>
                 ),
+              },
+              {
+                id: 'access-rule',
+                header: t('Access rule'),
+                className: 'min-w-44',
+                cell: (row) => {
+                  const summary = formatGroupAccessRuleSummary(
+                    row.accessRule,
+                    locale,
+                    t
+                  )
+                  const missingThreshold = !validAccessRule(row.accessRule)
+                  return (
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      aria-label={`${t('Configure access rule')}: ${row.name || t('Group name')}`}
+                      onClick={() => setEditingRuleRowId(row._id)}
+                      className={cn(
+                        'h-9 w-full justify-between gap-1.5 px-2.5 font-normal shadow-none',
+                        missingThreshold && 'border-warning text-warning'
+                      )}
+                    >
+                      <span className='flex min-w-0 items-center gap-1.5'>
+                        <ShieldCheck
+                          className={cn(
+                            'size-3.5 shrink-0',
+                            summary
+                              ? 'text-primary'
+                              : 'text-muted-foreground/70'
+                          )}
+                          aria-hidden='true'
+                        />
+                        <span
+                          className={cn(
+                            'truncate text-xs',
+                            summary
+                              ? 'text-foreground font-medium'
+                              : 'text-muted-foreground'
+                          )}
+                        >
+                          {summary ?? t('Unrestricted')}
+                        </span>
+                      </span>
+                      <ChevronDown
+                        className='text-muted-foreground/60 size-3 shrink-0'
+                        aria-hidden='true'
+                      />
+                    </Button>
+                  )
+                },
               },
               {
                 id: 'description',
@@ -1751,6 +1877,18 @@ function GroupPricingTable({
               })}
             </p>
           )}
+
+          <PricingGroupAccessRuleSheet
+            open={editingRuleRow !== null}
+            onOpenChange={(open) => {
+              if (!open) setEditingRuleRowId(null)
+            }}
+            groupName={editingRuleRow?.name ?? ''}
+            rule={editingRuleRow?.accessRule}
+            onChange={(next) => {
+              if (editingRuleRow) updateRowAccessRule(editingRuleRow._id, next)
+            }}
+          />
         </div>
       </CardContent>
     </Card>

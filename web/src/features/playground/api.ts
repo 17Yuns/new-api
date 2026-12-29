@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, type UserGroupInfo } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { API_ENDPOINTS } from './constants'
@@ -73,10 +73,7 @@ export async function getUserGroups(): Promise<GroupOption[]> {
     return []
   }
 
-  const groupData = data.data as Record<
-    string,
-    { desc: string; ratio: number | string }
-  >
+  const groupData = data.data as Record<string, UserGroupInfo>
 
   // label is for button display (name only); desc is for dropdown content
   return Object.entries(groupData).map(([group, info]) => ({
@@ -84,5 +81,7 @@ export async function getUserGroups(): Promise<GroupOption[]> {
     value: group,
     ratio: info.ratio,
     desc: info.desc,
+    locked: Boolean(info.locked),
+    accessStatus: info.access_status,
   }))
 }

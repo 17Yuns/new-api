@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type {
+  GroupAccessEvalResult,
+  GroupAccessRuleConfig,
+} from '@/lib/group-access-rule'
 import { api } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -59,10 +63,20 @@ export async function getUserModels(group?: string): Promise<{
   return res.data
 }
 
+export type UserGroupInfo = {
+  desc: string
+  ratio: number | string
+  icon?: string
+  locked?: boolean
+  access_rule?: GroupAccessRuleConfig
+  access_status?: GroupAccessEvalResult
+}
+
 export async function getUserGroups(): Promise<{
   success: boolean
   message?: string
-  data?: Record<string, { desc: string; ratio: number | string; icon?: string }>
+  default_group?: string
+  data?: Record<string, UserGroupInfo>
 }> {
   const res = await api.get('/api/user/self/groups')
   return res.data

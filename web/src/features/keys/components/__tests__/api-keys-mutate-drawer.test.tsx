@@ -86,14 +86,14 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(models: string[] = []): Promise<void> {
+async function renderCreateDrawer(models: string[] = [], locked = false): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   const freshAt = Date.now() + 60_000
   queryClient.setQueryData(
     ['status'],
-    { default_use_auto_group: true },
+    { default_use_auto_group: !locked },
     { updatedAt: freshAt }
   )
   queryClient.setQueryData(
@@ -107,7 +107,7 @@ async function renderCreateDrawer(models: string[] = []): Promise<void> {
       success: true,
       data: {
         auto: { desc: 'Automatic routing', ratio: 'auto' },
-        default: { desc: 'Standard access', ratio: 1 },
+        default: { desc: 'Standard access', ratio: 1, locked },
         vip: { desc: 'Priority access', ratio: 2 },
       },
     },
@@ -206,6 +206,17 @@ afterEach(() => {
 })
 
 describe('API keys mutate drawer Auto group integration', () => {
+  test('skips a locked default on create and stops when all groups lock', async () => {
+    installApiFixtures([])
+    await renderCreateDrawer([], true)
+    expect(getControlByLabel('Group')).toHaveTextContent('vip')
+    renderedDrawer?.queryClient.setQueryData(['user-groups'], {
+      success: true,
+      data: { vip: { ratio: 2, locked: true } },
+    })
+    await waitFor(() => expect(findButton('Save changes', true)).toBeDisabled())
+  })
+
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)

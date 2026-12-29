@@ -46,15 +46,11 @@ export function getGroupFallback(
   groups: GroupOption[],
   currentGroup: string
 ): string | null {
-  const hasCurrentGroup = groups.some((group) => group.value === currentGroup)
-
-  if (hasCurrentGroup || groups.length === 0) {
-    return null
-  }
-
-  return (
-    groups.find((group) => group.value === 'default')?.value ?? groups[0].value
-  )
+  const available = groups.filter((g) => !g.locked)
+  if (available.some((g) => g.value === currentGroup)) return null
+  const next = available.find((g) => g.value === 'default') ??
+    available.find((g) => g.value !== 'auto') ?? available[0]
+  return next?.value ?? (currentGroup ? '' : null)
 }
 
 export function getOptionLoadErrorMessage(

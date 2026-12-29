@@ -109,27 +109,48 @@ func GetUserGroups(c *gin.Context) {
 	userGroup := ""
 	// /api/user/groups is public, so anonymous requests have no user id and use the public groups
 	if userId := c.GetInt("id"); userId > 0 {
-		userGroup, _ = model.GetUserGroup(userId, false)
+		var err error
+		userGroup, err = model.GetUserGroup(userId, false)
+		if err != nil {
+			common.ApiErrorT(c, "Unable to load groups")
+			return
+		}
 	}
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
 	groupIcons := setting.GetGroupIconsCopy()
-	for groupName := range ratio_setting.GetGroupRatioCopy() {
-		// UserUsableGroups contains the pricing groups that the user can use
-		if desc, ok := userUsableGroups[groupName]; ok {
-			resolved := ratio_setting.ResolveGroupRatio(userGroup, groupName)
-			entry := map[string]any{
-				"ratio":               resolved.EffectiveRatio,
-				"base_ratio":          resolved.PricingGroupRatio,
-				"user_discount_ratio": resolved.UserGroupDiscount,
-				"is_override":         resolved.HasSpecialRatio,
-				"ratio_mode":          resolved.Mode,
-				"desc":                desc,
-			}
-			if icon := groupIcons[groupName]; icon != "" {
-				entry["icon"] = icon
-			}
-			usableGroups[groupName] = entry
+	groupRatios := ratio_setting.GetGroupRatioCopy()
+	visiblePricingGroups := make([]string, 0, len(groupRatios))
+	for groupName := range groupRatios {
+		if _, ok := userUsableGroups[groupName]; ok {
+			visiblePricingGroups = append(visiblePricingGroups, groupName)
 		}
+	}
+	accessMap, accessErr := service.EvaluatePricingGroupsAccessFromContext(c, visiblePricingGroups)
+	if accessErr != nil {
+		common.SysError(common.LogText("failed to evaluate group access rules in GetUserGroups: %v", accessErr))
+		common.ApiErrorT(c, "Unable to load groups")
+		return
+	}
+	for _, groupName := range visiblePricingGroups {
+		desc := userUsableGroups[groupName]
+		resolved := ratio_setting.ResolveGroupRatio(userGroup, groupName)
+		entry := map[string]any{
+			"ratio":               resolved.EffectiveRatio,
+			"base_ratio":          resolved.PricingGroupRatio,
+			"user_discount_ratio": resolved.UserGroupDiscount,
+			"is_override":         resolved.HasSpecialRatio,
+			"ratio_mode":          resolved.Mode,
+			"desc":                desc,
+		}
+		if icon := groupIcons[groupName]; icon != "" {
+			entry["icon"] = icon
+		}
+		if eval, hasRule := accessMap[groupName]; hasRule && eval.Rule != nil {
+			entry["locked"] = !eval.Allowed
+			entry["access_rule"] = eval.Rule
+			entry["access_status"] = eval
+		}
+		usableGroups[groupName] = entry
 	}
 	if _, ok := userUsableGroups["auto"]; ok {
 		entry := map[string]any{
@@ -139,11 +160,20 @@ func GetUserGroups(c *gin.Context) {
 		if icon := groupIcons["auto"]; icon != "" {
 			entry["icon"] = icon
 		}
+		auto := service.GetUserAutoGroup(userGroup)
+		if !slices.ContainsFunc(auto, func(name string) bool {
+			eval, found := accessMap[name]
+			return !found || eval.Allowed
+		}) {
+			entry["locked"] = true
+		}
 		usableGroups["auto"] = entry
 	}
+	defaultGroup, _ := service.ResolveDefaultPricingGroup(userGroup)
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    usableGroups,
+		"default_group": defaultGroup,
+		"success":       true,
+		"message":       "",
+		"data":          usableGroups,
 	})
 }

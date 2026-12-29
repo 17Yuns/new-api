@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 let shouldReduceMotion = false
 const reducedMotionMediaQuery = window.matchMedia('(prefers-reduced-motion)')
@@ -260,5 +260,44 @@ describe('API key group combobox Auto effect', () => {
     expect(
       openaiOption.querySelector('[data-slot="group-option-logo"]')
     ).not.toBeNull()
+  })
+
+  test('displays locked groups with their requirement and blocks selecting them', () => {
+    const onValueChange = vi.fn()
+    const lockedOptions = [
+      {
+        value: 'default',
+        label: 'default',
+        desc: 'Default pool',
+        ratio: 1,
+      },
+      {
+        value: 'claude',
+        label: 'claude',
+        desc: 'Claude pool',
+        ratio: 1.2,
+        locked: true,
+        lockReason: 'Balance > $10 (current $5)',
+      },
+    ]
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ApiKeyGroupCombobox
+          options={lockedOptions}
+          value='default'
+          onValueChange={onValueChange}
+        />
+      </I18nextProvider>
+    )
+
+    fireEvent.click(getTrigger())
+    expect(screen.getByText('Locked')).toBeInTheDocument()
+    expect(screen.getByText('Balance > $10 (current $5)')).toBeInTheDocument()
+
+    const lockedItem = getCommandItem('Balance > $10 (current $5)')
+    expect(lockedItem).toHaveAttribute('data-locked', 'true')
+    fireEvent.click(lockedItem)
+    expect(onValueChange).not.toHaveBeenCalled()
   })
 })
