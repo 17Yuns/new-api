@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { EmptyState as SharedEmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
 
 export interface EmptyStateProps {
@@ -32,34 +33,31 @@ export function EmptyState(props: EmptyStateProps) {
   const hasSearch = Boolean(props.searchQuery?.trim())
 
   return (
-    <div className='border-border/75 bg-card/50 flex min-h-[300px] flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-12 text-center'>
-      <div className='bg-muted/60 text-muted-foreground/70 mb-3 flex size-12 items-center justify-center rounded-2xl'>
-        <Search className='size-5' />
-      </div>
-
-      <h3 className='text-foreground mb-1 text-base font-semibold'>
-        {t('No models found')}
-      </h3>
-
-      <p className='text-muted-foreground mb-5 max-w-sm text-sm'>
-        {hasSearch
+    <SharedEmptyState
+      icon={Search}
+      bordered
+      className='border-border/80 bg-card/60 rounded-xl border-dashed'
+      title={t('No models found')}
+      description={
+        hasSearch
           ? t(
               'No results for "{{query}}". Try adjusting your search or filters.',
               { query: props.searchQuery }
             )
-          : t('No models match your current filters.')}
-      </p>
-
-      {(props.hasActiveFilters || hasSearch) && (
-        <Button
-          variant='outline'
-          size='sm'
-          className='rounded-lg'
-          onClick={props.onClearFilters}
-        >
-          {t('Clear all filters')}
-        </Button>
-      )}
-    </div>
+          : t('No models match your current filters.')
+      }
+      action={
+        props.hasActiveFilters || hasSearch ? (
+          <Button
+            variant='outline'
+            size='sm'
+            className='rounded-lg'
+            onClick={props.onClearFilters}
+          >
+            {t('Clear all filters')}
+          </Button>
+        ) : undefined
+      }
+    />
   )
 }

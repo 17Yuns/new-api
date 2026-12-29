@@ -99,6 +99,7 @@ type DynamicPricingBreakdownProps = {
     | 'priceRate'
     | 'usdExchangeRate'
     | 'groupRatioMultiplier'
+    | 'displayCurrency'
   > & {
     tokenUnit?: DynamicPriceOptions['tokenUnit']
   }
@@ -226,6 +227,7 @@ function formatBreakdownPrice(
     priceRate: taskPriceOptions?.priceRate,
     usdExchangeRate: taskPriceOptions?.usdExchangeRate,
     groupRatioMultiplier: taskPriceOptions?.groupRatioMultiplier,
+    displayCurrency: taskPriceOptions?.displayCurrency,
   }
   const amount =
     field.labelKind === 'schema' ||

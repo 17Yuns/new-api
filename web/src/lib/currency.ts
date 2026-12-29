@@ -85,6 +85,8 @@ import {
   type CurrencyDisplayType,
 } from '@/stores/system-config-store'
 
+export type BillingCurrencyType = 'USD' | 'CNY' | 'CUSTOM'
+
 export interface CurrencyFormatOptions {
   /** Fraction digits to use when |value| >= 1 */
   digitsLarge?: number
@@ -103,11 +105,13 @@ export interface CurrencyFormatOptions {
   showSymbol?: boolean
   /** Locale used for number formatting (defaults to the runtime locale) */
   locale?: Intl.LocalesArgument | undefined
+  /** Optional display currency override for billing previews without mutating global config */
+  currencyDisplayType?: BillingCurrencyType
 }
 
 type ResolvedCurrencyFormatOptions = Omit<
   Required<CurrencyFormatOptions>,
-  'locale'
+  'locale' | 'currencyDisplayType'
 > & {
   locale: Intl.LocalesArgument | undefined
 }
@@ -215,17 +219,19 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
   }
 }
 
-function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
-  const meta = getDisplayMeta(config)
-  if (meta.kind === 'tokens') {
-    return {
-      kind: 'currency',
-      symbol: '$',
-      currencyCode: 'USD',
-      exchangeRate: 1,
-    }
-  }
-  return meta
+export function resolveBillingCurrencyType(
+  type: CurrencyDisplayType
+): BillingCurrencyType {
+  return type === 'TOKENS' ? 'USD' : type
+}
+
+function getBillingDisplayMeta(
+  config: CurrencyConfig,
+  displayTypeOverride?: BillingCurrencyType
+): DisplayMeta {
+  const effectiveType =
+    displayTypeOverride ?? resolveBillingCurrencyType(config.quotaDisplayType)
+  return getDisplayMeta({ ...config, quotaDisplayType: effectiveType })
 }
 
 function mergeOptions(
@@ -475,7 +481,7 @@ export function formatBillingCurrencyFromUSD(
   if (amountUSD == null || Number.isNaN(amountUSD)) return '-'
 
   const { config } = getCurrencyDisplay()
-  const meta = getBillingDisplayMeta(config)
+  const meta = getBillingDisplayMeta(config, options?.currencyDisplayType)
   const merged = mergeOptions(options)
   const value =
     meta.kind === 'currency' || meta.kind === 'custom'
@@ -555,6 +561,24 @@ export function getCurrencyLabel(): string {
       return 'CNY'
     case 'CUSTOM':
       return meta.kind === 'custom' ? meta.symbol : 'Custom'
+    case 'USD':
+    default:
+      return 'USD'
+  }
+}
+
+export function getBillingCurrencyLabel(
+  displayTypeOverride?: BillingCurrencyType
+): string {
+  const { config } = getCurrencyDisplay()
+  const effectiveType =
+    displayTypeOverride ?? resolveBillingCurrencyType(config.quotaDisplayType)
+
+  switch (effectiveType) {
+    case 'CNY':
+      return 'CNY'
+    case 'CUSTOM':
+      return config.customCurrencySymbol || 'Custom'
     case 'USD':
     default:
       return 'USD'

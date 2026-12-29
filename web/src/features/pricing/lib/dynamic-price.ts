@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  type BillingCurrencyType,
+} from '@/lib/currency'
 
 import { TOKEN_UNIT_DIVISORS } from '../constants'
 import type {
@@ -61,6 +64,7 @@ export type DynamicPriceOptions = {
   groupRatioMultiplier?: number
   usageSchema?: BillingUsageSchema
   now?: Date
+  displayCurrency?: BillingCurrencyType
 }
 
 export type DynamicPriceLabelKind = 'i18n' | 'schema'
@@ -227,6 +231,7 @@ export function formatDynamicUnitPrice(
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
+    currencyDisplayType: options.displayCurrency,
   })
 }
 
@@ -250,6 +255,7 @@ export function formatTaskUsageUnitPrice(
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
+    currencyDisplayType: options.displayCurrency,
   })
 }
 

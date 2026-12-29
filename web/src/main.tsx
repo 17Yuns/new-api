@@ -22,6 +22,7 @@ import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 
 import { installBuildMetadata } from '@/lib/build-metadata'
+import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
@@ -31,7 +32,7 @@ import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
+import i18n from './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 
@@ -71,16 +72,25 @@ if (!rootElement) {
 ;(function initSystemBranding() {
   try {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
-    const apply = (name: string) => {
-      document.title = name
+    let rawSystemName = ''
+    const apply = (name?: string) => {
+      if (typeof name === 'string') {
+        rawSystemName = name
+      }
+      const resolvedName =
+        rawSystemName && rawSystemName !== DEFAULT_SYSTEM_NAME
+          ? rawSystemName
+          : i18n.t('PurplePolaris')
+      document.title = resolvedName
       const metaTitle = document.querySelector(
         'meta[name="title"]'
       ) as HTMLMetaElement | null
-      if (metaTitle) metaTitle.setAttribute('content', name)
+      if (metaTitle) metaTitle.setAttribute('content', resolvedName)
     }
+    i18n.on('languageChanged', () => apply())
     // Cache-first
     const cached = readCachedStatus()
-    if (cached?.system_name) apply(cached.system_name as string)
+    apply(typeof cached?.system_name === 'string' ? cached.system_name : '')
     if (cached?.logo) applyFaviconToDom(cached.logo as string)
 
     // Background refresh through the shared cache. This primes ['status']
@@ -90,7 +100,7 @@ if (!rootElement) {
     queryClient
       .ensureQueryData(statusQueryOptions)
       .then((s) => {
-        if (s?.system_name) apply(s.system_name as string)
+        apply(typeof s?.system_name === 'string' ? s.system_name : '')
         if (s?.logo) applyFaviconToDom(s.logo as string)
       })
       .catch(() => {

@@ -26,7 +26,6 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { Button } from '@/components/ui/button'
 import { SidebarTrigger } from '@/components/ui/sidebar'
-import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
@@ -101,7 +100,6 @@ export function AppHeader({
             {t('{{brand}} Console', { brand: brandName })}
           </span>
         </Link>
-        <SystemUpdateAction presentation='version' />
         {leftContent ? (
           <div className='ms-1 flex items-center'>{leftContent}</div>
         ) : null}

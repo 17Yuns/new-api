@@ -79,11 +79,15 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Model Square'), href: '/pricing', requiresAuth })
   }
 
-  // Rankings
+  // Rankings (shown only when signed in)
   const rankings = modules?.rankings
-  if (rankings && typeof rankings === 'object' && rankings.enabled) {
-    const requiresAuth = rankings.requireAuth && !isAuthed
-    links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
+  if (
+    isAuthed &&
+    rankings &&
+    typeof rankings === 'object' &&
+    rankings.enabled
+  ) {
+    links.push({ title: t('Rankings'), href: '/rankings' })
   }
 
   // Docs (supports external links)

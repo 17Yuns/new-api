@@ -19,10 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 
-import { VIEW_MODES, type ViewMode } from '../constants'
-
 export interface LoadingSkeletonProps {
-  viewMode?: ViewMode
   compact?: boolean
 }
 
@@ -32,120 +29,88 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
       {props.compact ? (
         <Skeleton className='h-4 w-80 max-w-full' />
       ) : (
-        <div className='mx-auto flex max-w-3xl flex-col items-center pt-4 pb-2 sm:pt-8'>
+        <div className='mx-auto flex max-w-3xl flex-col items-center pt-4 pb-3 sm:pt-8 sm:pb-5'>
+          <Skeleton className='mb-4 h-6 w-52 rounded-full' />
           <Skeleton className='h-10 w-48 max-w-full sm:h-12 sm:w-64' />
-          <Skeleton className='mt-3 h-5 w-56 max-w-full' />
-          <Skeleton className='mt-2 h-4 w-full max-w-xl' />
-          <Skeleton className='mt-5 h-9 w-full max-w-xl rounded-xl' />
+          <Skeleton className='mt-3 h-4 w-full max-w-xl' />
+          <Skeleton className='mt-6 h-10.5 w-full max-w-xl rounded-xl' />
         </div>
       )}
 
-      <div className='overflow-hidden rounded-2xl border'>
+      <div className='border-border/80 bg-card overflow-hidden rounded-xl border'>
         <div className='flex flex-wrap items-center justify-between gap-3 p-3'>
           <div className='flex flex-wrap gap-1.5'>
             {Array.from({ length: 5 }, (_, index) => (
-              <Skeleton key={index} className='h-7 w-24 rounded-lg' />
+              <Skeleton key={index} className='h-7 w-24 rounded-md' />
             ))}
           </div>
           <div className='flex flex-wrap gap-2'>
             <Skeleton className='h-8 w-28 rounded-lg' />
             <Skeleton className='h-8 w-20 rounded-lg' />
             <Skeleton className='h-8 w-24 rounded-lg' />
-            <Skeleton className='h-8 w-16 rounded-lg' />
           </div>
         </div>
-        <div className='bg-muted/20 flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2'>
-          <div className='flex flex-wrap items-center gap-2'>
-            <Skeleton className='h-7 w-16 rounded-lg' />
-            <Skeleton className='h-7 w-20 rounded-lg' />
-            <Skeleton className='h-7 w-24 rounded-lg' />
-            <Skeleton className='h-7 w-20 rounded-lg' />
+        <div className='border-border/55 flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5'>
+          <div className='flex flex-wrap items-center gap-1.5'>
+            <Skeleton className='h-7 w-20 rounded-md' />
+            <Skeleton className='h-7 w-24 rounded-md' />
+            <Skeleton className='h-7 w-20 rounded-md' />
           </div>
-          <Skeleton className='h-4 w-16' />
+          <div className='flex items-center gap-2'>
+            <Skeleton className='h-8 w-16 rounded-lg' />
+            <Skeleton className='h-4 w-16' />
+          </div>
         </div>
       </div>
 
-      {props.viewMode === VIEW_MODES.TABLE ? (
-        <div className='bg-card overflow-hidden rounded-2xl border'>
-          <div className='bg-muted/35 flex items-center gap-4 border-b px-4 py-2.5'>
-            <Skeleton className='h-3.5 w-24' />
-            <div className='flex-1' />
-            <Skeleton className='h-3.5 w-20' />
-            <Skeleton className='h-3.5 w-20' />
-            <Skeleton className='h-3.5 w-16' />
-            <Skeleton className='h-3.5 w-28' />
-          </div>
-          {Array.from({ length: 10 }, (_, index) => (
-            <div
-              key={index}
-              className='flex items-center gap-4 border-b px-4 py-3 last:border-0'
-            >
-              <Skeleton className='size-8 shrink-0 rounded-lg' />
-              <div className='flex min-w-0 flex-1 flex-col gap-1.5'>
-                <Skeleton className='h-4 w-44 max-w-full' />
-                <Skeleton className='h-3 w-64 max-w-full' />
+      <div className='grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3'>
+        {Array.from({ length: 6 }, (_, index) => (
+          <Card key={index} className='gap-3 rounded-2xl'>
+            <CardHeader className='flex flex-row gap-3.5 px-5 pt-4.5 pb-0'>
+              <Skeleton className='size-11 shrink-0 rounded-xl' />
+              <div className='flex min-w-0 flex-1 flex-col gap-2'>
+                <Skeleton className='h-5 w-40 max-w-full' />
+                <Skeleton className='h-3 w-20' />
               </div>
-              <Skeleton className='h-4 w-20' />
-              <Skeleton className='h-4 w-20' />
-              <Skeleton className='h-4 w-16' />
-              <Skeleton className='h-5 w-28 rounded-md' />
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className='grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3'>
-          {Array.from({ length: 6 }, (_, index) => (
-            <Card key={index} className='gap-3 rounded-2xl'>
-              <CardHeader className='flex flex-row gap-3 pb-0'>
-                <Skeleton className='size-10 shrink-0 rounded-xl' />
-                <div className='flex min-w-0 flex-1 flex-col gap-2'>
-                  <Skeleton className='h-5 w-40 max-w-full' />
-                  <Skeleton className='h-3 w-20' />
+              <Skeleton className='size-7 shrink-0 rounded-lg' />
+            </CardHeader>
+            <CardContent className='flex flex-1 flex-col gap-3 px-5'>
+              <div className='flex flex-col gap-1.5'>
+                <Skeleton className='h-3.5 w-full' />
+                <Skeleton className='h-3.5 w-4/5' />
+              </div>
+              <div className='bg-muted/35 mt-auto flex flex-col gap-2.5 rounded-xl p-3.5'>
+                <Skeleton className='h-3.5 w-16' />
+                <div className='grid grid-cols-3 gap-3'>
+                  <Skeleton className='h-10' />
+                  <Skeleton className='h-10' />
+                  <Skeleton className='h-10' />
                 </div>
-                <Skeleton className='size-7 shrink-0 rounded-lg' />
-              </CardHeader>
-              <CardContent className='flex flex-1 flex-col gap-3'>
-                <div className='flex flex-col gap-1.5'>
-                  <Skeleton className='h-3.5 w-full' />
-                  <Skeleton className='h-3.5 w-4/5' />
-                </div>
-                <div className='bg-muted/25 mt-auto flex flex-col gap-2 rounded-xl border p-3'>
-                  <Skeleton className='h-3.5 w-16' />
-                  <div className='grid grid-cols-3 gap-3'>
-                    <Skeleton className='h-9' />
-                    <Skeleton className='h-9' />
-                    <Skeleton className='h-9' />
-                  </div>
-                </div>
-                <div className='grid grid-cols-2 gap-3'>
-                  <Skeleton className='h-5 w-28 max-w-full' />
-                  <Skeleton className='h-5 w-28 max-w-full' />
-                </div>
-              </CardContent>
-              <CardFooter className='border-0 bg-transparent pt-0'>
-                <div className='border-border/60 flex w-full items-center justify-between gap-3 border-t pt-2.5'>
-                  <div className='flex items-start gap-5'>
-                    <div className='flex w-24 shrink-0 flex-col gap-1'>
-                      <Skeleton className='h-4 w-10' />
-                      <div className='flex h-3 items-center justify-between'>
-                        {Array.from({ length: 24 }, (_, bar) => (
-                          <Skeleton
-                            key={bar}
-                            className='h-full w-[3px] rounded-xs'
-                          />
-                        ))}
-                      </div>
+              </div>
+            </CardContent>
+            <CardFooter className='border-0 bg-transparent px-5 pt-0'>
+              <div className='border-border/50 flex w-full items-center justify-between gap-3 border-t pt-3'>
+                <div className='flex items-start gap-5'>
+                  <div className='flex w-24 shrink-0 flex-col gap-1.5'>
+                    <Skeleton className='h-3.5 w-10' />
+                    <div className='flex h-1.5 items-center justify-between'>
+                      {Array.from({ length: 24 }, (_, bar) => (
+                        <Skeleton
+                          key={bar}
+                          className='h-full w-[3px] rounded-[1px]'
+                        />
+                      ))}
                     </div>
-                    <Skeleton className='h-8 w-6' />
-                    <Skeleton className='h-8 w-8' />
                   </div>
-                  <Skeleton className='h-7 w-12 rounded-lg' />
+                  <Skeleton className='h-8 w-6' />
+                  <Skeleton className='h-8 w-8' />
                 </div>
-              </CardFooter>
-            </Card>
-          ))}
-        </div>
-      )}
+                <Skeleton className='h-7 w-12 rounded-lg' />
+              </div>
+            </CardFooter>
+          </Card>
+        ))}
+      </div>
     </div>
   )
 }

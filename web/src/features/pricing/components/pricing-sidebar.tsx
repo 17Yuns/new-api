@@ -99,9 +99,10 @@ function FilterChip(props: {
       onClick={props.onClick}
       aria-pressed={props.active}
       className={cn(
-        'h-auto max-w-full gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors',
-        props.active &&
-          'border-foreground/30 bg-foreground text-background hover:bg-foreground/90'
+        'border-border/70 h-auto max-w-full gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+        props.active
+          ? 'border-foreground/30 bg-foreground text-background hover:bg-foreground/90'
+          : 'bg-background hover:bg-muted/50 text-foreground/85'
       )}
       title={props.option.label}
     >
@@ -112,10 +113,10 @@ function FilterChip(props: {
       {(props.option.suffix || props.option.count != null) && (
         <span
           className={cn(
-            'rounded-md px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums',
+            'rounded px-1 py-0.5 font-mono text-[10.5px] leading-none tabular-nums',
             props.active
               ? 'bg-background/20 text-background'
-              : 'bg-muted text-muted-foreground'
+              : 'bg-muted/70 text-muted-foreground'
           )}
         >
           {props.option.suffix ?? props.option.count}
@@ -129,10 +130,10 @@ function FilterSection(props: FilterSectionProps) {
   return (
     <Collapsible
       defaultOpen
-      className='border-border/70 border-b pb-3 last:border-b-0'
+      className='border-border/60 border-b pb-3.5 last:border-b-0'
     >
       <CollapsibleTrigger className='group flex w-full items-center justify-between py-2.5 text-left'>
-        <span className='text-foreground text-sm font-semibold'>
+        <span className='text-foreground text-[13px] font-semibold'>
           {props.title}
         </span>
         <ChevronDown className='text-muted-foreground size-4 transition-transform group-data-[panel-open]:rotate-180' />

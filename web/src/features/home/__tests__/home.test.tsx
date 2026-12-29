@@ -115,6 +115,9 @@ describe('Home page', () => {
 
     // Unauthenticated header shows sign-in/sign-up capsule and closing CTA banner
     expect(screen.getByText('Sign in / Sign up')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: 'Rankings' })
+    ).not.toBeInTheDocument()
     expect(document.querySelector('#closingCta')).not.toBeNull()
 
     // Dynamic window.location.origin is reflected in onboarding & code card
@@ -210,6 +213,9 @@ describe('Home page', () => {
     })
 
     expect(screen.queryByText('Sign in / Sign up')).not.toBeInTheDocument()
+    expect(
+      screen.getAllByRole('link', { name: 'Rankings' }).length
+    ).toBeGreaterThan(0)
     expect(screen.getByText('A')).toBeInTheDocument()
     expect(document.querySelector('#closingCta')).toBeNull()
   })

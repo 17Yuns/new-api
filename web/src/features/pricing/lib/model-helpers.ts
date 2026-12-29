@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { resolveModelProvider } from '@/lib/model-provider'
+
 import { EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPE_VALUES } from '../constants'
 import type { PricingModel } from '../types'
 
@@ -60,9 +62,10 @@ export type DisplayGroupSelection = {
 /**
  * Resolve both the effective pricing group and its multiplier for summary prices.
  *
- * When no specific group is selected, selects the lowest effective ratio among
- * the model's enabled groups (falling back to the user's group discount for
- * wildcard "all" or unmapped groups).
+ * When a specific group filter is active and enabled on the model, applies that
+ * group's effective ratio. Otherwise ("All Groups"), keeps the model's base
+ * price (applying only the signed-in user's membership discount if present) so
+ * channel group multipliers are only applied after choosing a group.
  */
 export function getDisplayGroupSelection(
   model: PricingModel,
@@ -91,42 +94,15 @@ export function getDisplayGroupSelection(
     }
   }
 
-  if (modelEnableGroups.length === 0) {
-    return { group: null, ratio: fallbackRatio }
-  }
-
-  let bestGroup: string | null = null
-  let minRatio = Number.POSITIVE_INFINITY
-
-  const candidateGroups = modelEnableGroups.includes('all')
-    ? Object.keys(groupRatio)
-    : modelEnableGroups
-
-  for (const group of candidateGroups) {
-    const ratio = groupRatio[group]
-    if (
-      typeof ratio === 'number' &&
-      Number.isFinite(ratio) &&
-      ratio < minRatio
-    ) {
-      minRatio = ratio
-      bestGroup = group
-    }
-  }
-
-  if (minRatio === Number.POSITIVE_INFINITY) {
-    return { group: null, ratio: fallbackRatio }
-  }
-
-  return { group: bestGroup, ratio: minRatio }
+  return { group: null, ratio: fallbackRatio }
 }
 
 /**
- * Resolve the group ratio used by model square summary prices.
+ * Resolve the multiplier used by model square summary prices.
  *
- * When no specific group is selected, the model square shows the best price
- * available to the viewer. When a group filter is active, it shows that
- * group's price instead.
+ * When no specific group is selected, returns the base multiplier (or the
+ * signed-in user's discount ratio). When a group filter is active, returns
+ * that group's effective ratio.
  */
 export function getDisplayGroupRatio(
   model: PricingModel,
@@ -222,6 +198,21 @@ export function formatRatioBreakdown(params: {
  */
 export function replaceModelInPath(path: string, modelName: string): string {
   return path.replaceAll('{model}', modelName)
+}
+
+/**
+ * Resolve the Lobe icon identifier for a pricing group, checking admin-configured
+ * group icons first and falling back to provider inference from the group name.
+ */
+export function resolveGroupIconName(
+  group: string,
+  groupIcons?: Record<string, string>
+): string | undefined {
+  const configured = groupIcons?.[group]?.trim()
+  if (configured) return configured
+  const matched = resolveModelProvider(`${group}/`)
+  if (matched?.icon) return matched.icon
+  return resolveModelProvider(group)?.icon
 }
 
 /**

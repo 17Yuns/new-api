@@ -20,9 +20,11 @@ import { Link } from '@tanstack/react-router'
 import { Fragment, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { BrandMark } from '@/components/brand-mark'
 import { HtmlContent } from '@/components/html-content'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 import { cn } from '@/lib/utils'
 
 interface FooterLink {
@@ -42,6 +44,8 @@ interface FooterProps {
   copyright?: string
   className?: string
 }
+
+const CURRENT_YEAR = new Date().getFullYear()
 
 const NEW_API_FOOTER_ATTRIBUTION_KEY = [
   'footer',
@@ -159,10 +163,12 @@ export function Footer(props: FooterProps) {
     demoSiteEnabled,
   } = useSystemConfig()
 
-  const displayLogo = systemLogo || props.logo || '/logo.png'
-  const displayName = systemName || props.name || 'New API'
+  const displayLogo = systemLogo || props.logo
+  const resolvedSystemName =
+    systemName && systemName !== DEFAULT_SYSTEM_NAME ? systemName : ''
+  const displayName = resolvedSystemName || props.name || t('PurplePolaris')
   const isDemoSiteMode = Boolean(demoSiteEnabled)
-  const currentYear = new Date().getFullYear()
+  const currentYear = CURRENT_YEAR
 
   const fallbackColumns = useMemo<FooterColumnProps[]>(
     () => [
@@ -257,12 +263,13 @@ export function Footer(props: FooterProps) {
           {/* Brand column */}
           <div className='shrink-0'>
             <Link to='/' className='group flex items-center gap-2.5'>
-              <img
-                src={displayLogo}
-                alt={displayName}
-                className='size-7 rounded-lg object-contain'
+              <BrandMark
+                logo={displayLogo}
+                size={28}
+                className='text-chart-1 size-7 shrink-0 rounded-md object-contain'
+                decorative
               />
-              <span className='text-sm font-semibold tracking-tight'>
+              <span className='font-serif text-[17px] leading-[1.35] font-medium tracking-[-0.02em]'>
                 {displayName}
               </span>
             </Link>

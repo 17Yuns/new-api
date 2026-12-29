@@ -20,6 +20,7 @@ import { useSearch } from '@tanstack/react-router'
 import { useMemo, useCallback, useState } from 'react'
 
 import { useDebounce } from '@/hooks/use-debounce'
+import type { BillingCurrencyType } from '@/lib/currency'
 
 import {
   FILTER_ALL,
@@ -27,10 +28,13 @@ import {
   QUOTA_TYPES,
   ENDPOINT_TYPES,
   DEFAULT_TOKEN_UNIT,
-  VIEW_MODES,
-  type ViewMode,
 } from '../constants'
-import { filterAndSortModels, extractAllTags } from '../lib/filters'
+import {
+  filterAndSortModels,
+  filterByGroup,
+  filterByVendor,
+  extractAllTags,
+} from '../lib/filters'
 import type { ModelOrder, PricingModel, TokenUnit } from '../types'
 
 type FilterState = {
@@ -42,18 +46,14 @@ type FilterState = {
   endpointType?: string
   tag?: string
   tokenUnit?: TokenUnit
-  view?: ViewMode
-  rechargePrice?: boolean
+  currency?: BillingCurrencyType
 }
 
-function normalizeViewMode(value: unknown): ViewMode {
-  if (value === VIEW_MODES.CARD) {
-    return VIEW_MODES.CARD
-  }
-  return VIEW_MODES.TABLE
-}
-
-export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
+export function useFilters(
+  models: PricingModel[],
+  modelOrder?: ModelOrder,
+  defaultCurrency: BillingCurrencyType = 'USD'
+) {
   const search = useSearch({ from: '/pricing/' })
   const [filterState, setFilterState] = useState<FilterState>(() => ({
     search: search.search,
@@ -64,8 +64,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     endpointType: search.endpointType,
     tag: search.tag,
     tokenUnit: search.tokenUnit,
-    view: search.view,
-    rechargePrice: search.rechargePrice,
+    currency: search.currency,
   }))
 
   const searchInput = filterState.search || ''
@@ -78,8 +77,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const tagFilter = filterState.tag || FILTER_ALL
   const tokenUnit: TokenUnit =
     filterState.tokenUnit === 'K' ? 'K' : DEFAULT_TOKEN_UNIT
-  const viewMode = normalizeViewMode(filterState.view)
-  const showRechargePrice = filterState.rechargePrice === true
+  const displayCurrency: BillingCurrencyType =
+    filterState.currency ?? defaultCurrency
 
   const updateFilters = useCallback((updates: Record<string, unknown>) => {
     setFilterState((prev) => {
@@ -103,12 +102,46 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     [updateFilters]
   )
   const setVendorFilter = useCallback(
-    (v: string) => updateFilters({ vendor: v === FILTER_ALL ? undefined : v }),
-    [updateFilters]
+    (v: string) => {
+      setFilterState((prev) => {
+        const next: Record<string, unknown> = {
+          ...prev,
+          vendor: v === FILTER_ALL ? undefined : v,
+        }
+        const activeGroup = prev.group || FILTER_ALL
+        if (
+          v !== FILTER_ALL &&
+          activeGroup !== FILTER_ALL &&
+          filterByGroup(filterByVendor(models, v), activeGroup).length === 0
+        ) {
+          delete next.group
+        }
+        if (next.vendor === undefined) delete next.vendor
+        return next as FilterState
+      })
+    },
+    [models]
   )
   const setGroupFilter = useCallback(
-    (v: string) => updateFilters({ group: v === FILTER_ALL ? undefined : v }),
-    [updateFilters]
+    (v: string) => {
+      setFilterState((prev) => {
+        const next: Record<string, unknown> = {
+          ...prev,
+          group: v === FILTER_ALL ? undefined : v,
+        }
+        const activeVendor = prev.vendor || FILTER_ALL
+        if (
+          v !== FILTER_ALL &&
+          activeVendor !== FILTER_ALL &&
+          filterByVendor(filterByGroup(models, v), activeVendor).length === 0
+        ) {
+          delete next.vendor
+        }
+        if (next.group === undefined) delete next.group
+        return next as FilterState
+      })
+    },
+    [models]
   )
   const setQuotaTypeFilter = useCallback(
     (v: string) =>
@@ -131,13 +164,8 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
       updateFilters({ tokenUnit: v === DEFAULT_TOKEN_UNIT ? undefined : v }),
     [updateFilters]
   )
-  const setViewMode = useCallback(
-    (v: ViewMode) =>
-      updateFilters({ view: v === VIEW_MODES.TABLE ? undefined : v }),
-    [updateFilters]
-  )
-  const setShowRechargePrice = useCallback(
-    (v: boolean) => updateFilters({ rechargePrice: v || undefined }),
+  const setDisplayCurrency = useCallback(
+    (v: BillingCurrencyType) => updateFilters({ currency: v }),
     [updateFilters]
   )
 
@@ -214,8 +242,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     endpointTypeFilter,
     tagFilter,
     tokenUnit,
-    viewMode,
-    showRechargePrice,
+    displayCurrency,
     setSearchInput,
     setSortBy,
     setVendorFilter,
@@ -224,8 +251,7 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
     setEndpointTypeFilter,
     setTagFilter,
     setTokenUnit,
-    setViewMode,
-    setShowRechargePrice,
+    setDisplayCurrency,
     filteredModels,
     hasActiveFilters,
     activeFilterCount,

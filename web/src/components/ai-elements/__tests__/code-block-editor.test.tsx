@@ -16,10 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test } from 'vitest'
 
-import { CodeBlockEditor } from '../code-block'
+import { CodeBlock, CodeBlockEditor } from '../code-block'
 
 afterEach(() => {
   cleanup()
@@ -73,5 +73,37 @@ describe('CodeBlockEditor', () => {
     // characters pile up at the beginning (text appears right-to-left).
     expect(contentAfter).toBe(contentBefore)
     expect(contentAfter?.textContent).toContain('hi')
+  })
+})
+
+describe('CodeBlock', () => {
+  test('renders Shiki dual-theme syntax tokens for bash and python snippets', async () => {
+    const { container, rerender } = render(
+      <CodeBlock
+        code='curl https://api.example.com/v1/messages -H "x-api-key: $KEY"'
+        language='bash'
+      />
+    )
+
+    await waitFor(() => {
+      const spans = container.querySelectorAll('pre.shiki code span')
+      expect(spans.length).toBeGreaterThan(2)
+      expect(spans[0].getAttribute('style')).toContain('--shiki-light')
+      expect(spans[0].getAttribute('style')).toContain('--shiki-dark')
+    })
+
+    rerender(
+      <CodeBlock
+        code={'import anthropic\nclient = anthropic.Anthropic()'}
+        language='python'
+      />
+    )
+
+    await waitFor(() => {
+      const spans = container.querySelectorAll('pre.shiki code span')
+      expect(spans.length).toBeGreaterThan(2)
+      expect(container.textContent).toContain('import anthropic')
+      expect(spans[0].getAttribute('style')).toContain('--shiki-light')
+    })
   })
 })

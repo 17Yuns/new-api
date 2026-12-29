@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useSearch } from '@tanstack/react-router'
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { SORT_OPTIONS } from '../constants'
@@ -170,7 +170,7 @@ test('sorts a plugin model by the token price its ordinary requests pay', () => 
   ])
 })
 
-test('sorts models by effective group-adjusted prices when group ratios are present', () => {
+test('sorts models by base prices under all groups and applies group ratio when a group is selected', () => {
   const expensiveBaseCheapGroup = pricingModel('cheap-group', {
     model_ratio: 2,
     enable_groups: ['discount'],
@@ -178,14 +178,25 @@ test('sorts models by effective group-adjusted prices when group ratios are pres
   })
   const cheapBaseExpensiveGroup = pricingModel('expensive-group', {
     model_ratio: 1,
-    enable_groups: ['premium'],
-    group_ratio: { premium: 1.5 },
+    enable_groups: ['discount', 'premium'],
+    group_ratio: { discount: 1.5, premium: 1.5 },
   })
 
+  // Under "All Groups", compares base prices without applying channel group ratios.
   expect(
     sortModels(
       [cheapBaseExpensiveGroup, expensiveBaseCheapGroup],
       SORT_OPTIONS.INPUT_PRICE_LOW
+    ).map((m) => m.model_name)
+  ).toEqual(['expensive-group', 'cheap-group'])
+
+  // When a specific group is selected, compares effective group-adjusted prices.
+  expect(
+    sortModels(
+      [cheapBaseExpensiveGroup, expensiveBaseCheapGroup],
+      SORT_OPTIONS.INPUT_PRICE_LOW,
+      undefined,
+      'discount'
     ).map((m) => m.model_name)
   ).toEqual(['cheap-group', 'expensive-group'])
 })
@@ -215,11 +226,11 @@ describe('model order sorting', () => {
     }
   )
 
-  test('defaults to the recommended order and compact table view without link overrides', () => {
-    const { result } = renderHook(() => useFilters(squareModels, order))
+  test('defaults to the recommended order and default currency without link overrides', () => {
+    const { result } = renderHook(() => useFilters(squareModels, order, 'CNY'))
 
     expect(result.current.sortBy).toBe(SORT_OPTIONS.RECOMMENDED)
-    expect(result.current.viewMode).toBe('table')
+    expect(result.current.displayCurrency).toBe('CNY')
     expect(result.current.filteredModels.map((m) => m.model_name)).toEqual([
       'gamma',
       'beta',
@@ -228,12 +239,12 @@ describe('model order sorting', () => {
     ])
   })
 
-  test('respects explicit card view in the link', () => {
-    vi.mocked(useSearch).mockReturnValue({ view: 'card' })
+  test('respects explicit display currency in the link', () => {
+    vi.mocked(useSearch).mockReturnValue({ currency: 'USD' })
 
-    const { result } = renderHook(() => useFilters(squareModels, order))
+    const { result } = renderHook(() => useFilters(squareModels, order, 'CNY'))
 
-    expect(result.current.viewMode).toBe('card')
+    expect(result.current.displayCurrency).toBe('USD')
   })
 
   test('keeps name order for old links with sort=name', () => {
@@ -264,5 +275,40 @@ describe('model order sorting', () => {
       'beta',
       'Zeta',
     ])
+  })
+
+  test('resets an incompatible paired vendor or group filter while preserving compatible selections', () => {
+    const boundModels = [
+      pricingModel('claude-opus-4-6', {
+        vendor_name: 'Anthropic',
+        enable_groups: ['default', 'claude'],
+      }),
+      pricingModel('deepseek-v3', {
+        vendor_name: 'DeepSeek',
+        enable_groups: ['default', 'deepseek'],
+      }),
+    ]
+    const { result } = renderHook(() => useFilters(boundModels))
+
+    act(() => result.current.setVendorFilter('Anthropic'))
+    act(() => result.current.setGroupFilter('claude'))
+    expect(result.current.vendorFilter).toBe('Anthropic')
+    expect(result.current.groupFilter).toBe('claude')
+
+    // Switching to DeepSeek clears incompatible 'claude' group
+    act(() => result.current.setVendorFilter('DeepSeek'))
+    expect(result.current.vendorFilter).toBe('DeepSeek')
+    expect(result.current.groupFilter).toBe('all')
+
+    // Compatible pair ('DeepSeek' + 'default') is preserved when switching vendor to 'Anthropic'
+    act(() => result.current.setGroupFilter('default'))
+    act(() => result.current.setVendorFilter('Anthropic'))
+    expect(result.current.vendorFilter).toBe('Anthropic')
+    expect(result.current.groupFilter).toBe('default')
+
+    // Selecting 'deepseek' group clears incompatible 'Anthropic' vendor
+    act(() => result.current.setGroupFilter('deepseek'))
+    expect(result.current.vendorFilter).toBe('all')
+    expect(result.current.groupFilter).toBe('deepseek')
   })
 })

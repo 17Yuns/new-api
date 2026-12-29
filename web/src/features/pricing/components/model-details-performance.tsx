@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, HeartPulse, Timer } from 'lucide-react'
+import { AlertTriangle, HeartPulse, Timer, Zap } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,6 +26,7 @@ import {
   staticDataTableClassNames as tableStyles,
 } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
+import { Skeleton } from '@/components/ui/skeleton'
 import { getPerfMetrics } from '@/features/performance-metrics/api'
 import {
   formatLatency,
@@ -37,10 +38,12 @@ import type {
   PerformanceGroup,
   PerformanceSeriesPoint,
 } from '@/features/performance-metrics/types'
+import { getLobeIcon } from '@/lib/lobe-icon'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import type { UptimeDayPoint } from '../lib/mock-stats'
+import { resolveGroupIconName } from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 import { LatencyTrendChart, UptimeTrendChart } from './model-details-charts'
 import { UptimeSparkline } from './model-details-uptime-sparkline'
@@ -54,21 +57,21 @@ function StatCard(props: {
 }) {
   const Icon = props.icon
   return (
-    <div className='bg-background flex flex-col gap-1 rounded-lg border p-3'>
-      <span className='text-muted-foreground inline-flex items-center gap-1.5 text-[10px] font-medium tracking-wider uppercase'>
-        <Icon className='size-3' />
+    <div className='bg-muted/35 ring-border/50 dark:bg-muted/20 flex flex-col gap-1.5 rounded-2xl p-4 ring-1 ring-inset'>
+      <span className='text-muted-foreground/85 inline-flex items-center gap-1.5 text-[11px] font-medium'>
+        <Icon className='size-3.5 opacity-75' />
         {props.label}
       </span>
       <span
         className={cn(
-          'text-foreground font-mono text-lg font-semibold tabular-nums',
+          'text-foreground font-mono text-xl font-semibold tracking-[-0.025em] tabular-nums',
           props.valueClassName
         )}
       >
         {props.value}
       </span>
       {props.hint && (
-        <span className='text-muted-foreground/70 text-[11px]'>
+        <span className='text-muted-foreground/70 text-[11px] leading-snug'>
           {props.hint}
         </span>
       )}
@@ -121,7 +124,10 @@ function toGroupUptimeSeries(group: PerformanceGroup): UptimeDayPoint[] {
   })
 }
 
-export function ModelDetailsPerformance(props: { model: PricingModel }) {
+export function ModelDetailsPerformance(props: {
+  model: PricingModel
+  groupIcons?: Record<string, string>
+}) {
   const { t } = useTranslation()
   const metricsQuery = useQuery({
     queryKey: ['perf-metrics', props.model.model_name],
@@ -159,9 +165,22 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
     return map
   }, [groups])
 
-  if (metricsQuery.isLoading || performances.length === 0) {
+  if (metricsQuery.isLoading) {
     return (
-      <div className='text-muted-foreground rounded-lg border p-6 text-center text-sm'>
+      <div className='space-y-4'>
+        <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
+          <Skeleton className='h-24 rounded-2xl' />
+          <Skeleton className='h-24 rounded-2xl' />
+          <Skeleton className='h-24 rounded-2xl' />
+        </div>
+        <Skeleton className='h-40 rounded-2xl' />
+      </div>
+    )
+  }
+
+  if (performances.length === 0) {
+    return (
+      <div className='border-border/75 bg-muted/20 text-muted-foreground rounded-2xl border border-dashed px-6 py-12 text-center text-sm'>
         {t('Performance data is not yet available for this model.')}
       </div>
     )
@@ -173,10 +192,10 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
   const incidentCount = uptimeSeries.reduce((s, p) => s + p.incidents, 0)
 
   return (
-    <div className='flex flex-col gap-4'>
-      <div className='grid grid-cols-1 gap-2 sm:grid-cols-3'>
+    <div className='flex flex-col gap-6'>
+      <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
         <StatCard
-          icon={Timer}
+          icon={Zap}
           label='TPS'
           value={formatThroughput(avgTps)}
           hint={t('Sustained tokens per second')}
@@ -208,9 +227,9 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           description={t('Average latency, TTFT, TPS, and success rate')}
         />
         <StaticDataTable
-          className='rounded-lg'
+          className='border-border/75 bg-card overflow-hidden rounded-2xl border'
           tableClassName='text-sm'
-          headerRowClassName={tableStyles.compactHeaderRow}
+          headerRowClassName='bg-muted/35 hover:bg-muted/35 border-border/60'
           data={performances}
           getRowKey={(perf) => perf.group}
           columns={[
@@ -219,7 +238,35 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
               header: t('Group'),
               className: tableStyles.compactHeaderCell,
               cellClassName: tableStyles.compactCell,
-              cell: (perf) => <GroupBadge group={perf.group} size='sm' />,
+              cell: (perf) => {
+                const iconName = resolveGroupIconName(
+                  perf.group,
+                  props.groupIcons
+                )
+                const icon = iconName ? getLobeIcon(iconName, 14) : null
+                return (
+                  <GroupBadge
+                    group={perf.group}
+                    size='sm'
+                    showDot={false}
+                    className='bg-muted/65 text-foreground! h-6 gap-1.5 rounded-md px-2 text-xs! font-medium!'
+                  >
+                    {icon ? (
+                      <>
+                        <span
+                          aria-hidden='true'
+                          className='flex size-3.5 shrink-0 items-center justify-center'
+                        >
+                          {icon}
+                        </span>
+                        <span className='min-w-0 truncate leading-normal'>
+                          {perf.group}
+                        </span>
+                      </>
+                    ) : undefined}
+                  </GroupBadge>
+                )
+              },
             },
             {
               id: 'tps',

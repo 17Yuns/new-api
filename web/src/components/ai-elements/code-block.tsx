@@ -40,6 +40,7 @@ import {
   type ComponentProps,
   createContext,
   type CSSProperties,
+  Fragment,
   type HTMLAttributes,
   type ReactNode,
   useContext,
@@ -50,6 +51,14 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundledLanguage } from 'shiki'
+import {
+  createHighlighterCore,
+  type HighlighterCore,
+  type ThemedToken,
+} from 'shiki/core'
+import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { bundledLanguages } from 'shiki/langs'
+import { bundledThemes } from 'shiki/themes'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -125,11 +134,235 @@ const CodeBlockContext = createContext<CodeBlockContextType>({
 
 const LANGUAGE_ALIASES: Record<string, BundledLanguage> = {
   csharp: 'c#',
+  curl: 'bash',
   golang: 'go',
   js: 'javascript',
+  py: 'python',
+  sh: 'bash',
   shell: 'bash',
   shellscript: 'bash',
   ts: 'typescript',
+  yml: 'yaml',
+}
+
+const SHIKI_LIGHT_THEME = 'github-light'
+const SHIKI_DARK_THEME = 'github-dark'
+
+let shikiHighlighterPromise: Promise<HighlighterCore> | null = null
+let cachedShikiHighlighter: HighlighterCore | null = null
+const loadedShikiLanguages = new Set<string>()
+const pendingShikiLanguages = new Map<string, Promise<boolean>>()
+
+function getShikiHighlighter(): Promise<HighlighterCore> {
+  if (!shikiHighlighterPromise) {
+    shikiHighlighterPromise = createHighlighterCore({
+      themes: [
+        bundledThemes[SHIKI_LIGHT_THEME](),
+        bundledThemes[SHIKI_DARK_THEME](),
+      ],
+      langs: [],
+      engine: createJavaScriptRegexEngine({ forgiving: true }),
+    })
+      .then((highlighter) => {
+        cachedShikiHighlighter = highlighter
+        return highlighter
+      })
+      .catch((error) => {
+        shikiHighlighterPromise = null
+        throw error
+      })
+  }
+  return shikiHighlighterPromise
+}
+
+function getShikiLanguageLoader(language: string) {
+  if (
+    language === 'plaintext' ||
+    language === 'text' ||
+    language === 'txt' ||
+    !Object.hasOwn(bundledLanguages, language)
+  ) {
+    return null
+  }
+  return bundledLanguages[language as keyof typeof bundledLanguages]
+}
+
+async function ensureShikiLanguage(
+  highlighter: HighlighterCore,
+  language: string
+): Promise<boolean> {
+  if (loadedShikiLanguages.has(language)) {
+    return true
+  }
+  const loader = getShikiLanguageLoader(language)
+  if (!loader) {
+    return false
+  }
+  const existing = pendingShikiLanguages.get(language)
+  if (existing) {
+    return existing
+  }
+  const loadPromise = highlighter
+    .loadLanguage(loader())
+    .then(() => {
+      loadedShikiLanguages.add(language)
+      return true
+    })
+    .catch(() => false)
+    .finally(() => {
+      pendingShikiLanguages.delete(language)
+    })
+  pendingShikiLanguages.set(language, loadPromise)
+  return loadPromise
+}
+
+function tokenizeWithShiki(
+  highlighter: HighlighterCore,
+  code: string,
+  language: string
+): ThemedToken[][] | null {
+  try {
+    const result = highlighter.codeToTokens(code, {
+      lang: language,
+      themes: {
+        light: SHIKI_LIGHT_THEME,
+        dark: SHIKI_DARK_THEME,
+      },
+      defaultColor: false,
+    })
+    return result.tokens
+  } catch {
+    return null
+  }
+}
+
+type ShikiLine = {
+  id: string
+  tokens: ThemedToken[]
+}
+
+function toShikiLines(lines: ThemedToken[][]): ShikiLine[] {
+  const result: ShikiLine[] = []
+  let lineNumber = 1
+  for (const line of lines) {
+    const firstOffset = line[0]?.offset
+    result.push({
+      id:
+        firstOffset === undefined
+          ? `empty-${lineNumber}`
+          : `line-${lineNumber}-${firstOffset}`,
+      tokens: line,
+    })
+    lineNumber += 1
+  }
+  return result
+}
+
+function ShikiCodeView(props: {
+  code: string
+  hasOverlayActions: boolean
+  language: string
+  showLineNumbers: boolean
+}) {
+  const tokenKey = `${props.language}\0${props.code}`
+  const syncTokens = useMemo(() => {
+    if (!cachedShikiHighlighter || !loadedShikiLanguages.has(props.language)) {
+      return null
+    }
+    return tokenizeWithShiki(cachedShikiHighlighter, props.code, props.language)
+  }, [props.code, props.language])
+
+  const [asyncResult, setAsyncResult] = useState<{
+    key: string
+    tokens: ThemedToken[][]
+  } | null>(null)
+
+  useEffect(() => {
+    if (syncTokens !== null) {
+      return
+    }
+    if (!getShikiLanguageLoader(props.language)) {
+      return
+    }
+    let cancelled = false
+    void getShikiHighlighter()
+      .then(async (highlighter) => {
+        const loaded = await ensureShikiLanguage(highlighter, props.language)
+        if (!loaded || cancelled) {
+          return
+        }
+        const tokens = tokenizeWithShiki(
+          highlighter,
+          props.code,
+          props.language
+        )
+        if (tokens && !cancelled) {
+          setAsyncResult({ key: tokenKey, tokens })
+        }
+      })
+      .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+    }
+  }, [props.code, props.language, syncTokens, tokenKey])
+
+  const tokens =
+    syncTokens ?? (asyncResult?.key === tokenKey ? asyncResult.tokens : null)
+  const shikiLines = useMemo(
+    () => (tokens ? toShikiLines(tokens) : null),
+    [tokens]
+  )
+  const lineNumbersList = useMemo(() => {
+    const count = shikiLines ? shikiLines.length : getCodeLineCount(props.code)
+    const list: number[] = []
+    for (let n = 1; n <= count; n += 1) {
+      list.push(n)
+    }
+    return list
+  }, [shikiLines, props.code])
+
+  return (
+    <div className='flex min-w-max items-stretch'>
+      {props.showLineNumbers && (
+        <div
+          aria-hidden='true'
+          className='text-muted-foreground/65 flex shrink-0 flex-col py-3.5 pr-3 pl-4 text-right font-mono text-[13px] leading-6 tabular-nums select-none'
+        >
+          {lineNumbersList.map((lineNumber) => (
+            <div key={lineNumber} className='min-w-[1.5rem]'>
+              {lineNumber}
+            </div>
+          ))}
+        </div>
+      )}
+      <pre
+        className={cn(
+          'shiki text-foreground m-0 min-w-0 flex-1 bg-transparent py-3.5 font-mono text-[13px] leading-6',
+          props.showLineNumbers ? 'pr-4 pl-1' : 'px-4',
+          props.hasOverlayActions && 'pr-12'
+        )}
+      >
+        <code className='block font-mono'>
+          {shikiLines
+            ? shikiLines.map((line, index) => (
+                <Fragment key={line.id}>
+                  {line.tokens.map((token) => (
+                    <span
+                      key={token.offset}
+                      style={token.htmlStyle as CSSProperties | undefined}
+                    >
+                      {token.content}
+                    </span>
+                  ))}
+                  {index < shikiLines.length - 1 ? '\n' : null}
+                </Fragment>
+              ))
+            : props.code}
+        </code>
+      </pre>
+    </div>
+  )
 }
 
 const LANGUAGE_PATTERN = /^[a-z0-9][a-z0-9+#._-]{0,31}$/i
@@ -331,22 +564,6 @@ function CodeMirrorCodeView({
   const onChangeRef = useRef(onChange)
   const onKeyDownRef = useRef(onKeyDown)
   const editorMinHeight = `${Math.max(4, rows) * 1.5 + 2}rem`
-  // onKeyDown is delivered through a ref so a new handler identity from the
-  // parent (recreated on every keystroke-driven render) does not invalidate
-  // the extensions and tear down the EditorView, which would reset the cursor
-  // to the document start and make typing appear right-to-left.
-  const editorExtensions = useMemo(
-    () =>
-      getCodeMirrorExtensions({
-        language,
-        onKeyDown: (event) => onKeyDownRef.current?.(event),
-        placeholder,
-        readOnly,
-        showLineNumbers,
-      }),
-    [language, placeholder, readOnly, showLineNumbers]
-  )
-
   useEffect(() => {
     onChangeRef.current = onChange
     onKeyDownRef.current = onKeyDown
@@ -357,6 +574,18 @@ function CodeMirrorCodeView({
     if (!editorHost) {
       return
     }
+
+    // onKeyDown is delivered through a ref so a new handler identity from the
+    // parent (recreated on every keystroke-driven render) does not invalidate
+    // the extensions and tear down the EditorView, which would reset the cursor
+    // to the document start and make typing appear right-to-left.
+    const editorExtensions = getCodeMirrorExtensions({
+      language,
+      onKeyDown: (event) => onKeyDownRef.current?.(event),
+      placeholder,
+      readOnly,
+      showLineNumbers,
+    })
 
     const editorView = new EditorView({
       doc: initialValueRef.current,
@@ -379,7 +608,7 @@ function CodeMirrorCodeView({
       editorView.destroy()
       editorViewRef.current = null
     }
-  }, [autoFocus, editorExtensions])
+  }, [autoFocus, language, placeholder, readOnly, showLineNumbers])
 
   useEffect(() => {
     // Track the latest value so a future editor rebuild (e.g. language change)
@@ -581,15 +810,11 @@ export const CodeBlock = ({
         title={displayTitle}
         {...props}
       >
-        <CodeMirrorCodeView
-          ariaLabel={
-            typeof displayTitle === 'string' ? displayTitle : displayLanguage
-          }
-          language={language}
-          readOnly
-          rows={Math.min(Math.max(lineCount, 4), maxExpandedLines ?? lineCount)}
+        <ShikiCodeView
+          code={code}
+          hasOverlayActions={!showToolbar && Boolean(children)}
+          language={displayLanguage}
           showLineNumbers={showLineNumbers}
-          value={code}
         />
       </CodeBlockFrame>
     </CodeBlockContext.Provider>

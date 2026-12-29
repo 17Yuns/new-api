@@ -22,7 +22,6 @@ import { ArrowUpRight, LayoutGrid, Layers, Lock } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { GroupMultiplierBadge } from '@/components/group-badge'
 import {
   AuthenticatedLayout,
   PublicLayout,
@@ -32,13 +31,16 @@ import { PageTransition } from '@/components/page-transition'
 import { UserGroupBadge } from '@/components/user-group-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { getUserGroups } from '@/lib/api'
-import { getCurrencyLabel } from '@/lib/currency'
+import {
+  getBillingCurrencyLabel,
+  resolveBillingCurrencyType,
+  type BillingCurrencyType,
+} from '@/lib/currency'
 import {
   formatGroupAccessUnmetReason,
   hasBalanceOrTopupUnmet,
 } from '@/lib/group-access-rule'
 import { getLobeIcon } from '@/lib/lobe-icon'
-import { resolveModelProvider } from '@/lib/model-provider'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -48,31 +50,24 @@ import {
   LoadingSkeleton,
   EmptyState,
   SearchBar,
-  PricingTable,
   PricingToolbar,
   ModelCardGrid,
   ModelDetailsDrawer,
 } from './components'
-import { EXCLUDED_GROUPS, FILTER_ALL, VIEW_MODES } from './constants'
+import { EXCLUDED_GROUPS, FILTER_ALL } from './constants'
 import { useFilters } from './hooks/use-filters'
 import { usePricingData } from './hooks/use-pricing-data'
+import {
+  getVendorCountsForGroup,
+  getVisibleGroupsForVendor,
+} from './lib/filters'
 import {
   formatCompactMultiplier,
   formatRatioBreakdown,
   formatRatioValue,
   getDiscountSavingsPercent,
+  resolveGroupIconName,
 } from './lib/model-helpers'
-
-function resolveGroupIconName(
-  group: string,
-  groupIcons?: Record<string, string>
-): string | undefined {
-  const configured = groupIcons?.[group]?.trim()
-  if (configured) return configured
-  const matched = resolveModelProvider(`${group}/`)
-  if (matched?.icon) return matched.icon
-  return resolveModelProvider(group)?.icon
-}
 
 function PricingShell(props: {
   signedIn: boolean
@@ -113,8 +108,7 @@ export function Pricing() {
   const userId = useAuthStore((s) => s.auth.user?.id)
   const signedIn = userId != null
   const currency = useSystemConfigStore((s) => s.config.currency)
-  const currencyLabel =
-    currency.quotaDisplayType === 'TOKENS' ? 'USD' : getCurrencyLabel()
+  const defaultCurrency = resolveBillingCurrencyType(currency.quotaDisplayType)
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
@@ -163,8 +157,7 @@ export function Pricing() {
     endpointTypeFilter,
     tagFilter,
     tokenUnit,
-    viewMode,
-    showRechargePrice,
+    displayCurrency,
     setSearchInput,
     setSortBy,
     setVendorFilter,
@@ -173,19 +166,42 @@ export function Pricing() {
     setEndpointTypeFilter,
     setTagFilter,
     setTokenUnit,
-    setViewMode,
-    setShowRechargePrice,
+    setDisplayCurrency,
     filteredModels,
     hasActiveFilters,
     activeFilterCount,
     availableTags,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [], modelOrder)
+  } = useFilters(models || [], modelOrder, defaultCurrency)
 
-  const handleModelClick = useCallback((modelName: string) => {
-    setSelectedModelName(modelName)
-  }, [setSelectedModelName])
+  const currencyLabel = getBillingCurrencyLabel(displayCurrency)
+  const currencyOptions = useMemo(() => {
+    const options: Array<{ value: BillingCurrencyType; label: string }> = [
+      { value: 'CNY', label: '¥ CNY' },
+      { value: 'USD', label: '$ USD' },
+    ]
+    if (currency.quotaDisplayType === 'CUSTOM') {
+      options.unshift({
+        value: 'CUSTOM',
+        label: currency.customCurrencySymbol?.trim() || 'Custom',
+      })
+    } else if (defaultCurrency === 'USD') {
+      options.reverse()
+    }
+    return options
+  }, [
+    currency.quotaDisplayType,
+    currency.customCurrencySymbol,
+    defaultCurrency,
+  ])
+
+  const handleModelClick = useCallback(
+    (modelName: string) => {
+      setSelectedModelName(modelName)
+    },
+    [setSelectedModelName]
+  )
 
   const selectedModel = useMemo(
     () =>
@@ -205,23 +221,36 @@ export function Pricing() {
     [usableGroup]
   )
 
-  const vendorCounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const model of models || []) {
-      if (model.vendor_name) {
-        counts.set(model.vendor_name, (counts.get(model.vendor_name) ?? 0) + 1)
-      }
-    }
-    return counts
-  }, [models])
+  const { total: vendorScopeTotal, counts: vendorCounts } = useMemo(
+    () => getVendorCountsForGroup(models || [], groupFilter),
+    [models, groupFilter]
+  )
 
   const activeVendors = useMemo(
     () =>
       (vendors || []).filter(
-        (vendor) => (vendorCounts.get(vendor.name) ?? 0) > 0
+        (vendor) =>
+          (vendorCounts.get(vendor.name) ?? 0) > 0 ||
+          vendor.name === vendorFilter
       ),
-    [vendors, vendorCounts]
+    [vendors, vendorCounts, vendorFilter]
   )
+
+  const visibleGroups = useMemo(() => {
+    const matched = getVisibleGroupsForVendor(
+      models || [],
+      availableGroups,
+      vendorFilter
+    )
+    if (
+      groupFilter !== FILTER_ALL &&
+      availableGroups.includes(groupFilter) &&
+      !matched.includes(groupFilter)
+    ) {
+      return [...matched, groupFilter]
+    }
+    return matched
+  }, [models, availableGroups, vendorFilter, groupFilter])
 
   const handleClearAll = useCallback(() => {
     clearFilters()
@@ -239,31 +268,15 @@ export function Pricing() {
       )
     }
 
-    if (viewMode === VIEW_MODES.CARD) {
-      return (
-        <ModelCardGrid
-          models={filteredModels}
-          onModelClick={handleModelClick}
-          priceRate={priceRate}
-          usdExchangeRate={usdExchangeRate}
-          tokenUnit={tokenUnit}
-          showRechargePrice={showRechargePrice}
-          selectedGroup={groupFilter}
-        />
-      )
-    }
-
     return (
-      <PricingTable
+      <ModelCardGrid
         models={filteredModels}
+        onModelClick={handleModelClick}
         priceRate={priceRate}
         usdExchangeRate={usdExchangeRate}
         tokenUnit={tokenUnit}
-        showRechargePrice={showRechargePrice}
+        displayCurrency={displayCurrency}
         selectedGroup={groupFilter}
-        sortBy={sortBy}
-        onSortChange={setSortBy}
-        onModelClick={handleModelClick}
       />
     )
   }
@@ -274,14 +287,15 @@ export function Pricing() {
       onChange={setSearchInput}
       onClear={clearSearch}
       placeholder={t('Search model name, provider, endpoint, or tag...')}
-      className={signedIn ? 'w-full sm:w-72 lg:w-80' : 'mx-auto mt-5 max-w-xl'}
+      size={signedIn ? 'default' : 'lg'}
+      className={signedIn ? 'w-full sm:w-72 lg:w-80' : 'mx-auto mt-6 max-w-xl'}
     />
   )
 
   if (isLoading) {
     return (
       <PricingShell signedIn={signedIn} title={t('Model Square')}>
-        <LoadingSkeleton viewMode={viewMode} compact={signedIn} />
+        <LoadingSkeleton compact={signedIn} />
       </PricingShell>
     )
   }
@@ -291,30 +305,30 @@ export function Pricing() {
       <div
         role='group'
         aria-label={t('All Vendors')}
-        className='hover-scrollbar bg-muted/45 inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl p-1'
+        className='hover-scrollbar border-border/55 bg-muted/45 inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5'
       >
         <button
           type='button'
           aria-pressed={vendorFilter === FILTER_ALL}
           onClick={() => setVendorFilter(FILTER_ALL)}
           className={cn(
-            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-all',
+            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-all',
             vendorFilter === FILTER_ALL
-              ? 'bg-background text-foreground ring-border/60 shadow-2xs ring-1'
+              ? 'bg-background text-foreground ring-border/70 shadow-2xs ring-1'
               : 'text-muted-foreground hover:text-foreground'
           )}
         >
-          <LayoutGrid className='size-3.5' aria-hidden='true' />
+          <LayoutGrid className='size-3.5 opacity-75' aria-hidden='true' />
           <span>{t('All Vendors')}</span>
           <span
             className={cn(
-              'rounded px-1 py-0.5 font-mono text-[10.5px] leading-none tabular-nums',
+              'font-mono text-[11px] leading-none tabular-nums',
               vendorFilter === FILTER_ALL
-                ? 'bg-muted text-foreground'
-                : 'bg-background/60 text-muted-foreground'
+                ? 'text-muted-foreground'
+                : 'text-muted-foreground/70'
             )}
           >
-            {models?.length || 0}
+            {vendorScopeTotal}
           </span>
         </button>
         {activeVendors.map((vendor) => {
@@ -327,9 +341,9 @@ export function Pricing() {
               aria-pressed={active}
               onClick={() => setVendorFilter(active ? FILTER_ALL : vendor.name)}
               className={cn(
-                'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-all',
+                'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-all',
                 active
-                  ? 'bg-background text-foreground ring-border/60 shadow-2xs ring-1'
+                  ? 'bg-background text-foreground ring-border/70 shadow-2xs ring-1'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
@@ -341,10 +355,8 @@ export function Pricing() {
               <span>{vendor.name}</span>
               <span
                 className={cn(
-                  'rounded px-1 py-0.5 font-mono text-[10.5px] leading-none tabular-nums',
-                  active
-                    ? 'bg-muted text-foreground'
-                    : 'bg-background/60 text-muted-foreground'
+                  'font-mono text-[11px] leading-none tabular-nums',
+                  active ? 'text-muted-foreground' : 'text-muted-foreground/70'
                 )}
               >
                 {count}
@@ -361,7 +373,7 @@ export function Pricing() {
   const hasTierPerksBar = Boolean(signedIn && userGroup)
 
   const tierBenefitsBar = hasTierPerksBar ? (
-    <div className='border-border/75 bg-card/85 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]'>
+    <div className='border-border/80 bg-muted/25 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5'>
       <div className='flex min-w-0 flex-wrap items-center gap-2 text-xs'>
         <span className='text-muted-foreground font-medium'>
           {t('Current tier')}
@@ -385,11 +397,11 @@ export function Pricing() {
           className={cn(
             'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums',
             userGroupDiscount < 1 &&
-              'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+              'border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/12 dark:text-emerald-300',
             userGroupDiscount > 1 &&
-              'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+              'border-amber-500/25 bg-amber-500/[0.08] text-amber-700 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-300',
             userGroupDiscount === 1 &&
-              'border-border/70 bg-muted/45 text-muted-foreground'
+              'border-border/70 bg-background/80 text-muted-foreground'
           )}
         >
           <span className='font-sans'>{t('Discount ratio')}</span>
@@ -397,7 +409,7 @@ export function Pricing() {
         </span>
 
         {userSavingsPercent != null && (
-          <span className='inline-flex items-center rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums dark:bg-emerald-500/20 dark:text-emerald-300'>
+          <span className='inline-flex items-center rounded-md bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums dark:bg-emerald-500/18 dark:text-emerald-300'>
             {t('Save {{percent}}%', { percent: userSavingsPercent })}
           </span>
         )}
@@ -409,29 +421,22 @@ export function Pricing() {
         )}
 
         {userGroupTopupRatio !== 1 && (
-          <span
-            className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums',
-              showRechargePrice
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : 'border-border/70 bg-muted/40 text-muted-foreground'
-            )}
-          >
+          <span className='border-border/70 bg-background/80 text-muted-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums'>
             <span className='font-sans'>{t('Top-up ratio')}</span>
             <span>{userTopupText}</span>
           </span>
         )}
 
         {userGroupDiscount < 1 && (
-          <span className='text-muted-foreground hidden xl:inline'>
+          <span className='text-muted-foreground/85 hidden xl:inline'>
             · {t('Prices below reflect your current group discount')}
           </span>
         )}
       </div>
 
       <div className='flex shrink-0 items-center gap-2.5 text-xs'>
-        <span className='border-border/65 bg-muted/40 text-muted-foreground hidden rounded-md border px-2 py-0.5 font-mono text-[11px] sm:inline-flex'>
-          {showRechargePrice ? t('Recharge') : t('Standard')} · {currencyLabel}
+        <span className='border-border/65 bg-background/80 text-muted-foreground hidden rounded-md border px-2 py-0.5 font-mono text-[11px] sm:inline-flex'>
+          {currencyLabel}
         </span>
         <Link
           to='/profile'
@@ -445,30 +450,27 @@ export function Pricing() {
   ) : null
 
   const groupPills =
-    availableGroups.length > 0 ? (
+    visibleGroups.length > 0 ? (
       <div
         role='group'
         aria-label={t('Groups')}
-        className='hover-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto'
+        className='hover-scrollbar border-border/55 bg-muted/45 inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border p-0.5'
       >
-        <span className='text-muted-foreground inline-flex shrink-0 items-center gap-1 text-xs font-medium'>
-          <Layers className='size-3.5' aria-hidden='true' />
-          {t('Groups')}
-        </span>
         <button
           type='button'
           aria-pressed={groupFilter === FILTER_ALL}
           onClick={() => setGroupFilter(FILTER_ALL)}
           className={cn(
-            'inline-flex h-7 shrink-0 items-center rounded-lg border px-2.5 text-xs font-medium transition-colors',
+            'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-all',
             groupFilter === FILTER_ALL
-              ? 'border-foreground/25 bg-background text-foreground shadow-2xs'
-              : 'text-muted-foreground hover:border-border hover:bg-background/70 hover:text-foreground border-transparent'
+              ? 'bg-background text-foreground ring-border/70 shadow-2xs ring-1'
+              : 'text-muted-foreground hover:text-foreground'
           )}
         >
-          {t('All Groups')}
+          <Layers className='size-3.5 opacity-75' aria-hidden='true' />
+          <span>{t('All Groups')}</span>
         </button>
-        {availableGroups.map((group) => {
+        {visibleGroups.map((group) => {
           const active = groupFilter === group
           const ratio = groupRatio?.[group]
           const baseRatio = baseGroupRatio?.[group]
@@ -507,6 +509,15 @@ export function Pricing() {
             .filter(Boolean)
             .join(' · ')
 
+          let ratioTextClass = active
+            ? 'text-muted-foreground'
+            : 'text-muted-foreground/70'
+          if (ratio != null && ratio < 1) {
+            ratioTextClass = 'text-emerald-600 dark:text-emerald-400'
+          } else if (ratio != null && ratio > 1) {
+            ratioTextClass = 'text-amber-600 dark:text-amber-400'
+          }
+
           return (
             <button
               key={group}
@@ -515,11 +526,11 @@ export function Pricing() {
               title={tooltipTitle}
               onClick={() => setGroupFilter(active ? FILTER_ALL : group)}
               className={cn(
-                'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors',
+                'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-all',
                 active
-                  ? 'border-foreground/25 bg-background text-foreground shadow-2xs'
-                  : 'text-muted-foreground hover:border-border hover:bg-background/70 hover:text-foreground border-transparent',
-                isLocked && !active && 'border-warning/30 bg-warning/5'
+                  ? 'bg-background text-foreground ring-border/70 shadow-2xs ring-1'
+                  : 'text-muted-foreground hover:text-foreground',
+                isLocked && !active && 'opacity-75'
               )}
             >
               {isLocked ? (
@@ -529,17 +540,20 @@ export function Pricing() {
                 />
               ) : null}
               {iconName ? (
-                <span className='flex size-3.5 shrink-0 items-center justify-center'>
-                  {getLobeIcon(iconName, 14)}
+                <span className='flex size-4 shrink-0 items-center justify-center'>
+                  {getLobeIcon(iconName, 15)}
                 </span>
               ) : null}
               <span>{group}</span>
               {ratioLabel ? (
-                <GroupMultiplierBadge
-                  ratio={ratio}
-                  label={ratioLabel}
-                  className='h-4 min-w-0 px-1.5 text-[10px]! leading-none [&_span]:text-[10px]!'
-                />
+                <span
+                  className={cn(
+                    'font-mono text-[11px] leading-none font-medium tabular-nums',
+                    ratioTextClass
+                  )}
+                >
+                  {ratioLabel}
+                </span>
               ) : null}
             </button>
           )
@@ -554,12 +568,7 @@ export function Pricing() {
       ? groupAccess[groupFilter]
       : null
   const activeLockedGroupReason = activeLockedGroupAccess
-    ? formatGroupAccessUnmetReason(
-        activeLockedGroupAccess,
-        locale,
-        t,
-        signedIn
-      )
+    ? formatGroupAccessUnmetReason(activeLockedGroupAccess, locale, t, signedIn)
     : null
 
   return (
@@ -570,16 +579,22 @@ export function Pricing() {
     >
       <div className='space-y-4 pb-8'>
         {!signedIn && (
-          <header className='mx-auto max-w-3xl pt-4 pb-2 text-center sm:pt-8'>
-            <h1 className='font-serif text-3xl font-medium tracking-[-0.02em] sm:text-5xl'>
+          <header className='mx-auto max-w-3xl pt-4 pb-3 text-center sm:pt-8 sm:pb-5'>
+            <div className='border-border/75 bg-muted/40 text-muted-foreground mb-4 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium'>
+              <span
+                className='bg-success size-1.5 shrink-0 rounded-full'
+                aria-hidden='true'
+              />
+              <span>
+                {t('This site currently has {{count}} models enabled', {
+                  count: models?.length || 0,
+                })}
+              </span>
+            </div>
+            <h1 className='text-foreground font-serif text-3xl font-medium tracking-[-0.025em] sm:text-5xl'>
               {t('Model Square')}
             </h1>
-            <p className='text-muted-foreground mt-3 text-sm sm:text-base'>
-              {t('This site currently has {{count}} models enabled', {
-                count: models?.length || 0,
-              })}
-            </p>
-            <p className='text-muted-foreground/80 mx-auto mt-1.5 max-w-2xl text-xs leading-relaxed sm:text-sm'>
+            <p className='text-muted-foreground mx-auto mt-3 max-w-xl text-sm leading-relaxed sm:text-[15px]'>
               {t(
                 'Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.'
               )}
@@ -598,10 +613,9 @@ export function Pricing() {
             onSortChange={setSortBy}
             tokenUnit={tokenUnit}
             onTokenUnitChange={setTokenUnit}
-            showRechargePrice={showRechargePrice}
-            onRechargePriceChange={setShowRechargePrice}
-            viewMode={viewMode}
-            onViewModeChange={setViewMode}
+            displayCurrency={displayCurrency}
+            currencyOptions={currencyOptions}
+            onDisplayCurrencyChange={setDisplayCurrency}
             quotaTypeFilter={quotaTypeFilter}
             endpointTypeFilter={endpointTypeFilter}
             vendorFilter={vendorFilter}
@@ -643,16 +657,15 @@ export function Pricing() {
                   </span>
                 )}
               </div>
-              {signedIn &&
-                hasBalanceOrTopupUnmet(activeLockedGroupAccess) && (
-                  <Link
-                    to='/wallet'
-                    className='text-primary inline-flex shrink-0 items-center gap-1 font-medium hover:underline'
-                  >
-                    <span>{t('Top up to unlock')}</span>
-                    <ArrowUpRight className='size-3.5' aria-hidden='true' />
-                  </Link>
-                )}
+              {signedIn && hasBalanceOrTopupUnmet(activeLockedGroupAccess) && (
+                <Link
+                  to='/wallet'
+                  className='text-primary inline-flex shrink-0 items-center gap-1 font-medium hover:underline'
+                >
+                  <span>{t('Top up to unlock')}</span>
+                  <ArrowUpRight className='size-3.5' aria-hidden='true' />
+                </Link>
+              )}
             </div>
           )}
 
@@ -674,6 +687,7 @@ export function Pricing() {
           userGroupDiscount={userGroupDiscount}
           selectedGroup={groupFilter}
           usableGroup={usableGroup || {}}
+          groupIcons={groupIcons}
           groupAccess={groupAccess}
           endpointMap={
             (endpointMap as Record<
@@ -685,7 +699,7 @@ export function Pricing() {
           priceRate={priceRate ?? 1}
           usdExchangeRate={usdExchangeRate ?? 1}
           tokenUnit={tokenUnit}
-          showRechargePrice={showRechargePrice}
+          displayCurrency={displayCurrency}
         />
       )}
     </PricingShell>

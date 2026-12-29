@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { getCurrencyLabel } from '@/lib/currency'
+import {
+  getBillingCurrencyLabel,
+  type BillingCurrencyType,
+} from '@/lib/currency'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { DEFAULT_TOKEN_UNIT, FILTER_ALL } from '../constants'
@@ -44,6 +47,7 @@ export type ModelPriceCellOptions = {
   priceRate?: number
   usdExchangeRate?: number
   showRechargePrice?: boolean
+  displayCurrency?: BillingCurrencyType
   selectedGroup?: string
 }
 
@@ -55,9 +59,8 @@ export function ModelPriceCell(props: {
   const { t, i18n } = useTranslation()
   const model = useMemo(() => withBasePricing(props.model), [props.model])
   const currency = useSystemConfigStore((state) => state.config.currency)
-  const currencyLabel =
-    currency.quotaDisplayType === 'TOKENS' ? 'USD' : getCurrencyLabel()
   const options = props.options ?? {}
+  const currencyLabel = getBillingCurrencyLabel(options.displayCurrency)
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const billingTime = useBillingTime(model.billing_expr)
@@ -67,6 +70,7 @@ export function ModelPriceCell(props: {
         priceRate: options.priceRate,
         usdExchangeRate: options.usdExchangeRate,
         showRechargePrice: options.showRechargePrice,
+        displayCurrency: options.displayCurrency,
         now: billingTime === undefined ? undefined : new Date(billingTime),
         tokenUnit,
         showCurrencySymbol: false,
@@ -83,6 +87,7 @@ export function ModelPriceCell(props: {
       options.priceRate,
       options.usdExchangeRate,
       options.showRechargePrice,
+      options.displayCurrency,
       options.selectedGroup,
       billingTime,
       currency,
@@ -96,9 +101,11 @@ export function ModelPriceCell(props: {
     options.selectedGroup && options.selectedGroup !== FILTER_ALL
       ? options.selectedGroup
       : displaySelection.group
+  const multiplierLabelPrefix = activeGroupName || model.user_group || null
   const hasGroupMultiplierNote =
     (Boolean(model.group_ratio) ||
-      (Boolean(options.selectedGroup) && options.selectedGroup !== FILTER_ALL) ||
+      (Boolean(options.selectedGroup) &&
+        options.selectedGroup !== FILTER_ALL) ||
       (model.user_group_discount != null && model.user_group_discount !== 1)) &&
     (displaySelection.ratio !== 1 ||
       (Boolean(options.selectedGroup) && options.selectedGroup !== FILTER_ALL))
@@ -107,8 +114,8 @@ export function ModelPriceCell(props: {
     : `${displaySelection.ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}x`
   let groupMultiplierNote = ''
   if (hasGroupMultiplierNote) {
-    groupMultiplierNote = activeGroupName
-      ? `${activeGroupName} ${formattedActiveRatio}`
+    groupMultiplierNote = multiplierLabelPrefix
+      ? `${multiplierLabelPrefix} ${formattedActiveRatio}`
       : formattedActiveRatio
   }
   let metrics: Array<{ label: string; value: string }>
@@ -223,7 +230,8 @@ export function ModelPriceCell(props: {
             options.priceRate,
             options.usdExchangeRate,
             options.selectedGroup,
-            false
+            false,
+            options.displayCurrency
           ),
         },
         {
@@ -236,7 +244,8 @@ export function ModelPriceCell(props: {
             options.priceRate,
             options.usdExchangeRate,
             options.selectedGroup,
-            false
+            false,
+            options.displayCurrency
           ),
         },
       ]
@@ -250,7 +259,8 @@ export function ModelPriceCell(props: {
             options.priceRate,
             options.usdExchangeRate,
             options.selectedGroup,
-            false
+            false,
+            options.displayCurrency
           ),
         },
       ]

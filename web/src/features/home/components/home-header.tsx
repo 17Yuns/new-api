@@ -92,12 +92,11 @@ export function HomeHeader(props: HomeHeaderProps) {
         requiresAuth: modules.pricing.requireAuth && !props.isAuthenticated,
       })
     }
-    if (modules.rankings.enabled) {
+    if (props.isAuthenticated && modules.rankings.enabled) {
       items.push({
         id: 'rankings',
         label: t('Rankings'),
         href: '/rankings',
-        requiresAuth: modules.rankings.requireAuth && !props.isAuthenticated,
       })
     }
     if (modules.docs !== false) {

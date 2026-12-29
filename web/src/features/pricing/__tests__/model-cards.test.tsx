@@ -35,12 +35,13 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import { CachedPriceCell } from '../components/cached-price-cell'
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
 import { ModelDetailsContent } from '../components/model-details'
-import { PricingTable } from '../components/pricing-table'
-import { getAvailableGroups, getDisplayGroupSelection } from '../lib/model-helpers'
+import {
+  getAvailableGroups,
+  getDisplayGroupSelection,
+} from '../lib/model-helpers'
 import type { PricingModel } from '../types'
 
 vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
@@ -94,22 +95,35 @@ afterEach(() => {
 
 describe('model cards', () => {
   it('shows separate generic and image cache prices including a free image cache', () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { summary: null } },
+    })
     render(
-      <CachedPriceCell
-        model={pricingModel({
-          billing_mode: 'tiered_expr',
-          billing_expr:
-            'tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 0 + c * 30)',
-        })}
-        options={{ tokenUnit: 'M' }}
-      />
+      <QueryClientProvider client={queryClient}>
+        <ModelDetailsContent
+          model={pricingModel({
+            billing_mode: 'tiered_expr',
+            billing_expr:
+              'tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 0 + c * 30)',
+            enable_groups: ['default'],
+            group_ratio: { default: 1 },
+          })}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={1}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
     )
-    expect(screen.getByText('Cache Read').parentElement).toHaveTextContent(
-      '$1.25'
-    )
-    expect(screen.getByText('Image Cache').parentElement).toHaveTextContent(
-      '$0'
-    )
+    expect(
+      screen.getAllByText('Cache Read')[0].parentElement
+    ).toHaveTextContent('$1.25')
+    expect(
+      screen.getAllByText('Image Cache')[0].parentElement
+    ).toHaveTextContent('$0')
   })
   it('shows fixed prices per request in both token display units', () => {
     const model = pricingModel({
@@ -260,7 +274,7 @@ describe('model cards', () => {
     expect(within(idle).getByText('—t/s')).toBeVisible()
   })
 
-  it('keeps group, endpoint and tag overflow counts with their own metadata', () => {
+  it('keeps tag overflow counts and omits redundant group and endpoint rows on cards', () => {
     const groups = ['default-with-a-long-group-name', 'premium', 'internal']
     const endpoints = ['openai-response', 'openai', 'claude', 'gemini', 'jina']
     const tags = [
@@ -282,21 +296,9 @@ describe('model cards', () => {
       />
     )
 
-    const groupField = screen.getByText('Groups').parentElement
-    const endpointField = screen.getByText('Endpoints').parentElement
-    if (!groupField || !endpointField) {
-      throw new Error('Expected labeled group and endpoint fields')
-    }
+    expect(screen.queryByText('Groups')).not.toBeInTheDocument()
+    expect(screen.queryByText('Endpoints')).not.toBeInTheDocument()
     const tagField = screen.getByRole('group', { name: 'Tags' })
-    expect(within(groupField).getByText(groups[0])).toBeVisible()
-    expect(within(groupField).getByText('+2')).toHaveAttribute(
-      'title',
-      groups.slice(1).join(', ')
-    )
-    expect(
-      within(endpointField).getByText('openai-response, openai')
-    ).toHaveAttribute('title', endpoints.join(', '))
-    expect(within(endpointField).getByText('+3')).toBeVisible()
     expect(
       within(tagField).getByText('video-generation, high-resolution')
     ).toHaveAttribute('title', tags.join(', '))
@@ -308,7 +310,7 @@ describe('model cards', () => {
     ).toBeVisible()
   })
 
-  it('omits metadata fields when the model has no groups, endpoints or tags', () => {
+  it('omits tags when the model has none', () => {
     render(
       <ModelCard
         model={pricingModel({ enable_groups: [] })}
@@ -866,7 +868,7 @@ describe('model cards', () => {
     expect(onClick).toHaveBeenCalledWith('claude-sonnet-4-6')
   })
 
-  it('shows discounted effective price, strikethrough standard price, and active group badge on model cards', () => {
+  it('shows base price under all groups and applies channel group multiplier when a group is selected', () => {
     const discountedModel = pricingModel({
       model_name: 'gemini-2.5-pro',
       model_ratio: 1,
@@ -879,11 +881,37 @@ describe('model cards', () => {
       user_group_discount: 0.7,
     })
 
-    render(<ModelCard model={discountedModel} onClick={vi.fn()} tokenUnit='M' />)
+    const { rerender } = render(
+      <ModelCard model={discountedModel} onClick={vi.fn()} tokenUnit='M' />
+    )
+
+    // Under "All Groups", only the user's membership discount (svip 0.7x) applies to base price
+    const memberPill = screen.getByText('svip · 0.7x')
+    expect(memberPill).toBeVisible()
+    expect(screen.getByText('Save 30%')).toBeVisible()
+    // Input: effective 1 * 2 * 0.7 = $1.4; base 1 * 2 * 1 = $2
+    expect(screen.getByText('Input').parentElement).toHaveTextContent('$1.4')
+    expect(screen.getByText('Input').parentElement).toHaveTextContent('$2')
+    // Output: effective 1 * 2 * 3 * 0.7 = $4.2; base 1 * 2 * 3 * 1 = $6
+    expect(screen.getByText('Output').parentElement).toHaveTextContent('$4.2')
+    expect(screen.getByText('Output').parentElement).toHaveTextContent('$6')
+
+    // Selecting a specific group multiplies by that group's effective ratio
+    rerender(
+      <ModelCard
+        model={discountedModel}
+        selectedGroup='gemini'
+        onClick={vi.fn()}
+        tokenUnit='M'
+      />
+    )
 
     const ratioPill = screen.getByText('gemini · 0.56x')
     expect(ratioPill).toBeVisible()
-    expect(ratioPill).toHaveAttribute('title', '0.56x (svip 0.7x × gemini 0.8x)')
+    expect(ratioPill).toHaveAttribute(
+      'title',
+      '0.56x (svip 0.7x × gemini 0.8x)'
+    )
     expect(screen.getByText('Save 30%')).toBeVisible()
     // Input: effective 1 * 2 * 0.56 = $1.12; standard gemini 1 * 2 * 0.8 = $1.6
     expect(screen.getByText('Input').parentElement).toHaveTextContent('$1.12')
@@ -893,13 +921,21 @@ describe('model cards', () => {
     expect(screen.getByText('Output').parentElement).toHaveTextContent('$4.8')
   })
 
-  it('applies user group discount fallback and wildcard all groups in model helpers', () => {
+  it('uses base discount ratio under all groups and applies selected group ratio in model helpers', () => {
     const wildcardModel = pricingModel({
       enable_groups: ['all'],
       group_ratio: { default: 0.8, gemini: 0.64 },
       user_group_discount: 0.8,
     })
     expect(getDisplayGroupSelection(wildcardModel)).toEqual({
+      group: null,
+      ratio: 0.8,
+    })
+    expect(getDisplayGroupSelection(wildcardModel, 'all')).toEqual({
+      group: null,
+      ratio: 0.8,
+    })
+    expect(getDisplayGroupSelection(wildcardModel, 'gemini')).toEqual({
       group: 'gemini',
       ratio: 0.64,
     })
@@ -977,69 +1013,140 @@ describe('model cards', () => {
     expect(screen.getAllByText('$0').length).toBeGreaterThanOrEqual(2)
   })
 
-  it('renders compact horizontal catalog columns with member discount, strikethrough original prices, and header sort toggle', async () => {
+  it('converts displayed prices when switching displayCurrency without mutating global currency config', () => {
     vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: { models: [] } },
+      data: { success: true, data: { models: [], summary: null } },
     })
-    const onSortChange = vi.fn()
-    const onModelClick = vi.fn()
-    const discountedModel = pricingModel({
-      model_name: 'gemini-2.5-pro',
-      vendor_name: 'Google',
-      context_length: 1_000_000,
-      model_ratio: 1,
-      completion_ratio: 3,
-      cache_ratio: 0.25,
-      enable_groups: ['default', 'gemini'],
-      group_ratio: { default: 0.7, gemini: 0.56 },
-      base_group_ratio: { default: 1, gemini: 0.8 },
-      group_ratio_mode: { default: 'multiply', gemini: 'multiply' },
-      user_group: 'svip',
-      user_group_discount: 0.7,
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 7.3,
+      },
+    })
+    const model = pricingModel({
+      model_name: 'claude-opus-4-6',
+      model_ratio: 2.5,
+      completion_ratio: 5,
+      cache_ratio: 0.1,
+      enable_groups: ['default'],
+      group_ratio: { default: 1 },
     })
 
-    const user = userEvent.setup()
     const { rerender } = render(
       <QueryClientProvider client={queryClient}>
-        <PricingTable
-          models={[discountedModel]}
+        <ModelCard
+          model={model}
+          onClick={vi.fn()}
           tokenUnit='M'
-          sortBy='recommended'
-          onSortChange={onSortChange}
-          onModelClick={onModelClick}
+          displayCurrency='CNY'
+        />
+        <ModelDetailsContent
+          model={model}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={7.3}
+          usdExchangeRate={7.3}
+          tokenUnit='M'
+          displayCurrency='CNY'
         />
       </QueryClientProvider>
     )
 
-    expect(screen.getByText('gemini-2.5-pro')).toBeVisible()
-    expect(screen.getByText('1M')).toBeVisible()
-    expect(screen.getByText('Save 30%')).toBeVisible()
-    // Effective + strikethrough original for Input ($1.12 / $1.6), Output ($3.36 / $4.8), Cached ($0.28 / $0.4)
-    expect(screen.getByText('$1.12')).toBeVisible()
-    expect(screen.getByText('$1.6')).toBeVisible()
-    expect(screen.getByText('$3.36')).toBeVisible()
-    expect(screen.getByText('$4.8')).toBeVisible()
-    expect(screen.getByText('$0.28')).toBeVisible()
-    expect(screen.getByText('$0.4')).toBeVisible()
-
-    await user.click(screen.getByRole('button', { name: /Input/ }))
-    expect(onSortChange).toHaveBeenCalledWith('input-price-low')
+    // Input: 2.5 * 2 = $5 -> ¥36.5; Output: $25 -> ¥182.5; Cache: $0.5 -> ¥3.65
+    expect(screen.getAllByText('¥36.5').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('¥182.5').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('¥3.65').length).toBeGreaterThanOrEqual(2)
 
     rerender(
       <QueryClientProvider client={queryClient}>
-        <PricingTable
-          models={[discountedModel]}
+        <ModelCard
+          model={model}
+          onClick={vi.fn()}
           tokenUnit='M'
-          sortBy='input-price-low'
-          onSortChange={onSortChange}
-          onModelClick={onModelClick}
+          displayCurrency='USD'
+        />
+        <ModelDetailsContent
+          model={model}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{}}
+          autoGroups={[]}
+          priceRate={7.3}
+          usdExchangeRate={7.3}
+          tokenUnit='M'
+          displayCurrency='USD'
         />
       </QueryClientProvider>
     )
-    await user.click(screen.getByRole('button', { name: /Input/ }))
-    expect(onSortChange).toHaveBeenLastCalledWith('input-price-high')
 
-    await user.click(screen.getByText('gemini-2.5-pro'))
-    expect(onModelClick).toHaveBeenCalledWith('gemini-2.5-pro')
+    expect(screen.getAllByText('$5').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('$25').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('$0.5').length).toBeGreaterThanOrEqual(2)
+    expect(
+      useSystemConfigStore.getState().config.currency.quotaDisplayType
+    ).toBe('CNY')
+  })
+
+  it('shows resolved endpoint paths with copy URL and switches to the matching API sample on click', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { summary: null } },
+    })
+    const user = userEvent.setup()
+    const model = pricingModel({
+      model_name: 'gemini-2.5-pro',
+      supported_endpoint_types: ['gemini', 'openai'],
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ModelDetailsContent
+          model={model}
+          groupRatio={{ default: 1 }}
+          usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+          endpointMap={{
+            gemini: {
+              method: 'POST',
+              path: '/v1beta/models/{model}:generateContent',
+            },
+            openai: {
+              method: 'POST',
+              path: '/v1/chat/completions',
+            },
+          }}
+          autoGroups={[]}
+          priceRate={1}
+          usdExchangeRate={1}
+          tokenUnit='M'
+        />
+      </QueryClientProvider>
+    )
+
+    expect(
+      screen.getByText('/v1beta/models/gemini-2.5-pro:generateContent')
+    ).toBeVisible()
+    expect(screen.getByText('/v1/chat/completions')).toBeVisible()
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Copy URL /v1/chat/completions',
+      })
+    )
+    expect(await navigator.clipboard.readText()).toContain(
+      '/v1/chat/completions'
+    )
+
+    await user.click(screen.getByText('/v1/chat/completions'))
+    expect(screen.getByRole('tab', { name: 'API' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.getByRole('tab', { name: 'openai' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.queryByText('Rate limits')).not.toBeInTheDocument()
   })
 })

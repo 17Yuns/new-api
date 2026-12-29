@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  type BillingCurrencyType,
+} from '@/lib/currency'
 
 import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
 import type { PricingModel, TokenUnit, PriceType } from '../types'
@@ -149,7 +152,8 @@ export function formatPrice(
   priceRate = 1,
   usdExchangeRate = 1,
   selectedGroup?: string,
-  showCurrencySymbol = true
+  showCurrencySymbol = true,
+  displayCurrency?: BillingCurrencyType
 ): string {
   if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
     return '-'
@@ -171,6 +175,7 @@ export function formatPrice(
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
+    currencyDisplayType: displayCurrency,
   })
 }
 
@@ -185,7 +190,8 @@ export function formatGroupPrice(
   showWithRecharge = false,
   priceRate = 1,
   usdExchangeRate = 1,
-  groupRatio: Record<string, number>
+  groupRatio: Record<string, number>,
+  displayCurrency?: BillingCurrencyType
 ): string {
   if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
     return '-'
@@ -206,6 +212,7 @@ export function formatGroupPrice(
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
+    currencyDisplayType: displayCurrency,
   })
 }
 
@@ -218,7 +225,8 @@ export function formatFixedPrice(
   showWithRecharge = false,
   priceRate = 1,
   usdExchangeRate = 1,
-  groupRatio: Record<string, number>
+  groupRatio: Record<string, number>,
+  displayCurrency?: BillingCurrencyType
 ): string {
   if (model.quota_type !== QUOTA_TYPE_VALUES.REQUEST) {
     return '-'
@@ -238,6 +246,7 @@ export function formatFixedPrice(
     digitsLarge: 4,
     digitsSmall: 4,
     abbreviate: false,
+    currencyDisplayType: displayCurrency,
   })
 }
 
@@ -250,7 +259,8 @@ export function formatRequestPrice(
   priceRate = 1,
   usdExchangeRate = 1,
   selectedGroup?: string,
-  showCurrencySymbol = true
+  showCurrencySymbol = true,
+  displayCurrency?: BillingCurrencyType
 ): string {
   if (model.quota_type !== QUOTA_TYPE_VALUES.REQUEST) {
     return '-'
@@ -272,5 +282,6 @@ export function formatRequestPrice(
     digitsLarge: 4,
     digitsSmall: 4,
     abbreviate: false,
+    currencyDisplayType: displayCurrency,
   })
 }

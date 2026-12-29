@@ -86,6 +86,43 @@ export function filterByGroup(
   )
 }
 
+/**
+ * Count models per vendor within the active group filter.
+ */
+export function getVendorCountsForGroup(
+  models: PricingModel[],
+  group: string
+): { total: number; counts: Map<string, number> } {
+  const scopedModels = filterByGroup(models, group)
+  const counts = new Map<string, number>()
+  for (const model of scopedModels) {
+    if (model.vendor_name) {
+      counts.set(model.vendor_name, (counts.get(model.vendor_name) ?? 0) + 1)
+    }
+  }
+  return { total: scopedModels.length, counts }
+}
+
+/**
+ * Narrow available pricing groups to those supported by the selected vendor's models.
+ */
+export function getVisibleGroupsForVendor(
+  models: PricingModel[],
+  availableGroups: string[],
+  vendor: string
+): string[] {
+  if (vendor === FILTER_ALL) return availableGroups
+  const vendorModels = filterByVendor(models, vendor)
+  if (vendorModels.length === 0) return []
+  return availableGroups.filter((group) =>
+    vendorModels.some(
+      (model) =>
+        model.enable_groups?.includes(group) ||
+        model.enable_groups?.includes('all')
+    )
+  )
+}
+
 /** Pricing category of the active configuration, shared by filters and counts. */
 export function getModelQuotaType(
   listedModel: PricingModel
@@ -187,7 +224,9 @@ function getSortPrice(
       )?.value
       return value === undefined ? undefined : value * ratio
     }
-    return isTokenBasedModel(model) ? undefined : (model.model_price ?? 0) * ratio
+    return isTokenBasedModel(model)
+      ? undefined
+      : (model.model_price ?? 0) * ratio
   }
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'

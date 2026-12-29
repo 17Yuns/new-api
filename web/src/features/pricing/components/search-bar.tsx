@@ -28,12 +28,14 @@ export interface SearchBarProps {
   onChange: (value: string) => void
   onClear: () => void
   placeholder?: string
+  size?: 'default' | 'lg'
   className?: string
 }
 
 export function SearchBar(props: SearchBarProps) {
   const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)
+  const isLarge = props.size === 'lg'
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -51,7 +53,12 @@ export function SearchBar(props: SearchBarProps) {
 
   return (
     <div className={cn('relative', props.className)}>
-      <Search className='text-muted-foreground/65 pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2' />
+      <Search
+        className={cn(
+          'text-muted-foreground/65 pointer-events-none absolute top-1/2 -translate-y-1/2',
+          isLarge ? 'left-3.5 size-4' : 'left-3 size-3.5'
+        )}
+      />
       <input
         ref={inputRef}
         type='text'
@@ -59,14 +66,15 @@ export function SearchBar(props: SearchBarProps) {
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
         className={cn(
-          'border-border/75 bg-card placeholder:text-muted-foreground/55',
-          'hover:border-foreground/25',
-          'focus:border-foreground/35 focus:ring-ring/20 focus:ring-2',
-          'h-9 w-full rounded-xl border pr-14 pl-9 text-sm transition-all outline-none'
+          'border-border/80 bg-card placeholder:text-muted-foreground/60 shadow-[0_1px_2px_rgba(20,20,19,0.03)] dark:shadow-none',
+          'hover:border-foreground/20',
+          'focus:border-foreground/30 focus:ring-foreground/8 focus:ring-3',
+          'w-full rounded-xl border text-sm transition-all outline-none',
+          isLarge ? 'h-10.5 pr-14 pl-10' : 'h-9 pr-14 pl-9'
         )}
         aria-label={t('Search models')}
       />
-      <div className='absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1'>
+      <div className='absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1'>
         {props.value ? (
           <Button
             type='button'
@@ -79,7 +87,7 @@ export function SearchBar(props: SearchBarProps) {
             <X className='size-3.5' />
           </Button>
         ) : (
-          <kbd className='bg-muted/70 text-muted-foreground border-border/60 pointer-events-none hidden rounded-md border px-1.5 py-0.5 font-mono text-[10px] sm:inline-block'>
+          <kbd className='bg-muted/60 text-muted-foreground border-border/70 pointer-events-none hidden rounded-md border px-1.5 py-0.5 font-mono text-[10px] sm:inline-block'>
             ⌘K
           </kbd>
         )}

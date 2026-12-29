@@ -84,16 +84,16 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
         props.className
       )}
     >
-      <dl className='flex min-w-0 items-start gap-3.5 text-xs tabular-nums sm:gap-4'>
+      <dl className='flex min-w-0 items-center gap-3.5 text-xs tabular-nums sm:gap-4'>
         <div className='w-24 shrink-0'>
           <dt
             title={t(
               'Success rate excludes business rejections and includes the current partial hour.'
             )}
-            className='text-muted-foreground flex items-center justify-between gap-1 text-[10.5px] leading-4'
+            className='text-muted-foreground/75 flex items-center justify-between gap-1 text-[10.5px] leading-4'
           >
             <span>{t('Status')}</span>
-            <span className='font-mono font-medium'>
+            <span className='text-foreground/85 font-mono text-[11px] font-medium'>
               {hasSuccessRate ? `${successRate.toFixed(2)}%` : '—'}
             </span>
           </dt>
@@ -101,7 +101,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
             role='img'
             aria-label={statusLabel}
             title={statusLabel}
-            className='mt-1 flex h-2.5 w-24 items-center gap-px'
+            className='mt-1.5 flex h-1.5 w-24 items-center gap-px'
           >
             {statusSamples.length > 0 ? (
               statusSamples.map((sample) => (
@@ -109,31 +109,31 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
                   key={sample.ts}
                   aria-hidden
                   className={cn(
-                    'h-full w-[3px] shrink-0 rounded-xs',
+                    'h-full w-[3px] shrink-0 rounded-[1px]',
                     getSuccessRateDotClass(sample.success_rate)
                   )}
                 />
               ))
             ) : (
-              <span className='text-muted-foreground/60 font-mono text-[11px]'>
+              <span className='text-muted-foreground/45 font-mono text-[11px]'>
                 —
               </span>
             )}
           </dd>
         </div>
         <div title={t('Average latency')} className='shrink-0'>
-          <dt className='text-muted-foreground text-[10.5px] leading-4'>
+          <dt className='text-muted-foreground/75 text-[10.5px] leading-4'>
             {t('Latency short')}
           </dt>
-          <dd className='text-foreground/85 mt-0.5 font-mono text-xs whitespace-nowrap'>
+          <dd className='text-foreground/85 mt-0.5 font-mono text-[11.5px] font-medium whitespace-nowrap'>
             {latencyText === '—' ? '—s' : latencyText}
           </dd>
         </div>
         <div title={t('Throughput')} className='shrink-0'>
-          <dt className='text-muted-foreground text-[10.5px] leading-4'>
+          <dt className='text-muted-foreground/75 text-[10.5px] leading-4'>
             {t('Throughput short')}
           </dt>
-          <dd className='text-foreground/85 mt-0.5 font-mono text-xs whitespace-nowrap'>
+          <dd className='text-foreground/85 mt-0.5 font-mono text-[11.5px] font-medium whitespace-nowrap'>
             {throughputText === '—' ? '—t/s' : throughputText}
           </dd>
         </div>

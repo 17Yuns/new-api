@@ -16,17 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
-
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { cn } from '@/lib/utils'
 
-import { formatTokens } from '../lib/format'
+import { formatShare, formatTokens } from '../lib/format'
 import type { ModelRanking } from '../types'
 import { ModelLink, VendorLink } from './entity-links'
 import { GrowthText } from './growth-text'
 
 type ModelLeaderboardProps = {
   rows: ModelRanking[]
+  /** Optional map of model_name -> color matching the stacked bar chart above. */
+  colorMap?: Record<string, string>
   /** Density variant. `compact` is used inside per-category sections; the
    * default fits the larger overall "Top Models" section. */
   variant?: 'default' | 'compact'
@@ -34,17 +35,26 @@ type ModelLeaderboardProps = {
   limit?: number
 }
 
+function getRankBadgeClass(rank: number): string {
+  if (rank === 1) {
+    return 'bg-amber-500/15 text-amber-700 ring-1 ring-inset ring-amber-500/30 dark:bg-amber-500/20 dark:text-amber-300'
+  }
+  if (rank === 2) {
+    return 'bg-slate-500/12 text-slate-700 ring-1 ring-inset ring-slate-500/25 dark:bg-slate-400/15 dark:text-slate-200'
+  }
+  if (rank === 3) {
+    return 'bg-chart-1/14 text-chart-1 ring-1 ring-inset ring-chart-1/25'
+  }
+  return 'text-muted-foreground/75'
+}
+
 /**
- * Two-column model leaderboard list: "rank · model
- * (with vendor below) · tokens (with growth below)" rendering. Splits
- * `rows` evenly between the two columns so the visual rhythm matches a
- * single ranked list rather than two independent lists.
- *
- * Both the model name and vendor name are clickable: model jumps to
- * `/pricing/{modelName}` and vendor jumps to `/pricing?vendor={vendor}`.
+ * Two-column model leaderboard list with podium rank badges, matching chart
+ * color indicators, subtle proportional share bars, and growth pills.
  */
 export function ModelLeaderboard(props: ModelLeaderboardProps) {
   const limited = props.limit ? props.rows.slice(0, props.limit) : props.rows
+  const maxShare = Math.max(...limited.map((row) => row.share), 0.01)
   const half = Math.ceil(limited.length / 2)
   const left = limited.slice(0, half)
   const right = limited.slice(half)
@@ -55,9 +65,21 @@ export function ModelLeaderboard(props: ModelLeaderboardProps) {
   }
 
   return (
-    <div className='grid grid-cols-1 gap-x-8 md:grid-cols-2'>
-      <ModelList rows={left} variant={variant} />
-      {right.length > 0 && <ModelList rows={right} variant={variant} />}
+    <div className='grid grid-cols-1 gap-x-6 md:grid-cols-2'>
+      <ModelList
+        rows={left}
+        variant={variant}
+        colorMap={props.colorMap}
+        maxShare={maxShare}
+      />
+      {right.length > 0 && (
+        <ModelList
+          rows={right}
+          variant={variant}
+          colorMap={props.colorMap}
+          maxShare={maxShare}
+        />
+      )}
     </div>
   )
 }
@@ -65,75 +87,102 @@ export function ModelLeaderboard(props: ModelLeaderboardProps) {
 function ModelList(props: {
   rows: ModelRanking[]
   variant: 'default' | 'compact'
+  colorMap?: Record<string, string>
+  maxShare: number
 }) {
-  const { t } = useTranslation()
   const compact = props.variant === 'compact'
   return (
-    <ul>
-      {props.rows.map((row) => (
-        <li
-          key={row.model_name}
-          className={
-            compact
-              ? 'flex items-center gap-3 py-2'
-              : 'flex items-center gap-3 py-2.5'
-          }
-        >
-          <span className='text-muted-foreground/80 w-6 shrink-0 text-right font-mono text-xs tabular-nums'>
-            {row.rank}.
-          </span>
-          <span className='shrink-0'>
-            {getLobeIcon(row.vendor_icon, compact ? 20 : 22)}
-          </span>
-          <div className='min-w-0 flex-1'>
-            <ModelLink
-              modelName={row.model_name}
-              className={
-                compact
-                  ? 'text-foreground block truncate font-mono text-xs font-medium'
-                  : 'text-foreground block truncate font-mono text-sm font-medium'
-              }
-            >
-              {row.model_name}
-            </ModelLink>
-            <p
-              className={
-                compact
-                  ? 'text-muted-foreground/80 truncate text-[11px] italic'
-                  : 'text-muted-foreground/80 truncate text-xs italic'
-              }
-            >
-              by{' '}
-              <VendorLink vendor={row.vendor}>
-                {row.vendor.toLowerCase()}
-              </VendorLink>
-            </p>
-          </div>
-          <div className='shrink-0 text-right'>
-            <div
-              className={
-                compact
-                  ? 'text-foreground font-mono text-xs font-semibold tabular-nums'
-                  : 'text-foreground font-mono text-sm font-semibold tabular-nums'
-              }
-            >
-              {formatTokens(row.total_tokens)}
-              {!compact && (
-                <>
-                  {' '}
-                  <span className='text-muted-foreground/80 font-normal'>
-                    {t('tokens')}
-                  </span>
-                </>
+    <ul className='space-y-1'>
+      {props.rows.map((row) => {
+        const accentColor = props.colorMap?.[row.model_name]
+        const barWidthPct = Math.max(
+          4,
+          Math.min(100, (row.share / props.maxShare) * 100)
+        )
+        return (
+          <li
+            key={row.model_name}
+            className={cn(
+              'hover:bg-muted/40 flex items-center gap-3 rounded-xl px-2.5 transition-colors',
+              compact ? 'py-2' : 'py-2.5'
+            )}
+          >
+            <span
+              className={cn(
+                'flex size-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-semibold tabular-nums',
+                getRankBadgeClass(row.rank)
               )}
+            >
+              {row.rank}
+            </span>
+
+            <span
+              aria-hidden='true'
+              className={cn(
+                'border-border/70 from-background to-muted/45 dark:from-muted/45 dark:to-muted/20 relative flex shrink-0 items-center justify-center rounded-xl border bg-gradient-to-b shadow-[0_1px_2px_rgba(20,20,19,0.04)] dark:shadow-none',
+                compact ? 'size-8' : 'size-9'
+              )}
+            >
+              {getLobeIcon(row.vendor_icon, compact ? 18 : 20)}
+              {accentColor && (
+                <span
+                  className='ring-card absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2'
+                  style={{ backgroundColor: accentColor }}
+                />
+              )}
+            </span>
+
+            <div className='min-w-0 flex-1'>
+              <div className='flex items-baseline gap-1.5'>
+                <ModelLink
+                  modelName={row.model_name}
+                  className={cn(
+                    'text-foreground truncate font-sans font-semibold tracking-[-0.015em]',
+                    compact ? 'text-[13px]' : 'text-[14px]'
+                  )}
+                >
+                  {row.model_name}
+                </ModelLink>
+              </div>
+              <div className='text-muted-foreground mt-0.5 flex items-center gap-1.5 text-[11.5px]'>
+                <VendorLink
+                  vendor={row.vendor}
+                  className='truncate font-medium'
+                >
+                  {row.vendor}
+                </VendorLink>
+                <span aria-hidden='true' className='opacity-40'>
+                  ·
+                </span>
+                <span className='font-mono tabular-nums'>
+                  {formatShare(row.share)}
+                </span>
+              </div>
+              <div className='bg-muted/65 mt-1.5 h-1 w-full overflow-hidden rounded-full'>
+                <div
+                  className='h-full rounded-full transition-all duration-300'
+                  style={{
+                    width: `${barWidthPct}%`,
+                    backgroundColor: accentColor ?? 'var(--chart-1)',
+                  }}
+                />
+              </div>
             </div>
-            <GrowthText
-              value={row.growth_pct}
-              className={compact ? 'text-[10px]' : 'text-[11px]'}
-            />
-          </div>
-        </li>
-      ))}
+
+            <div className='flex shrink-0 flex-col items-end gap-1 text-right'>
+              <span
+                className={cn(
+                  'text-foreground font-mono leading-none font-semibold tabular-nums',
+                  compact ? 'text-xs' : 'text-[14px]'
+                )}
+              >
+                {formatTokens(row.total_tokens)}
+              </span>
+              <GrowthText value={row.growth_pct} pill />
+            </div>
+          </li>
+        )
+      })}
     </ul>
   )
 }

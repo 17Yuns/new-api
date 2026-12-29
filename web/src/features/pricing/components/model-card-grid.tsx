@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
+import type { BillingCurrencyType } from '@/lib/currency'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { DEFAULT_PRICING_PAGE_SIZE, DEFAULT_TOKEN_UNIT } from '../constants'
@@ -37,6 +38,7 @@ export interface ModelCardGridProps {
   usdExchangeRate?: number
   tokenUnit?: TokenUnit
   showRechargePrice?: boolean
+  displayCurrency?: BillingCurrencyType
   selectedGroup?: string
 }
 
@@ -92,8 +94,8 @@ export const ModelCardGrid = memo(function ModelCardGrid(
   }
 
   return (
-    <div className='flex flex-col gap-4 sm:gap-5'>
-      <div className='grid grid-cols-1 gap-3 sm:gap-4 md:grid-cols-2 xl:grid-cols-3'>
+    <div className='flex flex-col gap-5'>
+      <div className='grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3'>
         {pagedModels.map((model) => (
           <ModelCard
             key={model.id ?? model.model_name}
@@ -102,6 +104,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
             priceRate={props.priceRate}
             usdExchangeRate={props.usdExchangeRate}
             showRechargePrice={props.showRechargePrice}
+            displayCurrency={props.displayCurrency}
             selectedGroup={props.selectedGroup}
             perf={perfMap.get(model.model_name || '')}
             onClick={props.onModelClick}
@@ -110,8 +113,8 @@ export const ModelCardGrid = memo(function ModelCardGrid(
       </div>
 
       {totalPages > 1 && (
-        <div className='text-muted-foreground flex flex-col items-center justify-between gap-3 border-t px-4 py-3 text-sm sm:flex-row'>
-          <p className='text-muted-foreground'>
+        <div className='border-border/65 text-muted-foreground flex flex-col items-center justify-between gap-3 border-t pt-4 text-xs sm:flex-row'>
+          <p className='text-muted-foreground font-mono tabular-nums'>
             {t('Page {{current}} of {{total}}', {
               current: currentPage,
               total: totalPages,
@@ -124,9 +127,9 @@ export const ModelCardGrid = memo(function ModelCardGrid(
               size='sm'
               onClick={() => setPage((current) => Math.max(1, current - 1))}
               disabled={currentPage <= 1}
-              className='gap-1.5'
+              className='h-8 gap-1.5 rounded-lg px-2.5 text-xs'
             >
-              <ChevronLeft className='size-4' />
+              <ChevronLeft className='size-3.5' />
               {t('Previous page')}
             </Button>
             <Button
@@ -137,10 +140,10 @@ export const ModelCardGrid = memo(function ModelCardGrid(
                 setPage((current) => Math.min(totalPages, current + 1))
               }
               disabled={currentPage >= totalPages}
-              className='gap-1.5'
+              className='h-8 gap-1.5 rounded-lg px-2.5 text-xs'
             >
               {t('Next page')}
-              <ChevronRight className='size-4' />
+              <ChevronRight className='size-3.5' />
             </Button>
           </div>
         </div>

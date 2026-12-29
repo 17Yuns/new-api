@@ -91,9 +91,11 @@ export function HomeFooter(props: HomeFooterProps) {
                 <li>
                   <Link to='/pricing'>{t('Models & Pricing')}</Link>
                 </li>
-                <li>
-                  <Link to='/rankings'>{t('Rankings')}</Link>
-                </li>
+                {props.isAuthenticated && (
+                  <li>
+                    <Link to='/rankings'>{t('Rankings')}</Link>
+                  </li>
+                )}
                 <li>
                   {props.isAuthenticated ? (
                     <Link to='/dashboard'>{t('Console')}</Link>

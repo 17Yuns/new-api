@@ -25,7 +25,11 @@ import {
   PricingToolbar,
   type PricingToolbarProps,
 } from '../components/pricing-toolbar'
-import { filterByQuotaType } from '../lib/filters'
+import {
+  filterByQuotaType,
+  getVendorCountsForGroup,
+  getVisibleGroupsForVendor,
+} from '../lib/filters'
 import type { PricingModel } from '../types'
 
 function toolbarProps(): PricingToolbarProps {
@@ -34,8 +38,11 @@ function toolbarProps(): PricingToolbarProps {
     totalCount: 2,
     sortBy: 'name',
     tokenUnit: 'M',
-    showRechargePrice: false,
-    viewMode: 'card',
+    displayCurrency: 'CNY',
+    currencyOptions: [
+      { value: 'CNY', label: '¥ CNY' },
+      { value: 'USD', label: '$ USD' },
+    ],
     quotaTypeFilter: 'all',
     endpointTypeFilter: 'all',
     vendorFilter: 'all',
@@ -43,8 +50,7 @@ function toolbarProps(): PricingToolbarProps {
     tagFilter: 'all',
     onSortChange: vi.fn(),
     onTokenUnitChange: vi.fn(),
-    onRechargePriceChange: vi.fn(),
-    onViewModeChange: vi.fn(),
+    onDisplayCurrencyChange: vi.fn(),
     onQuotaTypeChange: vi.fn(),
     onEndpointTypeChange: vi.fn(),
     onVendorChange: vi.fn(),
@@ -318,37 +324,41 @@ describe('pricing controls', () => {
     expect(props.onTokenUnitChange).toHaveBeenCalledTimes(1)
   })
 
-  it('changes the recharge display mode with an accessible selected state', async () => {
+  it('switches display currency with an accessible selected state and omits recharge mode', async () => {
     const props = toolbarProps()
     const user = userEvent.setup()
     const { rerender } = render(<PricingToolbar {...props} />)
-    await user.click(screen.getByRole('button', { name: 'Recharge' }))
-    expect(props.onRechargePriceChange).toHaveBeenCalledWith(true)
-    rerender(<PricingToolbar {...props} showRechargePrice />)
-    expect(screen.getByRole('button', { name: 'Recharge' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    )
-    expect(screen.getByRole('button', { name: 'Standard' })).toHaveAttribute(
+    expect(
+      screen.queryByRole('button', { name: 'Recharge' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Standard' })
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '$ USD' }))
+    expect(props.onDisplayCurrencyChange).toHaveBeenCalledWith('USD')
+
+    rerender(<PricingToolbar {...props} displayCurrency='USD' />)
+    const usdButton = screen.getByRole('button', { name: '$ USD' })
+    expect(usdButton).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '¥ CNY' })).toHaveAttribute(
       'aria-pressed',
       'false'
     )
+
+    await user.click(usdButton)
+    expect(usdButton).toHaveAttribute('aria-pressed', 'true')
+    expect(props.onDisplayCurrencyChange).toHaveBeenCalledTimes(1)
   })
 
-  it('switches to table view with the keyboard and exposes the selected view', async () => {
-    const props = toolbarProps()
-    const user = userEvent.setup()
-    const { rerender } = render(<PricingToolbar {...props} />)
-    const tableButton = screen.getByRole('button', { name: 'Table view' })
-    tableButton.focus()
-    await user.keyboard('{Enter}')
-    expect(props.onViewModeChange).toHaveBeenCalledWith('table')
-    rerender(<PricingToolbar {...props} viewMode='table' />)
-    expect(tableButton).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Card view' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    )
+  it('omits the table and card view mode switcher in card-only mode', () => {
+    render(<PricingToolbar {...toolbarProps()} />)
+    expect(
+      screen.queryByRole('button', { name: 'Table view' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Card view' })
+    ).not.toBeInTheDocument()
   })
 
   it('selects price sorting from the shared dropdown', async () => {
@@ -430,5 +440,59 @@ describe('pricing controls', () => {
     expect(props.onTagChange).toHaveBeenCalledWith('all')
     await user.click(screen.getByRole('button', { name: 'Reset' }))
     expect(props.onClearFilters).toHaveBeenCalledOnce()
+  })
+
+  it('cross-filters visible groups by vendor and vendor counts by group', () => {
+    const models: PricingModel[] = [
+      {
+        id: 1,
+        model_name: 'claude-opus-4-6',
+        vendor_name: 'Anthropic',
+        quota_type: 0,
+        model_ratio: 1,
+        completion_ratio: 1,
+        enable_groups: ['default', 'claude'],
+      },
+      {
+        id: 2,
+        model_name: 'gpt-5.4',
+        vendor_name: 'OpenAI',
+        quota_type: 0,
+        model_ratio: 1,
+        completion_ratio: 1,
+        enable_groups: ['default', 'openai'],
+      },
+      {
+        id: 3,
+        model_name: 'omni-wildcard',
+        vendor_name: 'Google',
+        quota_type: 0,
+        model_ratio: 1,
+        completion_ratio: 1,
+        enable_groups: ['all'],
+      },
+    ]
+    const allGroups = ['claude', 'default', 'openai', 'deepseek']
+
+    expect(getVisibleGroupsForVendor(models, allGroups, 'all')).toEqual(
+      allGroups
+    )
+    expect(getVisibleGroupsForVendor(models, allGroups, 'Anthropic')).toEqual([
+      'claude',
+      'default',
+    ])
+    expect(getVisibleGroupsForVendor(models, allGroups, 'Google')).toEqual(
+      allGroups
+    )
+
+    const claudeScope = getVendorCountsForGroup(models, 'claude')
+    expect(claudeScope.total).toBe(2)
+    expect(claudeScope.counts.get('Anthropic')).toBe(1)
+    expect(claudeScope.counts.get('Google')).toBe(1)
+    expect(claudeScope.counts.get('OpenAI')).toBeUndefined()
+
+    const allScope = getVendorCountsForGroup(models, 'all')
+    expect(allScope.total).toBe(3)
+    expect(allScope.counts.get('OpenAI')).toBe(1)
   })
 })

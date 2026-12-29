@@ -26,7 +26,6 @@ import {
 import { Fragment, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DataTableViewModeToggle } from '@/components/data-table'
 import {
   sideDrawerContentClassName,
   sideDrawerFormClassName,
@@ -51,6 +50,7 @@ import {
 } from '@/components/ui/sheet'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { toIntlLocale } from '@/i18n/languages'
+import type { BillingCurrencyType } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -65,10 +65,14 @@ import {
   type EndpointTypeOption,
   type QuotaTypeOption,
   type SortOption,
-  type ViewMode,
 } from '../constants'
 import type { PricingModel, PricingVendor, TokenUnit } from '../types'
 import { PricingSidebar } from './pricing-sidebar'
+
+export type CurrencyOption = {
+  value: BillingCurrencyType
+  label: string
+}
 
 export interface PricingToolbarProps {
   filteredCount: number
@@ -77,10 +81,9 @@ export interface PricingToolbarProps {
   onSortChange: (value: string) => void
   tokenUnit: TokenUnit
   onTokenUnitChange: (value: TokenUnit) => void
-  showRechargePrice: boolean
-  onRechargePriceChange: (value: boolean) => void
-  viewMode: ViewMode
-  onViewModeChange: (value: ViewMode) => void
+  displayCurrency: BillingCurrencyType
+  currencyOptions: CurrencyOption[]
+  onDisplayCurrencyChange: (value: BillingCurrencyType) => void
   quotaTypeFilter: string
   endpointTypeFilter: string
   vendorFilter: string
@@ -156,12 +159,12 @@ export function PricingToolbar(props: PricingToolbarProps) {
       variant={props.activeFilterCount > 0 ? 'secondary' : 'outline'}
       size='sm'
       onClick={() => setFiltersOpen(true)}
-      className='h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium'
+      className='border-border/80 bg-background h-8 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs font-medium shadow-none'
     >
-      <SlidersHorizontal className='size-3.5' />
+      <SlidersHorizontal className='text-muted-foreground size-3.5' />
       {t('Filter')}
       {props.activeFilterCount > 0 && (
-        <Badge className='bg-foreground text-background ml-0.5 h-4 min-w-4 justify-center rounded-full px-1 text-[10px] leading-none'>
+        <Badge className='bg-foreground text-background ml-0.5 h-4 min-w-4 justify-center rounded-full px-1 font-mono text-[10px] leading-none'>
           {props.activeFilterCount}
         </Badge>
       )}
@@ -170,12 +173,12 @@ export function PricingToolbar(props: PricingToolbarProps) {
 
   const countDisplay = (
     <div className='text-muted-foreground flex shrink-0 items-baseline gap-1 text-xs'>
-      <span className='text-foreground font-semibold tabular-nums'>
+      <span className='text-foreground font-mono font-semibold tabular-nums'>
         {formatNumber(props.filteredCount, locale)}
       </span>
       <span>{props.filteredCount === 1 ? t('model') : t('models')}</span>
       {props.totalCount != null && props.filteredCount !== props.totalCount && (
-        <span className='text-muted-foreground/60 tabular-nums'>
+        <span className='text-muted-foreground/60 font-mono tabular-nums'>
           / {formatNumber(props.totalCount, locale)}
         </span>
       )}
@@ -189,7 +192,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
           key={chip.key}
           type='button'
           onClick={chip.onClear}
-          className='border-border/75 bg-background text-foreground hover:bg-muted inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors'
+          className='border-border/75 bg-background text-foreground hover:bg-muted inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors'
         >
           <span>{chip.label}</span>
           <X className='text-muted-foreground size-3' aria-hidden='true' />
@@ -202,7 +205,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
           variant='ghost'
           size='sm'
           onClick={props.onClearFilters}
-          className='text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 px-2 text-xs'
+          className='text-muted-foreground hover:text-foreground h-7 shrink-0 gap-1 rounded-md px-2 text-xs'
         >
           <RotateCcw className='size-3' />
           {t('Reset')}
@@ -214,22 +217,28 @@ export function PricingToolbar(props: PricingToolbarProps) {
   const rightControls = (
     <div className='flex min-w-0 shrink-0 flex-wrap items-center gap-2'>
       <ToggleGroup
-        value={[props.showRechargePrice ? 'recharge' : 'standard']}
+        value={[props.displayCurrency]}
         onValueChange={(values) => {
-          if (values.length > 0) {
-            props.onRechargePriceChange(values[0] === 'recharge')
+          const next = values[0]
+          if (next === 'USD' || next === 'CNY' || next === 'CUSTOM') {
+            props.onDisplayCurrencyChange(next)
           }
         }}
-        variant='outline'
+        variant='default'
         size='sm'
-        aria-label={t('Price display mode')}
+        spacing={1}
+        aria-label={t('Currency')}
+        className='border-border/65 bg-muted/45 h-8 gap-0.5 rounded-lg border p-0.5'
       >
-        <ToggleGroupItem value='standard' className='h-8 px-2.5 text-xs'>
-          {t('Standard')}
-        </ToggleGroupItem>
-        <ToggleGroupItem value='recharge' className='h-8 px-2.5 text-xs'>
-          {t('Recharge')}
-        </ToggleGroupItem>
+        {props.currencyOptions.map((option) => (
+          <ToggleGroupItem
+            key={option.value}
+            value={option.value}
+            className='text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:ring-border/70 h-full rounded-md! px-2.5 font-mono text-xs font-medium hover:bg-transparent aria-pressed:shadow-2xs aria-pressed:ring-1'
+          >
+            {option.label}
+          </ToggleGroupItem>
+        ))}
       </ToggleGroup>
       <ToggleGroup
         value={[props.tokenUnit]}
@@ -238,14 +247,22 @@ export function PricingToolbar(props: PricingToolbarProps) {
             props.onTokenUnitChange(values[0])
           }
         }}
-        variant='outline'
+        variant='default'
         size='sm'
+        spacing={1}
         aria-label={t('Token unit')}
+        className='border-border/65 bg-muted/45 h-8 gap-0.5 rounded-lg border p-0.5'
       >
-        <ToggleGroupItem value='M' className='h-8 px-2.5 font-mono text-xs'>
+        <ToggleGroupItem
+          value='M'
+          className='text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:ring-border/70 h-full rounded-md! px-2.5 font-mono text-xs font-medium hover:bg-transparent aria-pressed:shadow-2xs aria-pressed:ring-1'
+        >
           /1M
         </ToggleGroupItem>
-        <ToggleGroupItem value='K' className='h-8 px-2.5 font-mono text-xs'>
+        <ToggleGroupItem
+          value='K'
+          className='text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:ring-border/70 h-full rounded-md! px-2.5 font-mono text-xs font-medium hover:bg-transparent aria-pressed:shadow-2xs aria-pressed:ring-1'
+        >
           /1K
         </ToggleGroupItem>
       </ToggleGroup>
@@ -257,11 +274,11 @@ export function PricingToolbar(props: PricingToolbarProps) {
               type='button'
               variant='outline'
               size='sm'
-              className='h-8 gap-1.5 rounded-lg px-2.5 text-xs'
+              className='border-border/80 h-8 gap-1.5 rounded-lg px-2.5 text-xs font-medium'
             />
           }
         >
-          <ArrowUpDown className='size-3.5' />
+          <ArrowUpDown className='text-muted-foreground size-3.5' />
           <span>{sortLabels[props.sortBy as SortOption] || t('Sort')}</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end' className='w-48'>
@@ -289,18 +306,13 @@ export function PricingToolbar(props: PricingToolbarProps) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-
-      <DataTableViewModeToggle
-        value={props.viewMode}
-        onChange={props.onViewModeChange}
-      />
     </div>
   )
 
   const hasUnifiedDock = Boolean(props.vendorTabs || props.groupPills)
 
   return (
-    <div className='border-border/75 bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)]'>
+    <div className='border-border/80 bg-card overflow-hidden rounded-xl border shadow-[0_1px_2px_rgba(20,20,19,0.03)] dark:shadow-none'>
       {hasUnifiedDock ? (
         <>
           <div className='flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5'>
@@ -315,23 +327,25 @@ export function PricingToolbar(props: PricingToolbarProps) {
             {rightControls}
           </div>
 
-          <div className='border-border/60 bg-muted/20 flex flex-wrap items-center justify-between gap-2.5 border-t px-3 py-2'>
+          <div className='border-border/55 flex flex-wrap items-center justify-between gap-2.5 border-t px-3 py-2.5'>
             <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2'>
-              {props.vendorTabs ? filterButton : null}
-              {props.vendorTabs && props.groupPills ? (
-                <div className='bg-border/65 hidden h-4 w-px sm:block' />
-              ) : null}
               {props.groupPills}
               {activeFilterControls}
             </div>
-            {props.vendorTabs ? countDisplay : null}
+            <div className='flex shrink-0 items-center gap-2.5'>
+              {props.vendorTabs ? filterButton : null}
+              {props.vendorTabs ? (
+                <div className='bg-border/70 hidden h-4 w-px sm:block' />
+              ) : null}
+              {props.vendorTabs ? countDisplay : null}
+            </div>
           </div>
         </>
       ) : (
         <div className='flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5'>
           <div className='flex flex-wrap items-center gap-2'>
             {filterButton}
-            <div className='bg-border/60 hidden h-4 w-px sm:block' />
+            <div className='bg-border/70 hidden h-4 w-px sm:block' />
             {countDisplay}
             {activeFilterControls}
           </div>

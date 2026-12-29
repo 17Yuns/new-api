@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils'
 type GrowthTextProps = {
   value: number
   className?: string
+  pill?: boolean
 }
 
 /**
@@ -34,7 +35,9 @@ export function GrowthText(props: GrowthTextProps) {
     return (
       <span
         className={cn(
-          'text-muted-foreground/80 font-mono tabular-nums',
+          'text-muted-foreground/75 font-mono tabular-nums',
+          props.pill &&
+            'bg-muted/65 inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] leading-none font-medium',
           props.className
         )}
       >
@@ -50,6 +53,10 @@ export function GrowthText(props: GrowthTextProps) {
         isUp
           ? 'text-emerald-600 dark:text-emerald-400'
           : 'text-rose-600 dark:text-rose-400',
+        props.pill &&
+          (isUp
+            ? 'inline-flex items-center rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[11px] leading-none font-medium dark:bg-emerald-500/15'
+            : 'inline-flex items-center rounded-md bg-rose-500/10 px-1.5 py-0.5 text-[11px] leading-none font-medium dark:bg-rose-500/15'),
         props.className
       )}
     >

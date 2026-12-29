@@ -21,12 +21,14 @@ import { PieChart } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { getLobeIcon } from '@/lib/lobe-icon'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 import { formatShare, formatTokens } from '../lib/format'
 import type { RankingPeriod, VendorRanking, VendorShareSeries } from '../types'
-import { VendorLink } from './entity-links'
+import { ModelLink, VendorLink } from './entity-links'
+import { GrowthText } from './growth-text'
 
 const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
   today: 'Token share by model author across the last 24 hours',
@@ -105,16 +107,20 @@ export function MarketShareSection(props: MarketShareSectionProps) {
   const { resolvedTheme, themeReady } = useChartTheme()
   const chartTextColor =
     resolvedTheme === 'dark'
-      ? 'rgba(255, 255, 255, 0.68)'
-      : 'rgba(15, 23, 42, 0.58)'
+      ? 'rgba(255, 255, 255, 0.62)'
+      : 'rgba(20, 20, 19, 0.52)'
   const chartGridColor =
     resolvedTheme === 'dark'
-      ? 'rgba(255, 255, 255, 0.12)'
-      : 'rgba(15, 23, 42, 0.12)'
+      ? 'rgba(255, 255, 255, 0.08)'
+      : 'rgba(20, 20, 19, 0.08)'
 
   const colourMap = useMemo(
-    () => buildVendorColourMap(props.history.vendors.map((v) => v.name)),
-    [props.history]
+    () =>
+      buildVendorColourMap([
+        ...props.rows.map((v) => v.vendor),
+        ...props.history.vendors.map((v) => v.name),
+      ]),
+    [props.rows, props.history.vendors]
   )
 
   const orderedPoints = useMemo(() => {
@@ -137,18 +143,21 @@ export function MarketShareSection(props: MarketShareSectionProps) {
       yField: 'share',
       seriesField: 'vendor',
       stack: true,
-      paddingInner: 0.12,
+      barMaxWidth: 52,
+      paddingInner: 0.35,
+      paddingOuter: 0.2,
       legends: { visible: false },
       color: { specified: colourMap },
       axes: [
         {
           orient: 'bottom',
           label: {
-            style: { fill: chartTextColor, fontSize: 10 },
+            style: { fill: chartTextColor, fontSize: 11 },
             autoHide: true,
             autoLimit: true,
           },
           tick: { visible: false },
+          domainLine: { style: { stroke: chartGridColor } },
         },
         {
           orient: 'left',
@@ -157,12 +166,14 @@ export function MarketShareSection(props: MarketShareSectionProps) {
           label: {
             formatMethod: (val: number | string) =>
               `${Math.round(Number(val) * 100)}%`,
-            style: { fill: chartTextColor, fontSize: 10 },
+            style: { fill: chartTextColor, fontSize: 11 },
           },
           grid: {
             visible: true,
             style: { lineDash: [3, 3], stroke: chartGridColor },
           },
+          domainLine: { visible: false },
+          tick: { visible: false },
         },
       ],
       tooltip: {
@@ -202,30 +213,71 @@ export function MarketShareSection(props: MarketShareSectionProps) {
           },
         },
       },
-      animationAppear: { duration: 500 },
+      animationAppear: { duration: 400 },
     }
   }, [chartGridColor, chartTextColor, colourMap, orderedPoints])
 
   const visible = props.rows.slice(0, MAX_VENDORS_IN_LIST)
-  const half = Math.ceil(visible.length / 2)
-  const left = visible.slice(0, half)
-  const right = visible.slice(half)
 
   return (
-    <section className='bg-card overflow-hidden rounded-lg border'>
+    <section className='border-border/80 bg-card overflow-hidden rounded-2xl border shadow-[0_1px_2px_rgba(20,20,19,0.035),0_4px_12px_-6px_rgba(20,20,19,0.04)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]'>
       {/* Chart block ----------------------------------------------------- */}
-      <header className='px-5 py-4'>
-        <h2 className='text-foreground inline-flex items-center gap-2 text-base font-semibold'>
-          <PieChart className='text-primary size-4' />
-          {t('Market Share')}
-        </h2>
-        <p className='text-muted-foreground mt-1 text-sm'>
+      <header className='px-5 pt-5 pb-3 sm:px-6'>
+        <div className='flex items-center gap-2'>
+          <span className='bg-chart-1/12 text-chart-1 flex size-7 items-center justify-center rounded-lg'>
+            <PieChart className='size-3.5' aria-hidden='true' />
+          </span>
+          <h2 className='text-foreground text-[15.5px] font-semibold tracking-[-0.015em]'>
+            {t('Market Share')}
+          </h2>
+        </div>
+        <p className='text-muted-foreground mt-1.5 text-xs sm:text-[13px]'>
           {t(PERIOD_DESCRIPTIONS[props.period])}
         </p>
       </header>
 
-      <div className='px-5 pb-5'>
-        <div className='h-60 sm:h-72'>
+      {visible.length > 0 && (
+        <div className='space-y-2.5 px-5 pb-4 sm:px-6'>
+          <div className='bg-muted/50 flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full'>
+            {visible.map((vendor) => (
+              <div
+                key={vendor.vendor}
+                title={`${vendor.vendor} · ${formatShare(vendor.share)}`}
+                style={{
+                  width: `${Math.max(vendor.share * 100, 0.8)}%`,
+                  backgroundColor: colourMap[vendor.vendor] ?? '#94a3b8',
+                }}
+                className='h-full transition-all duration-300 first:rounded-l-full last:rounded-r-full'
+              />
+            ))}
+          </div>
+          <div className='flex flex-wrap items-center gap-x-4 gap-y-1.5'>
+            {visible.map((vendor) => (
+              <div
+                key={vendor.vendor}
+                className='inline-flex items-center gap-1.5 text-[11.5px]'
+              >
+                <span
+                  aria-hidden='true'
+                  className='size-2 shrink-0 rounded-full'
+                  style={{
+                    backgroundColor: colourMap[vendor.vendor] ?? '#94a3b8',
+                  }}
+                />
+                <span className='text-foreground/85 font-medium'>
+                  {vendor.vendor}
+                </span>
+                <span className='text-muted-foreground font-mono tabular-nums'>
+                  {formatShare(vendor.share)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className='px-4 pb-5 sm:px-6'>
+        <div className='h-56 sm:h-64'>
           {themeReady && spec ? (
             <VChart
               key={`vendor-share-${resolvedTheme}-${props.period}`}
@@ -237,7 +289,7 @@ export function MarketShareSection(props: MarketShareSectionProps) {
               option={VCHART_OPTION}
             />
           ) : (
-            <div className='text-muted-foreground/80 flex h-full items-center justify-center text-xs'>
+            <div className='border-border/60 bg-muted/20 text-muted-foreground flex h-full items-center justify-center rounded-xl border border-dashed text-xs'>
               {t('No history data available')}
             </div>
           )}
@@ -245,25 +297,28 @@ export function MarketShareSection(props: MarketShareSectionProps) {
       </div>
 
       {/* Vendor list block ----------------------------------------------- */}
-      <div className='border-t'>
-        <header className='px-5 pt-4 pb-2'>
-          <h3 className='text-foreground text-sm font-semibold'>
+      <div className='border-border/60 bg-muted/15 border-t'>
+        <header className='flex flex-wrap items-baseline justify-between gap-2 px-5 pt-4.5 pb-3 sm:px-6'>
+          <h3 className='text-foreground text-sm font-semibold tracking-[-0.01em]'>
             {t('By model author')}
           </h3>
-          <p className='text-muted-foreground/80 mt-0.5 text-xs'>
+          <p className='text-muted-foreground/80 text-xs'>
             {t('Vendors ranked by aggregated token volume')}
           </p>
         </header>
         {visible.length === 0 ? (
-          <div className='text-muted-foreground/80 px-5 py-8 text-center text-sm'>
+          <div className='text-muted-foreground/80 px-5 py-8 text-center text-sm sm:px-6'>
             {t('No vendor data available')}
           </div>
         ) : (
-          <div className='grid grid-cols-1 gap-x-8 px-5 pt-1 pb-4 md:grid-cols-2'>
-            <VendorList rows={left} colourMap={colourMap} />
-            {right.length > 0 && (
-              <VendorList rows={right} colourMap={colourMap} />
-            )}
+          <div className='grid grid-cols-1 gap-3 px-5 pb-5 sm:px-6 md:grid-cols-2'>
+            {visible.map((vendor) => (
+              <VendorCard
+                key={vendor.vendor}
+                vendor={vendor}
+                color={colourMap[vendor.vendor] ?? '#94a3b8'}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -271,40 +326,75 @@ export function MarketShareSection(props: MarketShareSectionProps) {
   )
 }
 
-function VendorList(props: {
-  rows: VendorRanking[]
-  colourMap: Record<string, string>
-}) {
+function VendorCard(props: { vendor: VendorRanking; color: string }) {
+  const { t } = useTranslation()
+  const vendor = props.vendor
+  const sharePct = Math.max(2, Math.min(100, vendor.share * 100))
+
   return (
-    <ul>
-      {props.rows.map((vendor) => (
-        <li key={vendor.vendor} className='flex items-center gap-3 py-2.5'>
-          <span className='text-muted-foreground/80 w-6 shrink-0 text-right font-mono text-xs tabular-nums'>
-            {vendor.rank}.
-          </span>
+    <div className='border-border/65 bg-background/85 hover:border-border dark:bg-card/80 flex flex-col gap-3 rounded-xl border p-3.5 transition-colors'>
+      <div className='flex items-center gap-3'>
+        <span className='text-muted-foreground/75 w-5 shrink-0 font-mono text-xs font-semibold tabular-nums'>
+          #{vendor.rank}
+        </span>
+        <span
+          aria-hidden='true'
+          className='border-border/70 from-background to-muted/45 dark:from-muted/45 dark:to-muted/20 relative flex size-9 shrink-0 items-center justify-center rounded-xl border bg-gradient-to-b shadow-[0_1px_2px_rgba(20,20,19,0.04)] dark:shadow-none'
+        >
+          {getLobeIcon(vendor.vendor_icon, 20)}
           <span
-            aria-hidden
-            className='size-2.5 shrink-0 rounded-full'
-            style={{
-              backgroundColor: props.colourMap[vendor.vendor] ?? '#94a3b8',
-            }}
+            className='ring-background dark:ring-card absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2'
+            style={{ backgroundColor: props.color }}
           />
-          <VendorLink
-            vendor={vendor.vendor}
-            className='text-foreground min-w-0 flex-1 truncate text-sm font-medium'
-          >
-            {vendor.vendor}
-          </VendorLink>
-          <div className='shrink-0 text-right'>
-            <div className='text-foreground font-mono text-sm font-semibold tabular-nums'>
-              {formatTokens(vendor.total_tokens)}
-            </div>
-            <div className='text-muted-foreground/80 font-mono text-[11px] tabular-nums'>
-              {formatShare(vendor.share)}
-            </div>
+        </span>
+        <div className='min-w-0 flex-1'>
+          <div className='flex items-center gap-2'>
+            <VendorLink
+              vendor={vendor.vendor}
+              className='text-foreground truncate font-sans text-[14.5px] font-semibold tracking-[-0.015em]'
+            >
+              {vendor.vendor}
+            </VendorLink>
+            <span className='text-muted-foreground/80 shrink-0 text-[11px] tabular-nums'>
+              {vendor.models_count} {t('models')}
+            </span>
           </div>
-        </li>
-      ))}
-    </ul>
+          {vendor.top_model && (
+            <div className='mt-1 flex items-center gap-1.5 text-[11px]'>
+              <span className='text-muted-foreground/70 shrink-0'>
+                {t('Top model')}
+              </span>
+              <ModelLink
+                modelName={vendor.top_model}
+                className='bg-muted/65 text-foreground/85 truncate rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium'
+              >
+                {vendor.top_model}
+              </ModelLink>
+            </div>
+          )}
+        </div>
+        <div className='flex shrink-0 flex-col items-end gap-1 text-right'>
+          <div className='flex items-baseline gap-1.5'>
+            <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
+              {formatTokens(vendor.total_tokens)}
+            </span>
+            <span className='text-muted-foreground font-mono text-[11.5px] tabular-nums'>
+              {formatShare(vendor.share)}
+            </span>
+          </div>
+          <GrowthText value={vendor.growth_pct} pill />
+        </div>
+      </div>
+
+      <div className='bg-muted/65 h-1.5 w-full overflow-hidden rounded-full'>
+        <div
+          className='h-full rounded-full transition-all duration-300'
+          style={{
+            width: `${sharePct}%`,
+            backgroundColor: props.color,
+          }}
+        />
+      </div>
+    </div>
   )
 }
