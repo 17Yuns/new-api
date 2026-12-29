@@ -2,6 +2,8 @@ module github.com/QuantumNous/new-api/tokenkit
 
 go 1.26
 
+toolchain go1.27.5
+
 require (
 	github.com/stretchr/testify v1.11.1
 	github.com/tiktoken-go/tokenizer v0.8.1

@@ -2,6 +2,8 @@ module github.com/QuantumNous/new-api/relaykit
 
 go 1.25.1
 
+toolchain go1.27.5
+
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.5
 	github.com/google/uuid v1.6.0
