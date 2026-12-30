@@ -71,6 +71,16 @@ type SampleContext = {
   modelName: string
   endpointType: string
   endpointPath: string
+  method: string
+  custom: boolean
+}
+
+function shellQuote(value: string) {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function shellJsonBody(body: string) {
+  return `  -d ${shellQuote(body.replaceAll('\n', '\n      '))}`
 }
 
 function buildChatSample(lang: Lang, ctx: SampleContext): string {
@@ -97,25 +107,26 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
 
   if (lang === 'curl') {
     return [
-      `curl ${url} \\`,
+      `curl ${shellQuote(url)} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${bodyJson.replaceAll('\n', '\n     ')}'`,
+      shellJsonBody(bodyJson),
     ].join('\n')
   }
 
   if (lang === 'python') {
     return [
+      'import os',
       'from openai import OpenAI',
       '',
       'client = OpenAI(',
-      `    base_url="${ctx.baseUrl}/v1",`,
-      `    api_key="<YOUR_API_KEY>",`,
+      `    base_url=${JSON.stringify(`${ctx.baseUrl}/v1`)},`,
+      `    api_key=os.environ["${ctx.apiKeyEnv}"],`,
       ')',
       '',
       isResponses
-        ? `response = client.${fnCall}(\n    model="${ctx.modelName}",\n    input="${userMessage}",\n)\n\nprint(response.output_text)`
-        : `completion = client.${fnCall}(\n    model="${ctx.modelName}",\n    messages=[\n        {"role": "user", "content": "${userMessage}"}\n    ],\n)\n\nprint(completion.choices[0].message.content)`,
+        ? `response = client.${fnCall}(\n    model=${JSON.stringify(ctx.modelName)},\n    input="${userMessage}",\n)\n\nprint(response.output_text)`
+        : `completion = client.${fnCall}(\n    model=${JSON.stringify(ctx.modelName)},\n    messages=[\n        {"role": "user", "content": "${userMessage}"}\n    ],\n)\n\nprint(completion.choices[0].message.content)`,
     ].join('\n')
   }
 
@@ -124,24 +135,24 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
       `import OpenAI from 'openai'`,
       '',
       `const client = new OpenAI({`,
-      `  baseURL: '${ctx.baseUrl}/v1',`,
+      `  baseURL: ${JSON.stringify(`${ctx.baseUrl}/v1`)},`,
       `  apiKey: process.env.${ctx.apiKeyEnv},`,
       `})`,
       '',
       isResponses
-        ? `const response = await client.${fnCall}({\n  model: '${ctx.modelName}',\n  input: '${userMessage}',\n})\n\nconsole.log(response.output_text)`
-        : `const completion = await client.${fnCall}({\n  model: '${ctx.modelName}',\n  messages: [{ role: 'user', content: '${userMessage}' }],\n})\n\nconsole.log(completion.choices[0].message.content)`,
+        ? `const response = await client.${fnCall}({\n  model: ${JSON.stringify(ctx.modelName)},\n  input: '${userMessage}',\n})\n\nconsole.log(response.output_text)`
+        : `const completion = await client.${fnCall}({\n  model: ${JSON.stringify(ctx.modelName)},\n  messages: [{ role: 'user', content: '${userMessage}' }],\n})\n\nconsole.log(completion.choices[0].message.content)`,
     ].join('\n')
   }
 
   return [
-    `const response = await fetch('${url}', {`,
+    `const response = await fetch(${JSON.stringify(url)}, {`,
     `  method: 'POST',`,
     `  headers: {`,
     `    Authorization: \`Bearer \${process.env.${ctx.apiKeyEnv}}\`,`,
     `    'Content-Type': 'application/json',`,
     `  },`,
-    `  body: JSON.stringify(${bodyJson}),`,
+    `  body: JSON.stringify(${bodyJson.replaceAll('\n', '\n  ')}),`,
     `})`,
     '',
     `const data = await response.json()`,
@@ -164,24 +175,25 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
       2
     )
     return [
-      `curl ${url} \\`,
+      `curl ${shellQuote(url)} \\`,
       `  -H "x-api-key: $${ctx.apiKeyEnv}" \\`,
       `  -H "anthropic-version: 2023-06-01" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      shellJsonBody(body),
     ].join('\n')
   }
   if (lang === 'python') {
     return [
+      'import os',
       'import anthropic',
       '',
       'client = anthropic.Anthropic(',
-      `    base_url="${ctx.baseUrl}",`,
-      `    api_key="<YOUR_API_KEY>",`,
+      `    base_url=${JSON.stringify(ctx.baseUrl)},`,
+      `    api_key=os.environ["${ctx.apiKeyEnv}"],`,
       ')',
       '',
       `message = client.messages.create(`,
-      `    model="${ctx.modelName}",`,
+      `    model=${JSON.stringify(ctx.modelName)},`,
       `    max_tokens=1024,`,
       `    messages=[{"role": "user", "content": "${userMessage}"}],`,
       ')',
@@ -194,12 +206,12 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
       `import Anthropic from '@anthropic-ai/sdk'`,
       '',
       `const client = new Anthropic({`,
-      `  baseURL: '${ctx.baseUrl}',`,
+      `  baseURL: ${JSON.stringify(ctx.baseUrl)},`,
       `  apiKey: process.env.${ctx.apiKeyEnv},`,
       `})`,
       '',
       `const message = await client.messages.create({`,
-      `  model: '${ctx.modelName}',`,
+      `  model: ${JSON.stringify(ctx.modelName)},`,
       `  max_tokens: 1024,`,
       `  messages: [{ role: 'user', content: '${userMessage}' }],`,
       `})`,
@@ -208,7 +220,7 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
     ].join('\n')
   }
   return [
-    `const response = await fetch('${url}', {`,
+    `const response = await fetch(${JSON.stringify(url)}, {`,
     `  method: 'POST',`,
     `  headers: {`,
     `    'x-api-key': process.env.${ctx.apiKeyEnv},`,
@@ -216,7 +228,7 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
     `    'Content-Type': 'application/json',`,
     `  },`,
     `  body: JSON.stringify({`,
-    `    model: '${ctx.modelName}',`,
+    `    model: ${JSON.stringify(ctx.modelName)},`,
     `    max_tokens: 1024,`,
     `    messages: [{ role: 'user', content: '${userMessage}' }],`,
     `  }),`,
@@ -227,56 +239,118 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
   ].join('\n')
 }
 
-function buildGeminiSample(lang: Lang, ctx: SampleContext): string {
-  const url = `${ctx.baseUrl}${ctx.endpointPath}?key=$${ctx.apiKeyEnv}`
-  const userMessage = 'Explain quantum entanglement in one paragraph.'
-
+// Direct HTTP keeps the configured path and method when an SDK would
+// use its own endpoint. All clients share the same request body.
+function buildHttpSample(lang: Lang, ctx: SampleContext): string {
+  const url = ctx.baseUrl + ctx.endpointPath
+  const text = 'Explain quantum entanglement in one paragraph.'
+  const model = ctx.modelName
+  const method = ctx.method
+  let payload: Record<string, unknown>
+  switch (ctx.endpointType) {
+    case 'gemini':
+      payload = { contents: [{ role: 'user', parts: [{ text }] }] }
+      break
+    case 'jina-rerank':
+      payload = {
+        model,
+        query: 'Where is the Eiffel Tower?',
+        documents: [
+          'Paris is home to the Eiffel Tower.',
+          'The Colosseum is in Rome.',
+        ],
+        top_n: 1,
+      }
+      break
+    case 'openai-video':
+      payload = { model, prompt: 'A koi swims across a sunlit pond.' }
+      break
+    case 'image-generation':
+      payload = { model, prompt: 'A serene koi pond at sunset.' }
+      break
+    case 'embeddings':
+    case 'openai-response':
+      payload = { model, input: text }
+      break
+    case 'openai-response-compact':
+      payload = { model, input: [{ role: 'user', content: text }] }
+      break
+    case 'deepseek-tools-search':
+    case 'openai-alpha-search':
+      payload = { model, query: text }
+      break
+    case 'deepseek-tools-fetch':
+      payload = { model, url: 'https://example.com/' }
+      break
+    case 'anthropic':
+      payload = {
+        model,
+        max_tokens: 1024,
+        messages: [{ role: 'user', content: text }],
+      }
+      break
+    case 'openai':
+      payload = { model, messages: [{ role: 'user', content: text }] }
+      break
+    default:
+      payload = { model }
+  }
+  const withBody = method !== 'GET' && method !== 'HEAD'
+  const body = JSON.stringify(payload, null, 2)
+  const key = ctx.apiKeyEnv
+  const gemini = ctx.endpointType === 'gemini'
+  const anthropic = ctx.endpointType === 'anthropic'
+  let authHeader = 'Authorization'
+  if (gemini) authHeader = 'x-goog-api-key'
+  if (anthropic) authHeader = 'x-api-key'
+  const prefix = gemini || anthropic ? '' : 'Bearer '
   if (lang === 'curl') {
-    const body = JSON.stringify(
-      { contents: [{ parts: [{ text: userMessage }] }] },
-      null,
-      2
-    )
-    return [
-      `curl '${url}' \\`,
-      `  -H 'Content-Type: application/json' \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
-    ].join('\n')
+    const lines = [
+      `curl -X ${method} ${shellQuote(url)}`,
+      `  -H "${authHeader}: ${prefix}$${key}"`,
+      ...(anthropic ? ['  -H "anthropic-version: 2023-06-01"'] : []),
+    ]
+    if (withBody) {
+      lines.push('  -H "Content-Type: application/json"', shellJsonBody(body))
+    }
+    return lines.join(' \\\n')
   }
   if (lang === 'python') {
     return [
-      'import google.generativeai as genai',
+      'import os',
+      'import requests',
       '',
-      `genai.configure(api_key="<YOUR_API_KEY>")`,
-      '',
-      `model = genai.GenerativeModel("${ctx.modelName}")`,
-      `response = model.generate_content("${userMessage}")`,
-      '',
-      `print(response.text)`,
-    ].join('\n')
-  }
-  if (lang === 'typescript') {
-    return [
-      `import { GoogleGenerativeAI } from '@google/generative-ai'`,
-      '',
-      `const genAI = new GoogleGenerativeAI(process.env.${ctx.apiKeyEnv}!)`,
-      `const model = genAI.getGenerativeModel({ model: '${ctx.modelName}' })`,
-      '',
-      `const result = await model.generateContent('${userMessage}')`,
-      `console.log(result.response.text())`,
+      'response = requests.request(',
+      `    "${method}",`,
+      `    ${JSON.stringify(url)},`,
+      '    headers={',
+      `        "${authHeader}": "${prefix}" + os.environ["${key}"],`,
+      ...(anthropic ? ['        "anthropic-version": "2023-06-01",'] : []),
+      '    },',
+      ...(withBody
+        ? [
+            `    json=${JSON.stringify(payload, null, 4).replaceAll('\n', '\n    ')},`,
+          ]
+        : []),
+      ')',
+      'response.raise_for_status()',
+      'print(response.text)',
     ].join('\n')
   }
   return [
-    `const response = await fetch('${url}', {`,
-    `  method: 'POST',`,
-    `  headers: { 'Content-Type': 'application/json' },`,
-    `  body: JSON.stringify({`,
-    `    contents: [{ parts: [{ text: '${userMessage}' }] }],`,
-    `  }),`,
-    `})`,
+    `const response = await fetch(${JSON.stringify(url)}, {`,
+    `  method: '${method}',`,
+    '  headers: {',
+    `    '${authHeader}': '${prefix}' + process.env.${key},`,
+    ...(anthropic ? ["    'anthropic-version': '2023-06-01',"] : []),
+    ...(withBody ? ["    'Content-Type': 'application/json',"] : []),
+    '  },',
+    ...(withBody
+      ? [`  body: JSON.stringify(${body.replaceAll('\n', '\n  ')}),`]
+      : []),
+    '})',
     '',
-    `const data = await response.json()`,
-    `console.log(data.candidates[0].content.parts[0].text)`,
+    'console.log(await response.text())',
   ].join('\n')
 }
 
@@ -287,20 +361,21 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
   if (lang === 'curl') {
     const body = JSON.stringify({ model: ctx.modelName, input: text }, null, 2)
     return [
-      `curl ${url} \\`,
+      `curl ${shellQuote(url)} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      shellJsonBody(body),
     ].join('\n')
   }
   if (lang === 'python') {
     return [
+      'import os',
       'from openai import OpenAI',
       '',
-      `client = OpenAI(base_url="${ctx.baseUrl}/v1", api_key="<YOUR_API_KEY>")`,
+      `client = OpenAI(base_url=${JSON.stringify(`${ctx.baseUrl}/v1`)}, api_key=os.environ["${ctx.apiKeyEnv}"])`,
       '',
       'response = client.embeddings.create(',
-      `    model="${ctx.modelName}",`,
+      `    model=${JSON.stringify(ctx.modelName)},`,
       `    input="${text}",`,
       ')',
       '',
@@ -312,12 +387,12 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
       `import OpenAI from 'openai'`,
       '',
       `const client = new OpenAI({`,
-      `  baseURL: '${ctx.baseUrl}/v1',`,
+      `  baseURL: ${JSON.stringify(`${ctx.baseUrl}/v1`)},`,
       `  apiKey: process.env.${ctx.apiKeyEnv},`,
       `})`,
       '',
       `const response = await client.embeddings.create({`,
-      `  model: '${ctx.modelName}',`,
+      `  model: ${JSON.stringify(ctx.modelName)},`,
       `  input: '${text}',`,
       `})`,
       '',
@@ -325,14 +400,14 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
     ].join('\n')
   }
   return [
-    `const response = await fetch('${url}', {`,
+    `const response = await fetch(${JSON.stringify(url)}, {`,
     `  method: 'POST',`,
     `  headers: {`,
     `    Authorization: \`Bearer \${process.env.${ctx.apiKeyEnv}}\`,`,
     `    'Content-Type': 'application/json',`,
     `  },`,
     `  body: JSON.stringify({`,
-    `    model: '${ctx.modelName}',`,
+    `    model: ${JSON.stringify(ctx.modelName)},`,
     `    input: '${text}',`,
     `  }),`,
     `})`,
@@ -353,20 +428,21 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       2
     )
     return [
-      `curl ${url} \\`,
+      `curl ${shellQuote(url)} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '${body.replaceAll('\n', '\n     ')}'`,
+      shellJsonBody(body),
     ].join('\n')
   }
   if (lang === 'python') {
     return [
+      'import os',
       'from openai import OpenAI',
       '',
-      `client = OpenAI(base_url="${ctx.baseUrl}/v1", api_key="<YOUR_API_KEY>")`,
+      `client = OpenAI(base_url=${JSON.stringify(`${ctx.baseUrl}/v1`)}, api_key=os.environ["${ctx.apiKeyEnv}"])`,
       '',
       'response = client.images.generate(',
-      `    model="${ctx.modelName}",`,
+      `    model=${JSON.stringify(ctx.modelName)},`,
       `    prompt="${prompt}",`,
       `    size="1024x1024",`,
       `    n=1,`,
@@ -380,12 +456,12 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
       `import OpenAI from 'openai'`,
       '',
       `const client = new OpenAI({`,
-      `  baseURL: '${ctx.baseUrl}/v1',`,
+      `  baseURL: ${JSON.stringify(`${ctx.baseUrl}/v1`)},`,
       `  apiKey: process.env.${ctx.apiKeyEnv},`,
       `})`,
       '',
       `const response = await client.images.generate({`,
-      `  model: '${ctx.modelName}',`,
+      `  model: ${JSON.stringify(ctx.modelName)},`,
       `  prompt: '${prompt}',`,
       `  size: '1024x1024',`,
       `  n: 1,`,
@@ -395,14 +471,14 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
     ].join('\n')
   }
   return [
-    `const response = await fetch('${url}', {`,
+    `const response = await fetch(${JSON.stringify(url)}, {`,
     `  method: 'POST',`,
     `  headers: {`,
     `    Authorization: \`Bearer \${process.env.${ctx.apiKeyEnv}}\`,`,
     `    'Content-Type': 'application/json',`,
     `  },`,
     `  body: JSON.stringify({`,
-    `    model: '${ctx.modelName}',`,
+    `    model: ${JSON.stringify(ctx.modelName)},`,
     `    prompt: '${prompt}',`,
     `    size: '1024x1024',`,
     `    n: 1,`,
@@ -419,13 +495,14 @@ function buildSample(
   endpointType: string,
   ctx: SampleContext
 ): string {
+  if (ctx.custom || ctx.method !== 'POST') return buildHttpSample(lang, ctx)
   if (endpointType === 'anthropic') return buildAnthropicSample(lang, ctx)
-  if (endpointType === 'gemini') return buildGeminiSample(lang, ctx)
-  if (endpointType === 'embeddings' || endpointType === 'jina-rerank') {
-    return buildEmbeddingSample(lang, ctx)
-  }
+  if (endpointType === 'embeddings') return buildEmbeddingSample(lang, ctx)
   if (endpointType === 'image-generation') return buildImageSample(lang, ctx)
-  return buildChatSample(lang, ctx)
+  if (endpointType === 'openai' || endpointType === 'openai-response') {
+    return buildChatSample(lang, ctx)
+  }
+  return buildHttpSample(lang, ctx)
 }
 
 // ---------------------------------------------------------------------------
@@ -458,12 +535,23 @@ function CodeSamplesSection(props: {
     const types = props.model.supported_endpoint_types || []
     return types
       .map((type) => {
-        const info = props.endpointMap[type] || {}
+        const info =
+          props.model.endpoint_overrides?.[type] ??
+          props.endpointMap[type] ??
+          {}
         let path = info.path || ''
         if (path && path.includes('{model}')) {
           path = replaceModelInPath(path, props.model.model_name || '')
         }
-        return { type, path, method: info.method || 'POST' }
+        const method = info.method?.toUpperCase() || 'POST'
+        return {
+          type,
+          path,
+          method: /^(GET|HEAD|POST|PUT|PATCH|DELETE)$/.test(method)
+            ? method
+            : 'POST',
+          custom: Boolean(props.model.endpoint_overrides?.[type]),
+        }
       })
       .filter((e) => Boolean(e.path))
   }, [props.model, props.endpointMap])
@@ -495,6 +583,8 @@ function CodeSamplesSection(props: {
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
+    method: activeEndpoint.method,
+    custom: activeEndpoint.custom,
   })
 
   return (
@@ -548,11 +638,9 @@ function CodeSamplesSection(props: {
       </div>
 
       <p className='text-muted-foreground mt-2 text-xs'>
-        {t('Replace')}{' '}
-        <code className='bg-muted rounded px-1 py-0.5 font-mono text-[11px]'>
-          {'<YOUR_API_KEY>'}
-        </code>{' '}
-        {t('with the API key from your token settings.')}
+        {t('Set {{variable}} to the API key from your token settings.', {
+          variable: 'NEW_API_KEY',
+        })}
       </p>
     </section>
   )

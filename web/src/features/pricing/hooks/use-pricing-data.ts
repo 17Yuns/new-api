@@ -21,19 +21,29 @@ import { useMemo } from 'react'
 
 import { useStatus } from '@/hooks/use-status'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { useAuthStore } from '@/stores/auth-store'
+import { type AuthUser, useAuthStore } from '@/stores/auth-store'
 
 import { getPricing } from '../api'
 
+export function pricingQueryKey(user: AuthUser | null) {
+  return [
+    'pricing',
+    user?.id ?? 'anon',
+    user?.group ?? '',
+    user?.quota,
+    user?.used_quota,
+    user?.request_count,
+    user?.aff_count,
+    user?.role,
+  ] as const
+}
+
 export function usePricingData(enabled = true) {
   const { status } = useStatus()
-  const authUserId = useAuthStore((s) => s.auth.user?.id ?? null)
-  const authUserGroup = useAuthStore((s) => s.auth.user?.group ?? '')
   const user = useAuthStore((s) => s.auth.user)
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing', authUserId ?? 'anon', authUserGroup, user?.quota,
-      user?.used_quota, user?.request_count, user?.aff_count, user?.role],
+    queryKey: pricingQueryKey(user),
     queryFn: async () => requireServerSuccess(await getPricing()),
     staleTime: 0,
     enabled,

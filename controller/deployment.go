@@ -2,7 +2,7 @@ package controller
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -66,7 +66,7 @@ func TestIoNetConnection(c *gin.Context) {
 		return
 	}
 	if len(bytes.TrimSpace(rawBody)) > 0 {
-		if err := json.Unmarshal(rawBody, &req); err != nil {
+		if err := common.Unmarshal(rawBody, &req); err != nil {
 			common.ApiErrorMsg(c, "invalid request payload")
 			return
 		}
@@ -87,7 +87,8 @@ func TestIoNetConnection(c *gin.Context) {
 	client := ionet.NewEnterpriseClient(apiKey)
 	result, err := client.GetMaxGPUsPerContainer()
 	if err != nil {
-		if apiErr, ok := err.(*ionet.APIError); ok {
+		var apiErr *ionet.APIError
+		if errors.As(err, &apiErr) {
 			message := strings.TrimSpace(apiErr.Message)
 			if message == "" {
 				message = "failed to validate api key"
@@ -99,21 +100,9 @@ func TestIoNetConnection(c *gin.Context) {
 		return
 	}
 
-	totalHardware := 0
-	totalAvailable := 0
-	if result != nil {
-		totalHardware = len(result.Hardware)
-		totalAvailable = result.Total
-		if totalAvailable == 0 {
-			for _, hw := range result.Hardware {
-				totalAvailable += hw.Available
-			}
-		}
-	}
-
 	common.ApiSuccess(c, gin.H{
-		"hardware_count":  totalHardware,
-		"total_available": totalAvailable,
+		"hardware_count":  len(result.Hardware),
+		"total_available": result.Total,
 	})
 }
 
@@ -583,9 +572,12 @@ func GetAvailableReplicas(c *gin.Context) {
 
 	gpuCount := 1
 	if gpuCountStr != "" {
-		if parsed, err := strconv.Atoi(gpuCountStr); err == nil && parsed > 0 {
-			gpuCount = parsed
+		parsed, err := strconv.Atoi(gpuCountStr)
+		if err != nil || parsed < 1 {
+			common.ApiErrorMsg(c, "invalid gpu_count parameter")
+			return
 		}
+		gpuCount = parsed
 	}
 
 	replicas, err := client.GetAvailableReplicas(hardwareID, gpuCount)

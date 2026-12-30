@@ -200,6 +200,28 @@ func TestRedisFixedWindowRepairsCounterWithoutTTL(t *testing.T) {
 	assert.False(t, redisServer.Exists(key), "a recovered counter must not remain permanently rate-limited")
 }
 
+func TestEmailRateLimitSharesRecipientBudgetAcrossIPs(t *testing.T) {
+	server, client := useRateLimitMiniRedis(t)
+	t.Setenv("EMAIL_VERIFICATION_RATE_LIMIT", "1")
+	t.Setenv("EMAIL_VERIFICATION_RATE_LIMIT_DURATION", "45")
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	router.GET("/:flow", EmailVerificationRateLimit(), EmailRecipientRateLimit(), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+	const register = "/verify?email=Example@TEST.invalid"
+	const reset = "/reset?email=%20example@test.invalid"
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, register, "192.0.2.81:1234").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, reset, "192.0.2.82:1234").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/verify?email=other@test.invalid", "192.0.2.81:1234").Code)
+	assert.NotContains(t, strings.Join(server.Keys(), ","), "@")
+	server.FastForward(45 * time.Second)
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, reset, "192.0.2.82:1234").Code)
+	require.NoError(t, client.Close())
+	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, register, "192.0.2.83:1234").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, reset, "192.0.2.84:1234").Code)
+}
+
 func TestRedisFailurePolicies(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	_, redisClient := useRateLimitMiniRedis(t)

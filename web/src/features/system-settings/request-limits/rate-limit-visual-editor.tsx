@@ -17,13 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Plus, Search } from 'lucide-react'
-import { useState, useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { safeJsonParseWithValidation } from '../utils/json-parser'
 import { isObjectRecord } from '../utils/json-validators'
@@ -40,7 +42,8 @@ export function RateLimitVisualEditor({
   value,
   onChange,
 }: RateLimitVisualEditorProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [searchText, setSearchText] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editData, setEditData] = useState<RateLimitEntry | null>(null)
@@ -93,9 +96,13 @@ export function RateLimitVisualEditor({
       delete parsed[editData.groupName]
     }
 
-    parsed[data.groupName] = [data.maxRequests, data.maxSuccess]
-
-    onChange(JSON.stringify(parsed, null, 2))
+    onChange(
+      JSON.stringify(
+        { ...parsed, [data.groupName]: [data.maxRequests, data.maxSuccess] },
+        null,
+        2
+      )
+    )
   }
 
   const handleDelete = (groupName: string) => {
@@ -132,7 +139,7 @@ export function RateLimitVisualEditor({
             className='pl-9'
           />
         </div>
-        <Button onClick={handleAdd}>
+        <Button type='button' onClick={handleAdd}>
           <Plus className='mr-2 h-4 w-4' />
           {t('Add group')}
         </Button>
@@ -151,7 +158,7 @@ export function RateLimitVisualEditor({
         columns={[
           {
             id: 'group',
-            header: t('Group Name'),
+            header: t('Pricing group'),
             cellClassName: 'font-medium',
             cell: (limit) => limit.groupName,
           },
@@ -164,7 +171,7 @@ export function RateLimitVisualEditor({
               <span className='font-mono'>
                 {limit.maxRequests === 0
                   ? t('Unlimited')
-                  : limit.maxRequests.toLocaleString()}
+                  : formatNumber(limit.maxRequests, locale)}
               </span>
             ),
           },
@@ -175,7 +182,7 @@ export function RateLimitVisualEditor({
             cellClassName: 'text-right',
             cell: (limit) => (
               <span className='font-mono'>
-                {limit.maxSuccess.toLocaleString()}
+                {formatNumber(limit.maxSuccess, locale)}
               </span>
             ),
           },
@@ -201,6 +208,7 @@ export function RateLimitVisualEditor({
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         onSave={handleSave}
+        existingGroups={rateLimits.map(({ groupName }) => groupName)}
         editData={editData}
       />
     </div>

@@ -2,6 +2,9 @@ package model
 
 import (
 	"errors"
+	"github.com/QuantumNous/new-api/common"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,4 +109,59 @@ func TestConsumeAuthFlowWithActionRollsBackTogether(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, flow.ConsumedAt)
 	require.NoError(t, ClaimExternalAuthAssertion(AuthFlowPurposeTelegramAssertion, "assertion-a", time.Now().Add(time.Minute)))
+}
+
+func TestSharedAccountEmailCodes(t *testing.T) {
+	truncateTables(t)
+	const email = "sample@example.org"
+	const purpose = AuthFlowPurposeRegistration
+	old, err := IssueAccountEmailCode(email, "89bfe4", purpose, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, old.flow.Payload, "89bfe4")
+	assert.NotContains(t, old.flow.Payload, email)
+	_, err = VerifyAccountEmailCode(email, "89bfe4", AuthFlowPurposePasswordReset)
+	assert.ErrorIs(t, err, ErrAuthFlowInvalid)
+	_, err = IssueAccountEmailCode(email, "12d3f4", purpose, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, old.Consume(), ErrAuthFlowInvalid)
+	require.NoError(t, old.Revoke())
+	_, err = VerifyAccountEmailCode(email, "89bfe4", purpose)
+	require.ErrorIs(t, err, ErrAuthFlowInvalid)
+	first, err := VerifyAccountEmailCode(" Sample@example.org ", "12d3f4", purpose)
+	require.NoError(t, err)
+	second, err := VerifyAccountEmailCode(email, "12d3f4", purpose)
+	require.NoError(t, err)
+	var claims atomic.Int32
+	var wg sync.WaitGroup
+	for _, claim := range []*AccountEmailCode{first, second} {
+		wg.Go(func() {
+			if claimErr := claim.Consume(); claimErr == nil {
+				claims.Add(1)
+			} else {
+				assert.ErrorIs(t, claimErr, ErrAuthFlowInvalid)
+			}
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, int32(1), claims.Load())
+	_, err = VerifyAccountEmailCode(email, "12d3f4", purpose)
+	require.ErrorIs(t, err, ErrAuthFlowInvalid)
+	_, err = IssueAccountEmailCode(email, "a1af1b", purpose, nil)
+	require.NoError(t, err)
+	for range maxAccountEmailAttempts {
+		_, err = VerifyAccountEmailCode(email, "000000", purpose)
+		require.ErrorIs(t, err, ErrAuthFlowInvalid)
+	}
+	_, err = VerifyAccountEmailCode(email, "a1af1b", purpose)
+	assert.ErrorIs(t, err, ErrAuthFlowInvalid)
+	owner := User{Username: "prior-owner", Email: email, Status: common.UserStatusEnabled, AuthVersion: 1, AffCode: "former"}
+	require.NoError(t, DB.Create(&owner).Error)
+	reset := common.GenerateVerificationCode(0)
+	_, err = IssueAccountEmailCode(email, reset, AuthFlowPurposePasswordReset, &owner)
+	require.NoError(t, err)
+	require.NoError(t, DB.Model(&owner).Update("auth_version", 2).Error)
+	_, err = ResetPasswordWithEmailCode(email, reset, "test-password")
+	require.ErrorIs(t, err, ErrAuthFlowInvalid)
+	require.NoError(t, DB.First(&owner, owner.Id).Error)
+	assert.Empty(t, owner.Password)
 }

@@ -24,7 +24,11 @@ import {
   applyStreamingChunk,
   completeAssistantMessage,
 } from '../message-streaming-utils'
-import { createLoadingAssistantMessage } from '../message-utils'
+import {
+  createLoadingAssistantMessage,
+  createUserMessage,
+  formatMessageForAPI,
+} from '../message-utils'
 
 const reasoningCases = [
   {
@@ -126,4 +130,23 @@ describe('chat completion reasoning', () => {
       { type: 'content', chunk: 'Answer' },
     ])
   })
+})
+
+test('does not replay generated images or reasoning as assistant text', () => {
+  const image = '![image](data:image/png;base64,aGVsbG8=)'
+  const link = '![remote](https://images.example/image.jpg)'
+  const answer = completeAssistantMessage(
+    applyStreamingChunk(
+      createLoadingAssistantMessage(),
+      'content',
+      `<think>plan</think>First ${image} and ${image} ${link}`
+    )
+  )
+  expect(formatMessageForAPI(answer)).toEqual({
+    role: 'assistant',
+    content: `First [image] and [image] ${link}`,
+  })
+  expect(answer.versions[0].content).toContain(image)
+  expect(answer.reasoning?.content).toBe('plan')
+  expect(formatMessageForAPI(createUserMessage(image)).content).toBe(image)
 })

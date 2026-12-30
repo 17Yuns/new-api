@@ -21,6 +21,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CustomOAuthIcon } from '@/components/custom-oauth-icon'
 import { BadgeCell } from '@/components/data-table/core/badge-cell'
 import { StaticDataTable } from '@/components/data-table/static/static-data-table'
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
@@ -72,7 +73,7 @@ export function ProviderTable(props: ProviderTableProps) {
             header: t('Icon'),
             cell: (provider) =>
               provider.icon ? (
-                <span className='text-lg'>{provider.icon}</span>
+                <CustomOAuthIcon icon={provider.icon} />
               ) : (
                 <span className='text-muted-foreground text-sm'>--</span>
               ),

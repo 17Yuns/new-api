@@ -21,7 +21,7 @@ import { CreditCard, Landmark } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { IconAlipay, IconWeChat, IconStripe } from '@/assets/brand-icons'
-import { ReactIconByName } from '@/components/react-icon-by-name'
+import { ConfiguredIcon } from '@/components/configured-icon'
 
 import { PAYMENT_TYPES, PAYMENT_ICON_COLORS } from '../constants'
 
@@ -30,35 +30,9 @@ import { PAYMENT_TYPES, PAYMENT_ICON_COLORS } from '../constants'
 // ============================================================================
 
 /**
- * Resolves a backend-provided image URL to https only. Rejects http:,
- * data:, blob:, file:, relative paths, and URLs with userinfo, which are unsafe
- * or ambiguous in <img src/>.
- */
-function normalizeHttpIconUrl(raw: string | undefined | null): string | null {
-  if (!raw) return null
-  const s = raw.trim()
-  if (!s) return null
-  if (!/^https:\/\//i.test(s)) return null
-
-  let url: URL
-  try {
-    url = new URL(s)
-  } catch {
-    return null
-  }
-  if (url.protocol !== 'https:') {
-    return null
-  }
-  if (url.username || url.password) {
-    return null
-  }
-  return url.toString()
-}
-
-/**
  * Get payment method icon component
  *
- * When icon is provided, render a safe http(s) image URL or resolve it as a
+ * When icon is provided, render a safe HTTPS image URL or resolve it as a
  * react-icons component name. Invalid configured icons intentionally render
  * nothing instead of falling back to the payment type.
  */
@@ -69,26 +43,12 @@ export function getPaymentIcon(
   altName?: string
 ): ReactNode {
   const iconValue = icon?.trim()
-  const safeIconUrl = normalizeHttpIconUrl(iconValue)
-  if (safeIconUrl) {
-    return (
-      <img
-        src={safeIconUrl}
-        alt={altName || paymentType || 'payment'}
-        className={className}
-        style={{ objectFit: 'contain' }}
-        loading='lazy'
-        decoding='async'
-        referrerPolicy='no-referrer'
-      />
-    )
-  }
   if (iconValue) {
     return (
-      <ReactIconByName
-        name={iconValue}
+      <ConfiguredIcon
+        icon={iconValue}
         className={className}
-        title={altName || paymentType || iconValue}
+        label={altName || paymentType || iconValue}
       />
     )
   }

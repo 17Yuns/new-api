@@ -59,6 +59,16 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	switch info.RelayMode {
 	case constant.RelayModeCompletions:
 		return convertCf2CompletionsRequest(*request), nil
+	case constant.RelayModeChatCompletions:
+		if request.Stream != nil && *request.Stream {
+			options := dto.StreamOptions{}
+			if request.StreamOptions != nil {
+				options = *request.StreamOptions
+			}
+			options.IncludeUsage = new(true)
+			request.StreamOptions = &options
+		}
+		return request, nil
 	default:
 		return request, nil
 	}

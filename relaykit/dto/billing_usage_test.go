@@ -177,3 +177,25 @@ func TestBillingUsageJSONUsesProtocolNamedFields(t *testing.T) {
 	assert.Nil(t, clone.ClaudeUsage.BillingUsage)
 	assert.Nil(t, clone.GeminiUsageMetadata.BillingUsage)
 }
+
+func TestGeminiInputFromTotal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		metadata GeminiUsageMetadata
+		want     int
+	}{
+		{"missing prompt", GeminiUsageMetadata{TotalTokenCount: 1947, CandidatesTokenCount: 1258, ThoughtsTokenCount: 178}, 511},
+		{"tool input included once", GeminiUsageMetadata{TotalTokenCount: 1947, CandidatesTokenCount: 1258, ThoughtsTokenCount: 178, ToolUsePromptTokenCount: 100}, 511},
+		{"explicit prompt wins", GeminiUsageMetadata{TotalTokenCount: 1947, PromptTokenCount: 11, CandidatesTokenCount: 1258, ThoughtsTokenCount: 178}, 11},
+		{"incomplete total", GeminiUsageMetadata{TotalTokenCount: 10, CandidatesTokenCount: 20}, 0},
+		{"only total", GeminiUsageMetadata{TotalTokenCount: 123}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			billing := NewGeminiChatBillingUsage(&tc.metadata)
+			require.NotNil(t, billing)
+			usage, ok := billing.CanonicalUsage()
+			require.True(t, ok)
+			assert.Equal(t, tc.want, usage.PromptTokens)
+		})
+	}
+}

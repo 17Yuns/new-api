@@ -242,3 +242,53 @@ func TestOllamaStreamHandlerDoneToolCalls(t *testing.T) {
 	assert.Equal(t, constant.FinishReasonToolCalls, *chunks[stopChunkIndex].Choices[0].FinishReason)
 	assert.Contains(t, w.Body.String(), "data: [DONE]")
 }
+
+func TestOllamaToolCallFinishReason(t *testing.T) {
+	const body = `{"message":{"tool_calls":[{"function":{"name":"lookup","arguments":{"q":"x"}}}]},"done":false}
+{"done":true,"done_reason":"length"}`
+	for _, stream := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		info := &relaycommon.RelayInfo{
+			IsStream:    stream,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "llama3.1"},
+		}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+		_, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+		require.Nil(t, apiErr)
+		assert.Contains(t, w.Body.String(), `"name":"lookup"`, "stream=%t", stream)
+		assert.Contains(t, w.Body.String(), `"finish_reason":"length"`, "stream=%t", stream)
+	}
+}
+
+func TestOllamaPromptCacheUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		cached     int
+	}{
+		{"reported", `"prompt_eval_cached_count":7,`, 7},
+		{"unreported", "", 0},
+		{"invalid", `"prompt_eval_cached_count":-1,`, 0},
+		{"inconsistent", `"prompt_eval_cached_count":13,`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, stream := range []bool{false, true} {
+				handler := ollamaChatHandler
+				if stream {
+					handler = ollamaStreamHandler
+				}
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				raw := `{"model":"local","message":{"role":"assistant","content":"hi"},"done":true,"prompt_eval_count":12,` + tc.data + `"eval_count":3}`
+				info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "local"}, ShouldIncludeUsage: true}
+				usage, apiErr := handler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(raw))})
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, 12, usage.PromptTokens)
+				assert.Equal(t, 15, usage.TotalTokens)
+				assert.Equal(t, tc.cached, usage.PromptTokensDetails.CachedTokens)
+			}
+		})
+	}
+}

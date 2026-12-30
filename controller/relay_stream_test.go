@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -262,7 +263,7 @@ func TestRelayKeepAliveHonorsStreamSettings(t *testing.T) {
 			c.Request.Header.Set("Content-Type", "application/json")
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, "claude-sonnet-4-20250514")
 			Relay(c, types.RelayFormatClaude)
-			require.Equal(t, http.StatusInternalServerError, recorder.Code)
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
 			require.Contains(t, recorder.Header().Get("Content-Type"), "application/json")
 			require.NotContains(t, recorder.Body.String(), ": PING")
 			var response map[string]any
@@ -322,4 +323,27 @@ func TestStreamKeepAliveCancellation(t *testing.T) {
 	_, err := c.Writer.WriteString("data: done\n\n")
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(recorder.Body.String(), "data: done\n\n"))
+}
+
+func TestRelayHeartbeatSwitchesWithGroup(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{IsStream: true}
+	for _, test := range []struct {
+		mode  string
+		total int
+	}{
+		{"delayed", 0}, {"immediate", 1}, {"off", 1}, {"immediate", 2},
+	} {
+		stop := startRelayHeartbeat(c, info, types.RelayFormatOpenAI, &model.SchedulingPolicy{Heartbeat: test.mode, DelaySeconds: 3600, IntervalSeconds: 3600})
+		stop()
+		assert.Equal(t, test.total, strings.Count(w.Body.String(), ": PING"))
+		assert.False(t, helper.HasStreamOutput(c))
+		assert.Equal(t, test.mode == "off", info.DisablePing)
+	}
+	require.NoError(t, helper.PingData(c))
+	assert.False(t, helper.HasStreamOutput(c))
+	require.NoError(t, helper.StringData(c, "first model data"))
+	assert.True(t, helper.HasStreamOutput(c))
 }

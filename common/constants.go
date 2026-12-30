@@ -185,6 +185,13 @@ var RelayHTTP2PingTimeout int     // seconds to wait for a PING acknowledgement
 // ResponseHeaderTimeout only bounds the wait for the response headers; once the
 // headers arrive, streaming is unaffected.
 var RelayResponseHeaderTimeout int // unit is second
+
+// RelayResponseBodyTimeout bounds a stalled upstream body read in seconds.
+// Zero disables the read timeout independently of the overall request timeout.
+var RelayResponseBodyTimeout int
+
+// MaxResponsesBodyMB limits buffering of a single non-streaming Responses JSON.
+var MaxResponsesBodyMB int
 var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
 

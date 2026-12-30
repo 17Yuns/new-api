@@ -36,11 +36,14 @@ export type HealthSettings = {
     | 'auto_ban_only'
     | 'passive_recovery'
 }
-export type RequestPolicySettings = RetrySettings &
+export type RequestPolicySettings = {
+  SchedulingPolicies: string
+} & RetrySettings &
   HealthSettings &
   Pick<ChannelAffinitySettings, keyof ChannelAffinitySettings>
 
 export const defaultRequestPolicySettings: RequestPolicySettings = {
+  SchedulingPolicies: '[]',
   RetryTimes: 0,
   AutomaticRetryStatusCodes:
     '100-199,300-399,401-407,409-499,500-503,505-523,525-599',

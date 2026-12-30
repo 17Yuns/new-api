@@ -46,6 +46,7 @@ const defaultOperationsSettings: OperationsSettings = {
   SMTPInsecureSkipVerify: false,
   SMTPForceAuthLogin: false,
   WorkerUrl: '',
+  WorkerRequiredEnabled: false,
   WorkerValidKey: '',
   WorkerAllowHttpImageRequestEnabled: false,
   LogConsumeEnabled: false,

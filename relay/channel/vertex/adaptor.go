@@ -187,6 +187,13 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	suffix := ""
+	if info.RelayMode == constant.RelayModeEmbeddings {
+		suffix = "predict"
+		if strings.HasPrefix(info.UpstreamModelName, "gemini-embedding-2") {
+			suffix = "embedContent"
+		}
+		return a.getRequestUrl(info, info.UpstreamModelName, suffix)
+	}
 	if a.RequestMode == RequestModeGemini {
 		if info.IsStream {
 			suffix = "streamGenerateContent?alt=sse"
@@ -329,8 +336,33 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
-	//TODO implement me
-	return nil, errors.New("not implemented")
+	inputs := request.ParseInput()
+	batch, isBatch := request.Input.([]any)
+	if len(inputs) == 0 || isBatch && len(batch) != len(inputs) {
+		return nil, types.NewErrorWithStatusCode(errors.New("Vertex embeddings require text input"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if request.EncodingFormat != "" && request.EncodingFormat != "float" && request.EncodingFormat != "base64" {
+		return nil, types.NewErrorWithStatusCode(errors.New("unsupported embedding encoding"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if strings.HasPrefix(info.UpstreamModelName, "gemini-embedding-2") {
+		if len(inputs) != 1 {
+			return nil, types.NewErrorWithStatusCode(errors.New("Vertex embedContent returns a single vector per request"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		body := map[string]any{"content": map[string]any{"parts": []map[string]string{{"text": inputs[0]}}}}
+		if request.Dimensions != nil {
+			body["outputDimensionality"] = *request.Dimensions
+		}
+		return body, nil
+	}
+	instances := make([]map[string]string, len(inputs))
+	for i, text := range inputs {
+		instances[i] = map[string]string{"content": text}
+	}
+	body := map[string]any{"instances": instances}
+	if request.Dimensions != nil {
+		body["parameters"] = map[string]int{"outputDimensionality": *request.Dimensions}
+	}
+	return body, nil
 }
 
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
@@ -343,6 +375,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info.RelayMode == constant.RelayModeEmbeddings {
+		return vertexEmbeddingResponse(c, resp, info)
+	}
 	claudeAdaptor := claude.Adaptor{}
 	if info.IsStream {
 		switch a.RequestMode {

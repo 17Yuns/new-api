@@ -16,8 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, getUserGroups, getUserModels } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { getAstrLinkModelGroups } from './lib/astrlink'
 import type {
   ApiKey,
   ApiResponse,
@@ -31,6 +33,25 @@ import type {
 // ============================================================================
 // API Key Management
 // ============================================================================
+
+// Blank token groups use the account's default pricing group, which can
+// differ from the user's own group.
+export async function getApiKeyModels(
+  group?: string | null,
+  autoGroups?: string[] | null
+) {
+  const tokenGroup =
+    group ||
+    requireServerSuccess(await getUserGroups()).default_group ||
+    'default'
+  const groups = getAstrLinkModelGroups({ tokenGroup, autoGroups })
+  const responses = await Promise.all(
+    (groups ?? []).map(
+      async (name) => requireServerSuccess(await getUserModels(name)).data ?? []
+    )
+  )
+  return [...new Set(responses.flat())]
+}
 
 // Get paginated API keys list
 export async function getApiKeys(
@@ -49,6 +70,7 @@ export async function searchApiKeys(
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)
   if (token) queryParams.set('token', token)
+  if (params.status) queryParams.set('status', params.status)
   if (p != null) queryParams.set('p', String(p))
   if (size != null) queryParams.set('size', String(size))
   const res = await api.get(`/api/token/search?${queryParams.toString()}`)
@@ -87,7 +109,7 @@ export async function updateApiKey(
 
 // Delete a single API key
 export async function deleteApiKey(id: number): Promise<ApiResponse> {
-  const res = await api.delete(`/api/token/${id}/`)
+  const res = await api.post(`/api/token/${id}/delete`)
   return res.data
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -32,7 +33,7 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 	sqlDB, err := database.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Log{}))
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Log{}, &model.Channel{}))
 	model.DB, model.LOG_DB = database, database
 	common.RedisEnabled = false
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
@@ -106,4 +107,70 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 	for _, key := range []string{"channel_id", "channel_name", "channel_type"} {
 		assert.NotContains(t, userOther, key)
 	}
+
+	// Three separate requests: successful retry, failed retry, and a retry
+	// that never got another channel. Only the first two hide the first error.
+	for _, tc := range []struct {
+		requestID          string
+		retried, succeeded bool
+	}{
+		{"retry-success", true, true},
+		{"retry-failed", true, false},
+		{"retry-unavailable", false, false},
+	} {
+		t.Run(tc.requestID, func(t *testing.T) {
+			ctx.Set(common.RequestIdKey, tc.requestID)
+			ctx.Set("token_id", 42)
+			ctx.Set("channel_id", 101)
+			policy := service.RequestPolicy(ctx)
+			policy.BeginAttempt(&model.Channel{Id: 101}, "default")
+			service.RecordPolicyFailure(ctx, 101, apiErr, service.PolicyDecision{Action: "retry"})
+			processChannelError(ctx, channelSnapshot, apiErr, nil)
+			ctx.Set("channel_id", 202)
+			ctx.Set("token_id", 43)
+			policy.FlushPendingError(ctx, tc.retried)
+			if tc.retried {
+				policy.BeginAttempt(&model.Channel{Id: 202}, "default")
+				if tc.succeeded {
+					require.NoError(t, database.Create(&model.Log{UserId: 7, RequestId: tc.requestID, TokenId: 42, Type: model.LogTypeConsume, Quota: 25}).Error)
+				} else {
+					service.RecordPolicyFailure(ctx, 202, apiErr, service.PolicyDecision{Action: "stop"})
+					processChannelError(ctx, types.ChannelError{ChannelId: 202}, apiErr, nil)
+				}
+			}
+			policy.FlushPendingError(ctx, false)
+			filter := model.LogFilter{RequestId: tc.requestID, Types: model.LogTypesForScope(model.LogScopeModel)}
+			visible, count, err := model.GetUserLogs(7, filter, 0, 1)
+			require.NoError(t, err)
+			require.Len(t, visible, 1)
+			assert.Equal(t, int64(1), count)
+			expectedType, expectedChannel := model.LogTypeError, 101
+			if tc.succeeded {
+				expectedType, expectedChannel = model.LogTypeConsume, 0
+			} else if tc.retried {
+				expectedChannel = 202
+			}
+			assert.Equal(t, expectedType, visible[0].Type)
+			assert.Equal(t, expectedChannel, visible[0].ChannelId)
+			assert.NotContains(t, visible[0].Other, "admin_info")
+			var exported []int
+			require.NoError(t, model.StreamUserLogs(t.Context(), 7, filter, func(log *model.Log) error { exported = append(exported, log.Type); return nil }))
+			assert.Equal(t, []int{expectedType}, exported)
+			filter.Type = model.LogTypeError
+			admin, all, err := model.GetAllLogs(filter, 0, 5)
+			require.NoError(t, err)
+			want := 1
+			if tc.retried && !tc.succeeded {
+				want++
+			}
+			require.Len(t, admin, want)
+			assert.Equal(t, int64(want), all)
+			assert.Equal(t, 101, admin[want-1].ChannelId)
+			assert.Equal(t, 42, admin[want-1].TokenId)
+			assert.Equal(t, model.LogTypeError, admin[want-1].Type)
+		})
+	}
+	recent, err := model.GetLogByTokenId(42)
+	require.NoError(t, err)
+	assert.Len(t, recent, 2)
 }

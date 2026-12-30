@@ -91,6 +91,7 @@ export const channelSchema = z.object({
   tag: z.string().nullish(),
   setting: z.string().nullish(),
   param_override: z.string().nullish(),
+  has_param_override: z.boolean().optional(),
   header_override: z.string().nullish(),
   remark: z.string().default(''),
   max_input_tokens: z.number().default(0),
@@ -125,6 +126,16 @@ export interface ChannelSettings {
   http2_connection_shards?: number
   tls_insecure_skip_verify?: boolean
   no_charge_empty_failure?: boolean
+  claude_refusal_billing?: 'normal' | 'official' | 'platform'
+  video_delivery?: {
+    mode: 'direct' | 'gateway'
+    max_response_mb: number
+    timeout_seconds: number
+    retention_minutes?: number
+    use_sync_endpoint?: boolean
+  }
+  concurrency_limit?: number
+  responses_reasoning_summary?: boolean
 }
 
 export interface ChannelOtherSettings {

@@ -37,6 +37,9 @@ type CustomOAuthProviderResponse struct {
 	WellKnown             string `json:"well_known"`
 	AuthStyle             int    `json:"auth_style"`
 	AccessPolicy          string `json:"access_policy"`
+	SelectAccount         bool   `json:"select_account"`
+	ProviderLogout        bool   `json:"provider_logout"`
+	EndSessionEndpoint    string `json:"end_session_endpoint"`
 	AccessDeniedMessage   string `json:"access_denied_message"`
 }
 
@@ -67,7 +70,8 @@ func toCustomOAuthProviderResponse(p *model.CustomOAuthProvider) *CustomOAuthPro
 		WellKnown:             p.WellKnown,
 		AuthStyle:             p.AuthStyle,
 		AccessPolicy:          p.AccessPolicy,
-		AccessDeniedMessage:   p.AccessDeniedMessage,
+		SelectAccount:         p.SelectAccount, ProviderLogout: p.ProviderLogout, EndSessionEndpoint: p.EndSessionEndpoint,
+		AccessDeniedMessage: p.AccessDeniedMessage,
 	}
 }
 
@@ -132,6 +136,9 @@ type CreateCustomOAuthProviderRequest struct {
 	WellKnown             string `json:"well_known"`
 	AuthStyle             int    `json:"auth_style"`
 	AccessPolicy          string `json:"access_policy"`
+	SelectAccount         bool   `json:"select_account"`
+	ProviderLogout        bool   `json:"provider_logout"`
+	EndSessionEndpoint    string `json:"end_session_endpoint"`
 	AccessDeniedMessage   string `json:"access_denied_message"`
 }
 
@@ -163,7 +170,7 @@ func FetchCustomOAuthDiscovery(c *gin.Context) {
 	targetURL = strings.TrimSpace(targetURL)
 
 	parsedURL, err := url.Parse(targetURL)
-	if err != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+	if err != nil || parsedURL.Hostname() == "" || parsedURL.User != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
 		common.ApiErrorT(c, "Invalid Discovery URL. Only http and https are supported")
 		return
 	}
@@ -178,7 +185,11 @@ func FetchCustomOAuthDiscovery(c *gin.Context) {
 	}
 	httpReq.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := service.GetSSRFProtectedHTTPClient()
+	if client == nil {
+		common.ApiErrorT(c, "Unable to connect to {{provider}} server, please try again later", providerParams("OIDC"))
+		return
+	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		common.ApiErrorT(c, "Unable to connect to {{provider}} server, please try again later", providerParams("OIDC"))
@@ -192,7 +203,7 @@ func FetchCustomOAuthDiscovery(c *gin.Context) {
 	}
 
 	var discovery map[string]any
-	if err = common.DecodeJson(resp.Body, &discovery); err != nil {
+	if err = common.DecodeJson(http.MaxBytesReader(c.Writer, resp.Body, 1<<20), &discovery); err != nil {
 		common.ApiErrorT(c, "Failed to parse the Discovery configuration: {{error}}", map[string]any{"error": common.PublicError(err).Error()})
 		return
 	}
@@ -245,9 +256,13 @@ func CreateCustomOAuthProvider(c *gin.Context) {
 		WellKnown:             req.WellKnown,
 		AuthStyle:             req.AuthStyle,
 		AccessPolicy:          req.AccessPolicy,
-		AccessDeniedMessage:   req.AccessDeniedMessage,
+		SelectAccount:         req.SelectAccount, ProviderLogout: req.ProviderLogout, EndSessionEndpoint: req.EndSessionEndpoint,
+		AccessDeniedMessage: req.AccessDeniedMessage,
 	}
 
+	if !validateCustomOIDCLogout(c, provider) {
+		return
+	}
 	if err := model.CreateCustomOAuthProvider(provider); err != nil {
 		common.ApiError(c, err)
 		return
@@ -275,9 +290,12 @@ type UpdateCustomOAuthProviderRequest struct {
 	UsernameField         string  `json:"username_field"`
 	DisplayNameField      string  `json:"display_name_field"`
 	EmailField            string  `json:"email_field"`
-	WellKnown             *string `json:"well_known"`            // Optional: if nil, keep existing
-	AuthStyle             *int    `json:"auth_style"`            // Optional: if nil, keep existing
-	AccessPolicy          *string `json:"access_policy"`         // Optional: if nil, keep existing
+	WellKnown             *string `json:"well_known"`    // Optional: if nil, keep existing
+	AuthStyle             *int    `json:"auth_style"`    // Optional: if nil, keep existing
+	AccessPolicy          *string `json:"access_policy"` // Optional: if nil, keep existing
+	SelectAccount         *bool   `json:"select_account"`
+	ProviderLogout        *bool   `json:"provider_logout"`
+	EndSessionEndpoint    *string `json:"end_session_endpoint"`
 	AccessDeniedMessage   *string `json:"access_denied_message"` // Optional: if nil, keep existing
 }
 
@@ -374,6 +392,18 @@ func UpdateCustomOAuthProvider(c *gin.Context) {
 		provider.AccessDeniedMessage = *req.AccessDeniedMessage
 	}
 
+	if req.SelectAccount != nil {
+		provider.SelectAccount = *req.SelectAccount
+	}
+	if req.ProviderLogout != nil {
+		provider.ProviderLogout = *req.ProviderLogout
+	}
+	if req.EndSessionEndpoint != nil {
+		provider.EndSessionEndpoint = *req.EndSessionEndpoint
+	}
+	if !validateCustomOIDCLogout(c, provider) {
+		return
+	}
 	if err := model.UpdateCustomOAuthProvider(provider); err != nil {
 		common.ApiError(c, err)
 		return

@@ -149,3 +149,53 @@ func TestSubscriptionGroupCacheRefreshFailureDoesNotChangeCommittedResult(t *tes
 	require.NoError(t, DB.Where("user_id = ?", user.Id).First(&subscription).Error)
 	assert.Equal(t, "active", subscription.Status)
 }
+
+func TestRenewalRestoresGroupAcrossContiguousGrants(t *testing.T) {
+	truncateTables(t)
+	user := User{Username: "renewals", Group: "default"}
+	require.NoError(t, DB.Create(&user).Error)
+	plan := SubscriptionPlan{Title: "renewals", DurationUnit: SubscriptionDurationMonth, DurationValue: 1, UpgradeGroup: "pro", Enabled: true}
+	require.NoError(t, DB.Create(&plan).Error)
+	first, err := CreateUserSubscriptionFromPlanTx(DB, user.Id, &plan, "test")
+	require.NoError(t, err)
+	second, err := CreateUserSubscriptionFromPlanTx(DB, user.Id, &plan, "test")
+	require.NoError(t, err)
+	assert.Equal(t, "default", second.PrevUserGroup)
+	_, err = AdminDeleteUserSubscription(first.Id)
+	require.NoError(t, err)
+	require.NoError(t, DB.First(&user, user.Id).Error)
+	assert.Equal(t, "pro", user.Group)
+	_, err = AdminInvalidateUserSubscription(second.Id)
+	require.NoError(t, err)
+	require.NoError(t, DB.First(&user, user.Id).Error)
+	assert.Equal(t, "default", user.Group)
+}
+
+func TestLegacyRenewalGroupOnExpiration(t *testing.T) {
+	truncateTables(t)
+	now := GetDBTimestamp()
+	for i, tc := range []struct {
+		group  string
+		oldEnd int64
+		want   string
+	}{
+		{"pro", now - 45, "default"},
+		{"pro", now - 61, "pro"},
+		{"manual", now - 45, "manual"},
+	} {
+		user := User{Username: fmt.Sprintf("renewal-%d", i), AffCode: fmt.Sprintf("aff-%d", i), Group: tc.group}
+		require.NoError(t, DB.Create(&user).Error)
+		for _, sub := range []UserSubscription{
+			{UserId: user.Id, PlanId: 1, StartTime: now - 100, EndTime: tc.oldEnd, UpgradeGroup: "pro", PrevUserGroup: "default", Status: "expired"},
+			{UserId: user.Id, PlanId: 1, StartTime: now - 60, EndTime: now - 20, UpgradeGroup: "pro", Status: "expired"},
+			{UserId: user.Id, PlanId: 1, StartTime: now - 30, EndTime: now - 5, UpgradeGroup: "pro", Status: "active"},
+		} {
+			require.NoError(t, DB.Create(&sub).Error)
+		}
+		count, err := ExpireDueSubscriptions(10)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count)
+		require.NoError(t, DB.First(&user, user.Id).Error)
+		assert.Equal(t, tc.want, user.Group)
+	}
+}

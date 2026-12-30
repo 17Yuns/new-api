@@ -35,6 +35,7 @@ type TextResponse struct {
 type OpenAITextResponseChoice struct {
 	Index        int `json:"index"`
 	Message      `json:"message"`
+	Logprobs     *any   `json:"logprobs,omitempty"`
 	FinishReason string `json:"finish_reason"`
 }
 
@@ -87,6 +88,7 @@ type ChatCompletionsStreamResponseChoice struct {
 }
 
 type ChatCompletionsStreamResponseChoiceDelta struct {
+	Refusal          *string            `json:"refusal,omitempty"`
 	Content          *string            `json:"content,omitempty"`
 	ReasoningContent *string            `json:"reasoning_content,omitempty"`
 	Reasoning        *string            `json:"reasoning,omitempty"`
@@ -128,7 +130,7 @@ type ToolCallResponse struct {
 	// Index is not nil only in chat completion chunk object
 	Index    *int                    `json:"index,omitempty"`
 	ID       string                  `json:"id,omitempty"`
-	Type     any                     `json:"type"`
+	Type     any                     `json:"type,omitempty"`
 	Function FunctionResponse        `json:"function"`
 	Custom   *CustomToolCallResponse `json:"custom,omitempty"`
 }
@@ -415,9 +417,26 @@ type OpenAIResponsesResponse struct {
 	Metadata           json.RawMessage    `json:"metadata"`
 }
 
+// MarkIncomplete gives the terminal event precedence over a missing, null
+// or contradictory completed status without turning failures into successes.
+func (o *OpenAIResponsesResponse) MarkIncomplete() {
+	if status := o.StatusString(); status == "" || status == "completed" {
+		o.Status = []byte(`"incomplete"`)
+	}
+}
+
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
 func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)
+}
+
+func (o *OpenAIResponsesResponse) StatusString() string {
+	if o == nil || len(o.Status) == 0 {
+		return ""
+	}
+	var status string
+	_ = kitutil.Unmarshal(o.Status, &status)
+	return strings.TrimSpace(status)
 }
 
 type IncompleteDetails struct {
@@ -613,9 +632,23 @@ func ResponsesArgumentsString(arguments json.RawMessage) string {
 }
 
 type ResponsesOutputContent struct {
+	Refusal     string `json:"refusal,omitempty"`
+	Logprobs    []any  `json:"logprobs,omitempty"`
 	Type        string `json:"type"`
 	Text        string `json:"text"`
 	Annotations []any  `json:"annotations"`
+}
+
+// A refusal has neither the text nor the annotations fields of output_text.
+func (c ResponsesOutputContent) MarshalJSON() ([]byte, error) {
+	if c.Type == ContentTypeRefusal {
+		return kitutil.Marshal(struct {
+			Type    string `json:"type"`
+			Refusal string `json:"refusal"`
+		}{c.Type, c.Refusal})
+	}
+	type content ResponsesOutputContent
+	return kitutil.Marshal(content(c))
 }
 
 type ResponsesReasoningSummaryPart struct {
@@ -645,6 +678,8 @@ const (
 
 // ResponsesStreamResponse 用于处理 /v1/responses 流式响应
 type ResponsesStreamResponse struct {
+	Refusal         *string                  `json:"refusal,omitempty"`
+	Logprobs        []any                    `json:"logprobs,omitempty"`
 	Type            string                   `json:"type"`
 	Response        *OpenAIResponsesResponse `json:"response,omitempty"`
 	Code            string                   `json:"code,omitempty"`
@@ -669,6 +704,57 @@ type ResponsesStreamResponse struct {
 	SummaryIndex *int                           `json:"summary_index,omitempty"`
 	ItemID       string                         `json:"item_id,omitempty"`
 	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
+}
+
+const ResponsesEventCancelled = "response.cancelled"
+
+// Canonicalize the alternate spelling without rewriting the wire payload.
+func (e *ResponsesStreamResponse) eventType() string {
+	if e.Type == "response.canceled" {
+		return ResponsesEventCancelled
+	}
+	return e.Type
+}
+
+// IsTerminal reports a response lifecycle event that carries the final snapshot.
+// Standalone error envelopes are handled separately by the transport.
+func (e *ResponsesStreamResponse) IsTerminal() bool {
+	if e == nil {
+		return false
+	}
+	switch e.eventType() {
+	case "response.completed", "response.done", "response.incomplete", "response.failed", ResponsesEventCancelled:
+		return true
+	}
+	return false
+}
+
+// FailureType returns the non-success event that must stop conversion.
+// Cancellation must keep its distinct outcome and never replay pending tools.
+func (e *ResponsesStreamResponse) FailureType() string {
+	if e == nil {
+		return ""
+	}
+	switch kind := e.eventType(); kind {
+	case "error", "response.error", "response.failed", ResponsesEventCancelled:
+		return kind
+	}
+	return e.Response.FailureType()
+}
+
+// FailureType maps a terminal response snapshot to its equivalent stream error.
+func (o *OpenAIResponsesResponse) FailureType() string {
+	switch o.StatusString() {
+	case "failed":
+		return "error"
+	case "cancelled", "canceled":
+		return ResponsesEventCancelled
+	}
+	return ""
+}
+
+func (e *ResponsesStreamResponse) IsFailure() bool {
+	return e.FailureType() != ""
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构

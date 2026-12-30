@@ -79,19 +79,23 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	}
 	appendTaskLogInfo(task, other)
 	attachQuotaSaturation(c, info, other)
-	if len(info.RequestPluginSteps) > 0 {
-		other.SetAdmin("request_plugins", info.RequestPluginSteps)
-	}
+	AppendRelayLogAdminInfo(c, info, other)
 	appendRequestPluginRecord(info, other)
+	var quotaData *model.TaskQuotaData
+	if task != nil {
+		quotaData = task.PrivateData.QuotaData
+	}
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-		ChannelId: info.ChannelId,
-		ModelName: info.OriginModelName,
-		TokenName: tokenName,
-		Quota:     info.PriceData.Quota,
-		Content:   logContent,
-		TokenId:   info.TokenId,
-		Group:     info.UsingGroup,
-		Other:     other,
+		TaskQuotaData: quotaData,
+		FailedTask:    task != nil && task.Status == model.TaskStatusFailure,
+		ChannelId:     info.ChannelId,
+		ModelName:     info.OriginModelName,
+		TokenName:     tokenName,
+		Quota:         info.PriceData.Quota,
+		Content:       logContent,
+		TokenId:       info.TokenId,
+		Group:         info.UsingGroup,
+		Other:         other,
 	})
 	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, info.PriceData.Quota)
 	model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
@@ -303,14 +307,17 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("reason", reason)
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     quota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
+		RequestID:     task.ExecutionRequestID(),
+		UserId:        task.UserId,
+		LogType:       model.LogTypeRefund,
+		TaskQuotaData: task.PrivateData.QuotaData,
+		FailedTask:    true,
+		ChannelId:     task.ChannelId,
+		ModelName:     taskModelName(task),
+		Quota:         quota,
+		TokenId:       task.PrivateData.TokenId,
+		Group:         task.Group,
+		Other:         other,
 	})
 
 	// 5. 资金退款完成后再清除持久化标记。
@@ -348,8 +355,15 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	))
 
 	// 调整资金来源
-	if err := taskAdjustFunding(task, quotaDelta); err != nil {
-		logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, err.Error()))
+	var walletDelta, subscriptionDelta int64
+	var fundingErr error
+	if bc := task.PrivateData.BillingContext; taskIsSubscription(task) && quotaDelta > 0 && bc != nil && bc.AllowWalletOverflow {
+		subscriptionDelta, walletDelta, fundingErr = model.SettleSubscriptionWithWallet(task.PrivateData.SubscriptionId, task.UserId, int64(quotaDelta), nil)
+	} else {
+		fundingErr = taskAdjustFunding(task, quotaDelta)
+	}
+	if fundingErr != nil {
+		logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, fundingErr.Error()))
 		return
 	}
 
@@ -378,20 +392,25 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("pre_consumed_quota", preConsumedQuota)
 	other.SetPublic("actual_quota", actualQuota)
+	if walletDelta > 0 {
+		other.SetPublic("subscription_consumed", subscriptionDelta)
+		other.SetPublic("wallet_quota_deducted", walletDelta)
+	}
 	for _, clamp := range clamps {
 		attachQuotaSaturationToOther(other, clamp)
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   logType,
-		Content:   []*common.Message{reason},
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     logQuota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
-		NodeName:  task.PrivateData.NodeName,
+		RequestID:     task.ExecutionRequestID(),
+		UserId:        task.UserId,
+		LogType:       logType,
+		Content:       []*common.Message{reason},
+		ChannelId:     task.ChannelId,
+		ModelName:     taskModelName(task),
+		Quota:         logQuota,
+		TokenId:       task.PrivateData.TokenId,
+		Group:         task.Group,
+		Other:         other,
+		TaskQuotaData: task.PrivateData.QuotaData,
 	})
 }
 

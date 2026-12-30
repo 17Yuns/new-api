@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -64,6 +64,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ModelPricingPanel } from '@/features/model-pricing/model-pricing-panel'
+import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import {
   requireServerSuccess,
   createServerError,
@@ -83,22 +84,29 @@ import {
 import type { Model } from '../../types'
 import { ModelConnections } from '../model-connections'
 
-export function ModelMutateDrawer(props: {
+interface ModelMutateDrawerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: Model | null
   initialSection?: 'metadata' | 'pricing'
-}) {
+}
+
+export function ModelMutateDrawer(props: ModelMutateDrawerProps) {
+  const row = props.currentRow
+  const key = JSON.stringify([
+    props.open,
+    row?.id,
+    row?.model_name,
+    props.initialSection,
+  ])
+  return <ModelEditor key={key} {...props} />
+}
+
+function ModelEditor(props: ModelMutateDrawerProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const [createdModel, setCreatedModel] = useState<{
-    source: Model | null | undefined
-    model: Model
-  } | null>(null)
-  const currentRow =
-    createdModel && createdModel.source === props.currentRow
-      ? createdModel.model
-      : props.currentRow
+  const [createdModel, setCreatedModel] = useState<Model | null>(null)
+  const currentRow = createdModel ?? props.currentRow
   const isEditing = Boolean(currentRow?.id)
   const hasModelName = Boolean(currentRow?.model_name)
   const [section, setSection] = useState<string>(
@@ -125,9 +133,11 @@ export function ModelMutateDrawer(props: {
     enabled: props.open,
   })
   const vendors = vendorsQuery.data?.data?.items ?? []
-  const selectedVendor = vendors.find(
-    (vendor) => vendor.id === form.watch('vendor_id')
-  )
+  const [vendorId, modelName] = useWatch({
+    control: form.control,
+    name: ['vendor_id', 'model_name'],
+  })
+  const selectedVendor = vendors.find((vendor) => vendor.id === vendorId)
   const modelQuery = useQuery({
     queryKey: modelsQueryKeys.detail(currentRow?.id ?? 0),
     queryFn: async () => {
@@ -144,26 +154,6 @@ export function ModelMutateDrawer(props: {
 
   useEffect(() => {
     if (!props.open) return
-    setSection(props.initialSection ?? 'metadata')
-    setPricingVisited(props.initialSection === 'pricing')
-    setPricingName('')
-    setPricingDirty(false)
-    setPendingPricingName(null)
-    setCloseConfirm(false)
-  }, [
-    props.open,
-    props.initialSection,
-    props.currentRow?.id,
-    props.currentRow?.model_name,
-  ])
-
-  useEffect(() => {
-    if (!props.open) {
-      form.reset(MODEL_FORM_DEFAULT_VALUES)
-      setCreatedModel(null)
-      loadedKey.current = ''
-      return
-    }
     const key = currentRow?.id
       ? `metadata:${currentRow.id}`
       : `channel:${currentRow?.model_name ?? ''}`
@@ -201,7 +191,7 @@ export function ModelMutateDrawer(props: {
       form.reset(form.getValues())
       if (response.data?.id) {
         if (!currentRow?.id) {
-          setCreatedModel({ source: props.currentRow, model: response.data })
+          setCreatedModel(response.data)
         }
         queryClient.setQueryData(
           modelsQueryKeys.detail(response.data.id),
@@ -327,8 +317,7 @@ export function ModelMutateDrawer(props: {
                             <FormDescription>
                               {t('The unique identifier for this model')}
                               {isEditing &&
-                                form.watch('model_name') !==
-                                  currentRow?.model_name && (
+                                modelName !== currentRow?.model_name && (
                                   <span className='text-warning mt-1 block'>
                                     {t(
                                       'Renaming metadata does not rename channel models or move pricing. Existing prices stay with the original model name.'
@@ -402,6 +391,17 @@ export function ModelMutateDrawer(props: {
                                 placeholder={t('Select vendor')}
                               />
                             </FormControl>
+                            <FormDescription>
+                              {selectedVendor
+                                ? t(
+                                    'Public API owned_by will show {{vendor}}',
+                                    { vendor: selectedVendor.name }
+                                  )
+                                : t(
+                                    'Select a vendor to keep owned_by consistent across channels.'
+                                  )}
+                              <RelatedPolicyLink section='scheduling' />
+                            </FormDescription>
                             <FormMessage />
                           </FormItem>
                         )}
@@ -510,8 +510,8 @@ export function ModelMutateDrawer(props: {
                                 onChange={field.onChange}
                                 keyPlaceholder='endpoint_type'
                                 valuePlaceholder='{"path": "/v1/...", "method": "POST"}'
-                                keyLabel='Endpoint Type'
-                                valueLabel='Configuration'
+                                keyLabel={t('Endpoint Type')}
+                                valueLabel={t('Configuration')}
                                 valueType='any'
                                 emptyMessage={t(
                                   'No endpoints configured. Switch to JSON mode or add rows to define endpoints.'

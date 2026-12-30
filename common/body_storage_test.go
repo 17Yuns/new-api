@@ -279,3 +279,19 @@ func BenchmarkMultipartBodyStorage(b *testing.B) {
 		})
 	}
 }
+
+func TestMemoryStorageCloseReleasesBodyWithoutInvalidatingActiveReader(t *testing.T) {
+	m := newMemoryStorage([]byte("forwarded request"))
+	reader, err := m.NewReader()
+	require.NoError(t, err)
+	defer reader.Close()
+	require.NoError(t, m.Close())
+	require.NoError(t, m.Close())
+	assert.Nil(t, m.data)
+	assert.True(t, m.reader == nil || m.reader.Size() == 0)
+	_, err = m.NewReader()
+	assert.ErrorIs(t, err, ErrStorageClosed)
+	body, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, "forwarded request", string(body))
+}

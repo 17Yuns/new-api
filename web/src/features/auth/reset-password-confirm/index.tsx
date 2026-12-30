@@ -46,6 +46,7 @@ export function ResetPasswordConfirm(props: ResetPasswordConfirmProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [newPassword, setNewPassword] = useState('')
+  const [copied, setCopied] = useState(false)
   const [loading, setLoading] = useState(false)
   const {
     secondsLeft,
@@ -73,16 +74,8 @@ export function ResetPasswordConfirm(props: ResetPasswordConfirmProps) {
       if (res?.data?.success) {
         const password = res.data.data
         setNewPassword(password)
-        const copySuccess = await copyToClipboard(password)
-        if (copySuccess) {
-          toast.success(
-            t('Password reset and copied to clipboard: {{password}}', {
-              password,
-            })
-          )
-        } else {
-          toast.success(t('Password reset: {{password}}', { password }))
-        }
+        setCopied(await copyToClipboard(password))
+        toast.success(t('auth.resetPasswordConfirm.success'))
       } else {
         handleServerError(createServerError(res.data, t('Request failed')))
       }
@@ -147,9 +140,11 @@ export function ResetPasswordConfirm(props: ResetPasswordConfirmProps) {
                   aria-label={t('Copy new password')}
                 />
               </div>
-              <p className='text-muted-foreground text-xs'>
-                {t('Password has been copied to clipboard')}
-              </p>
+              {copied && (
+                <p className='text-muted-foreground text-xs'>
+                  {t('Password has been copied to clipboard')}
+                </p>
+              )}
             </div>
           )}
 

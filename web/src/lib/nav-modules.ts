@@ -193,33 +193,22 @@ export async function getModuleAccessForGuard(
   }
 }
 
-/**
- * Whether an admin sidebar entry is enabled by `SidebarModulesAdmin`.
- *
- * Fails open: an absent, blank, or unparsable configuration keeps every module
- * visible, so a status read that has not landed yet cannot blank the sidebar.
- */
-export function isSidebarModuleEnabled(
+// Direct navigation must await fresh status just like the public-page guards.
+// Empty legacy configurations use the default visible modules.
+export async function isSidebarModuleEnabled(
+  queryClient: QueryClient,
   section: string,
   module: string
-): boolean {
-  const status = readCachedStatus()
-  if (!status) return true
-
-  const raw = status.SidebarModulesAdmin
-  if (!raw || String(raw).trim() === '') return true
-
+): Promise<boolean> {
   try {
-    const parsed = JSON.parse(String(raw)) as Record<
-      string,
-      Record<string, boolean>
-    >
-    const sectionConfig = parsed[section]
-    if (!sectionConfig) return true
-    if (sectionConfig.enabled === false) return false
-    if (sectionConfig[module] === false) return false
-    return true
+    const status = await queryClient.fetchQuery(statusQueryOptions)
+    if (!status) return false
+    const raw = status.SidebarModulesAdmin
+    if (!raw || String(raw).trim() === '') return true
+    const config = typeof raw === 'string' ? JSON.parse(raw) : raw
+    const group = config?.[section]
+    return group?.enabled !== false && group?.[module] !== false
   } catch {
-    return true
+    return false
   }
 }

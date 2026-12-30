@@ -154,14 +154,26 @@ func channelOwnerName(channelType int) string {
 }
 
 func getPreferredModelOwners(modelNames []string, groups []string) map[string]string {
-	channelTypes, err := model.GetPreferredModelOwnerChannelTypes(modelNames, groups)
+	owners := make(map[string]string, len(modelNames))
+	if len(modelNames) == 0 {
+		return owners
+	}
+	configured := model.PublicModelOwners()
+	remaining := make([]string, 0, len(modelNames))
+	for _, name := range modelNames {
+		if owner := configured[name]; owner != "" {
+			owners[name] = owner
+		} else {
+			remaining = append(remaining, name)
+		}
+	}
+	channelTypes, err := model.GetPreferredModelOwnerChannelTypes(remaining, groups)
 	if err != nil {
 		common.SysLog(common.LogText("GetPreferredModelOwnerChannelTypes error: %v", err))
-		return map[string]string{}
+		return owners
 	}
 
 	ownerByChannelType := make(map[int]string)
-	owners := make(map[string]string, len(channelTypes))
 	for modelName, channelType := range channelTypes {
 		owner, ok := ownerByChannelType[channelType]
 		if !ok {
@@ -325,23 +337,50 @@ func ListModels(c *gin.Context, modelType int) {
 			"last_id":  lastID,
 		})
 	case constant.ChannelTypeGemini:
-		userGeminiModels := make([]dto.GeminiModel, len(userOpenAiModels))
-		for i, model := range userOpenAiModels {
-			userGeminiModels[i] = dto.GeminiModel{
-				Name:        model.Id,
-				DisplayName: model.Id,
+		models := make([]dto.GeminiModel, 0, len(userOpenAiModels))
+		requested := c.Param("model")
+		for _, entry := range userOpenAiModels {
+			id := strings.TrimPrefix(entry.Id, "models/")
+			if requested != "" && requested != id {
+				continue
 			}
+			methods := []any{}
+			switch {
+			case strings.Contains(strings.ToLower(id), "embed") || slices.Contains(entry.SupportedEndpointTypes, constant.EndpointTypeEmbeddings):
+				methods = append(methods, "embedContent")
+			case slices.Contains(entry.SupportedEndpointTypes, constant.EndpointTypeGemini) || len(entry.SupportedEndpointTypes) == 0 && strings.HasPrefix(strings.ToLower(id), "gemini-"):
+				methods = append(methods, "generateContent", "streamGenerateContent")
+			}
+			item := dto.GeminiModel{Name: "models/" + id, BaseModelId: id, DisplayName: id, SupportedGenerationMethods: methods}
+			if requested != "" {
+				c.JSON(http.StatusOK, item)
+				return
+			}
+			models = append(models, item)
 		}
-		c.JSON(200, gin.H{
-			"models":        userGeminiModels,
-			"nextPageToken": nil,
-		})
+		if requested != "" {
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": http.StatusNotFound, "status": "NOT_FOUND", "message": "Model not found"}})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"models": models})
 	default:
-		c.JSON(200, gin.H{
-			"success": true,
-			"data":    userOpenAiModels,
-			"object":  "list",
-		})
+		response := gin.H{"success": true, "data": userOpenAiModels, "object": "list"}
+		// Codex requests a catalog with client_version and decodes models,
+		// while OpenAI clients use data. Both must reflect the same policy.
+		if c.Query("client_version") != "" || strings.Contains(strings.ToLower(c.GetHeader("User-Agent")), "codex") {
+			catalog := make([]gin.H, 0, len(userOpenAiModels))
+			for i, entry := range userOpenAiModels {
+				catalog = append(catalog, gin.H{
+					"slug": entry.Id, "display_name": entry.Id, "description": entry.Id,
+					"supported_reasoning_levels": []string{}, "shell_type": "shell_command",
+					"visibility": "list", "supported_in_api": true, "priority": i,
+					"support_verbosity": false, "experimental_supported_tools": []string{},
+					"truncation_policy": gin.H{"mode": "tokens", "limit": 10000},
+				})
+			}
+			response["models"] = catalog
+		}
+		c.JSON(http.StatusOK, response)
 	}
 }
 
@@ -377,7 +416,19 @@ func EnabledListModels(c *gin.Context) {
 
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
-	if aiModel, ok := openAIModelsMap[modelId]; ok {
+	aiModel, found := openAIModelsMap[modelId]
+	if modelType != constant.ChannelTypeAnthropic {
+		// Only publish site-specific metadata for a model visible in this
+		// caller's catalog. Keep the static provider fallback for other IDs.
+		if owner := model.PublicModelOwners()[modelId]; owner != "" && requestModelListPolicy(c).allows(modelId) {
+			groups, err := getModelListGroups(c)
+			if err == nil && slices.Contains(service.GetGroupsEnabledModels(groups.ownerGroups), modelId) {
+				aiModel = buildOpenAIModel(modelId, map[string]string{modelId: owner})
+				found = true
+			}
+		}
+	}
+	if found {
 		switch modelType {
 		case constant.ChannelTypeAnthropic:
 			c.JSON(200, dto.AnthropicModel{

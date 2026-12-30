@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -240,7 +241,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 
 	if passAll || len(passthroughRegex) > 0 {
 		for name := range c.Request.Header {
-			if shouldSkipPassthroughHeader(name) {
+			if shouldSkipPassthroughHeader(name) || info.RuntimeDeletedHeaders[strings.ToLower(name)] {
 				continue
 			}
 			if !passAll {
@@ -306,7 +307,7 @@ func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Reque
 		return err
 	}
 	if info == nil || req == nil || len(info.RequestPluginHeaders) == 0 {
-		applyHeaderOverrideToRequest(req, headers)
+		applyHeaderOverrideToRequest(info, req, headers)
 		return nil
 	}
 	// The outbound stage refused protected and credential header names; a
@@ -332,7 +333,7 @@ func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Reque
 	for name := range pluginValues {
 		pluginValues[name] = req.Header.Values(name)
 	}
-	applyHeaderOverrideToRequest(req, headers)
+	applyHeaderOverrideToRequest(info, req, headers)
 	var replaced []string
 	for name, values := range pluginValues {
 		if !slices.Equal(values, req.Header.Values(name)) {
@@ -343,9 +344,17 @@ func ApplyHeaderOverride(info *common.RelayInfo, c *gin.Context, req *http.Reque
 	return nil
 }
 
-func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]string) {
+func applyHeaderOverrideToRequest(info *common.RelayInfo, req *http.Request, headerOverride map[string]string) {
 	if req == nil {
 		return
+	}
+	if info != nil {
+		for name := range info.RuntimeDeletedHeaders {
+			req.Header.Del(name)
+			if name == "host" {
+				req.Host = ""
+			}
+		}
 	}
 	for key, value := range headerOverride {
 		req.Header.Set(key, value)
@@ -374,13 +383,48 @@ func signUpstreamRequest(adaptor any, c *gin.Context, info *common.RelayInfo, me
 	return nil
 }
 
+// A transport response body permits Close concurrently with a blocked Read.
+// A separate timer per read keeps slow but active responses alive. Stop losing
+// a race with expiry means the body has already been selected for closure.
+type timedRelayBody struct {
+	io.Reader
+	closeBody func() error
+	timeout   time.Duration
+}
+
+func (b *timedRelayBody) Read(p []byte) (int, error) {
+	timer := time.AfterFunc(b.timeout, func() { _ = b.Close() })
+	n, err := b.Reader.Read(p)
+	if !timer.Stop() {
+		_ = b.Close()
+		return n, context.DeadlineExceeded
+	}
+	return n, err
+}
+
+func (b *timedRelayBody) Close() error {
+	return b.closeBody()
+}
+
+func doRelayRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	resp, err := doRequest(c, req, info)
+	if err != nil {
+		return nil, err
+	}
+	timeout := time.Duration(common2.RelayResponseBodyTimeout) * time.Second
+	if timeout > 0 && (!info.IsStream || !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")) {
+		resp.Body = &timedRelayBody{Reader: resp.Body, closeBody: sync.OnceValue(resp.Body.Close), timeout: timeout}
+	}
+	return resp, nil
+}
+
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -398,7 +442,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	resp, err := doRequest(c, req, info)
+	resp, err := doRelayRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -411,7 +455,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
-	req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
+	req, err := http.NewRequestWithContext(c.Request.Context(), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
@@ -431,7 +475,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	resp, err := doRequest(c, req, info)
+	resp, err := doRelayRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -559,7 +603,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		helper.SetEventStreamHeaders(c)
 		// 处理流式请求的 ping 保活
 		generalSettings := operation_setting.GetGeneralSetting()
-		if generalSettings.PingIntervalEnabled && !info.DisablePing {
+		if generalSettings.PingIntervalEnabled && !info.DisablePing && !info.ScheduledHeartbeat {
 			pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
 			stopPinger := helper.StartStreamKeepAlive(c, pingInterval)
 			defer stopPinger()
@@ -604,6 +648,16 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 }
 
 func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+	req, err := PrepareTaskAPIRequest(a, c, info, requestBody)
+	if err != nil {
+		return nil, err
+	}
+	return SendTaskAPIRequest(c, req, info)
+}
+
+// PrepareTaskAPIRequest runs the channel's credential, header and signing
+// rules before the request can leave the caller's lifetime.
+func PrepareTaskAPIRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Request, error) {
 	fullRequestURL, err := a.BuildRequestURL(info)
 	if err != nil {
 		return nil, err
@@ -632,6 +686,10 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
+	return req, nil
+}
+
+func SendTaskAPIRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)

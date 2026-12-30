@@ -264,6 +264,11 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return "", fmt.Errorf("plugin submit request was not built")
 	}
 	requestURL := a.submit.URL
+	path, _, _ := strings.Cut(info.RequestURLPath, "?")
+	if v := info.ChannelSetting.VideoDelivery; v != nil && v.UseSyncEndpoint && a.plugin.Meta.Key == "sora" &&
+		(path == "/v1/videos" || path == "/v1/video/generations") && strings.HasSuffix(requestURL, "/v1/videos") {
+		requestURL += "/sync"
+	}
 	if a.credential != nil && len(a.credential.Query) > 0 {
 		target, err := url.Parse(requestURL)
 		if err != nil {
@@ -410,10 +415,9 @@ func inlineJSONFilePlaceholders(c *gin.Context, body any) (any, error) {
 	return pluginkit.EncodeFilePlaceholders(cloned, form, maxInlineFileBytes())
 }
 
-func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Response, error) {
-	wasStream := info.IsStream
-	info.IsStream = false
-	defer func() { info.IsStream = wasStream }()
+// PrepareSubmission builds the signed upstream request while the selected
+// plugin, credential and client form are still available.
+func (a *TaskAdaptor) PrepareSubmission(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Request, error) {
 	if info.ChannelType == constant.ChannelTypeTaskPlugin && a.plugin.HasProviderHook("signRequest") {
 		var raw []byte
 		if body != nil {
@@ -432,6 +436,18 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		info.ApiKey = ""
 		defer func() { info.ApiKey = line }()
 	}
+	if a.submit != nil && strings.TrimSpace(a.submit.Method) != "" {
+		originalMethod := c.Request.Method
+		c.Request.Method = strings.ToUpper(a.submit.Method)
+		defer func() { c.Request.Method = originalMethod }()
+	}
+	return channel.PrepareTaskAPIRequest(a, c, info, body)
+}
+
+func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Response, error) {
+	wasStream := info.IsStream
+	info.IsStream = false
+	defer func() { info.IsStream = wasStream }()
 	// A native route relays an SSE reply to the client as it arrives, so the
 	// vendor's work and what the client receives no longer depend on the
 	// client staying: from here the submission ignores the client leaving,
@@ -450,12 +466,11 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		c.Request = detached.WithContext(upstream)
 		defer func() { c.Request = detached }()
 	}
-	if a.submit != nil && strings.TrimSpace(a.submit.Method) != "" {
-		originalMethod := c.Request.Method
-		c.Request.Method = strings.ToUpper(a.submit.Method)
-		defer func() { c.Request.Method = originalMethod }()
+	req, err := a.PrepareSubmission(c, info, body)
+	var resp *http.Response
+	if err == nil {
+		resp, err = channel.SendTaskAPIRequest(c, req, info)
 	}
-	resp, err := channel.DoTaskApiRequest(a, c, info, body)
 	if release != nil {
 		if err != nil || resp == nil {
 			release()
@@ -1067,6 +1082,21 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	rendered["progress"] = host.Progress
 	rendered["created_at"] = host.CreatedAt
 	rendered["model"] = host.Model
+	// A successful task need not have a video. Only advertise a proxy
+	// when the download handler has a source for this particular task.
+	link, _ := rendered["video_url"].(string)
+	if task.Status == model.TaskStatusSuccess && task.ResultRetrievable() && strings.TrimSpace(link) == "" {
+		available := service.TaskVideoFallbackURL(task) != ""
+		if !available && service.TaskHasPluginExecution(task) && a.hasHook(context.Background(), "buildContentRequest") {
+			artifacts, listErr := a.ListArtifacts(task)
+			available = listErr == nil && slices.ContainsFunc(artifacts, func(artifact channel.TaskArtifact) bool {
+				return artifact.Type == "video" && artifact.Key != ""
+			})
+		}
+		if available {
+			rendered["video_url"] = taskcommon.BuildProxyURL(url.PathEscape(task.TaskID))
+		}
+	}
 	if host.CompletedAt != 0 {
 		rendered["completed_at"] = host.CompletedAt
 	} else {
@@ -1809,11 +1839,7 @@ func validateUsageValue(value any, schema pluginruntime.UsageFieldSchema) (float
 		}
 		return number, nil
 	}
-	limit := relaycommon.MaxTaskDurationSeconds
-	if schema.Unit == "count" {
-		limit = kitdto.MaxImageN
-	}
-	if err := validateUsageNumberLimit(number, limit); err != nil {
+	if err := validateUsageNumberLimit(number, schema.NumberLimit()); err != nil {
 		return 0, err
 	}
 	return number, nil

@@ -1,6 +1,9 @@
 package dto
 
-import "github.com/QuantumNous/new-api/relaykit/types"
+import (
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
+)
 
 const (
 	RealtimeEventTypeError              = "error"
@@ -43,6 +46,31 @@ type RealtimeUsage struct {
 	OutputTokens       int                `json:"output_tokens"`
 	InputTokenDetails  InputTokenDetails  `json:"input_token_details"`
 	OutputTokenDetails OutputTokenDetails `json:"output_token_details"`
+}
+
+// UnmarshalJSON also accepts the plural detail keys used by DashScope.
+// The canonical Realtime fields win independently, even for an explicit zero.
+func (u *RealtimeUsage) UnmarshalJSON(data []byte) error {
+	type usage RealtimeUsage
+	var fields struct {
+		usage
+		Input        *InputTokenDetails  `json:"input_token_details"`
+		Output       *OutputTokenDetails `json:"output_token_details"`
+		PluralInput  InputTokenDetails   `json:"input_tokens_details"`
+		PluralOutput OutputTokenDetails  `json:"output_tokens_details"`
+	}
+	if err := kitutil.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*u = RealtimeUsage(fields.usage)
+	u.InputTokenDetails, u.OutputTokenDetails = fields.PluralInput, fields.PluralOutput
+	if fields.Input != nil {
+		u.InputTokenDetails = *fields.Input
+	}
+	if fields.Output != nil {
+		u.OutputTokenDetails = *fields.Output
+	}
+	return nil
 }
 
 type RealtimeSession struct {

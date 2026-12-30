@@ -235,7 +235,13 @@ func TestBuildAwsRequestBodyPassThroughDropsRepeatedModelAndStream(t *testing.T)
 	body, err := buildAwsRequestBody(c, info, nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, `{"max_tokens":8}`, string(body))
+	assert.JSONEq(t, `{"max_tokens":8,"anthropic_version":"bedrock-2023-05-31"}`, string(body))
+	common.CleanupBodyStorage(c)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"anthropic_version":"client-version","extra":false,"temperature":0}`))
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	body, err = buildAwsRequestBody(c, info, nil)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"anthropic_version":"client-version","extra":false,"temperature":0}`, string(body))
 }
 
 func TestDoAwsClientRequest_PreservesSafeguards(t *testing.T) {

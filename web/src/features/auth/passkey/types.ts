@@ -23,6 +23,7 @@ export interface ApiResponse<T = unknown> {
 }
 
 export interface PasskeyStatus {
+  registration_enabled?: boolean
   enabled: boolean
   last_used_at?: string | null
   backup_eligible?: boolean

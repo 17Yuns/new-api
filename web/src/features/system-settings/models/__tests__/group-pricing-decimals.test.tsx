@@ -113,3 +113,28 @@ test('User groups tab preserves typed decimals for discount_ratio and syncs Topu
   expect(JSON.parse(saved.UserGroups).default.discount_ratio).toBe(0.8)
   expect(JSON.parse(saved.TopupGroupRatio)).toEqual({ default: 0.95 })
 })
+
+test('account limits are independent of the pricing group and survive a discount edit', async () => {
+  const user = userEvent.setup()
+  render(<PricingFixture />)
+  await user.click(screen.getByRole('tab', { name: 'User groups' }))
+  for (const [name, value] of [
+    ['Wallet concurrency', '5'],
+    ['Requests per account', '37'],
+    ['Window in minutes', '4'],
+    ['Discount ratio', '0.7'],
+  ]) {
+    fireEvent.change(screen.getByRole('spinbutton', { name }), {
+      target: { value },
+    })
+  }
+  const saved = JSON.parse(
+    screen.getByRole('status', { name: 'Saved ratios' }).textContent ?? '{}'
+  )
+  expect(JSON.parse(saved.UserGroups).default).toMatchObject({
+    wallet_concurrency: 5,
+    request_limit: 37,
+    request_window_minutes: 4,
+    discount_ratio: 0.7,
+  })
+})

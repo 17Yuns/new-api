@@ -240,13 +240,15 @@ func PasskeyStatus(c *gin.Context) {
 		return
 	}
 
+	registrationEnabled := system_setting.PasskeySettingsSnapshot().Enabled
 	credential, err := model.GetPasskeyByUserID(user.Id)
 	if errors.Is(err, model.ErrPasskeyNotFound) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": "",
 			"data": gin.H{
-				"enabled": false,
+				"enabled":              false,
+				"registration_enabled": registrationEnabled,
 			},
 		})
 		return
@@ -257,8 +259,9 @@ func PasskeyStatus(c *gin.Context) {
 	}
 
 	data := gin.H{
-		"enabled":      true,
-		"last_used_at": credential.LastUsedAt,
+		"enabled":              true,
+		"registration_enabled": registrationEnabled,
+		"last_used_at":         credential.LastUsedAt,
 	}
 
 	c.JSON(http.StatusOK, gin.H{

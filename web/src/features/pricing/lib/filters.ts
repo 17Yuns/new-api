@@ -125,11 +125,14 @@ export function getVisibleGroupsForVendor(
 
 /** Pricing category of the active configuration, shared by filters and counts. */
 export function getModelQuotaType(
-  listedModel: PricingModel
+  listedModel: PricingModel,
+  selectedGroup?: string
 ): Exclude<QuotaTypeOption, 'all'> | undefined {
-  const model = withBasePricing(listedModel)
+  const model = withBasePricing(listedModel, selectedGroup)
   // Task-usage models retain their own category.
-  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+  if (model.price_unavailable || hasTaskUsageSchema(model)) {
+    return QUOTA_TYPES.TASK
+  }
 
   if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
     const compiled = compileBillingExpression(model.billing_expr)
@@ -162,10 +165,13 @@ export function getModelQuotaType(
  */
 export function filterByQuotaType(
   models: PricingModel[],
-  quotaType: string
+  quotaType: string,
+  selectedGroup?: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
-  return models.filter((model) => getModelQuotaType(model) === quotaType)
+  return models.filter(
+    (model) => getModelQuotaType(model, selectedGroup) === quotaType
+  )
 }
 
 /**
@@ -204,36 +210,29 @@ function getSortPrice(
   kind: SortPriceKind,
   selectedGroup?: string
 ): number | undefined {
-  const model = withBasePricing(listedModel)
+  const model = withBasePricing(listedModel, selectedGroup)
+  if (model.price_unavailable) return undefined
   const ratio = getDisplayGroupRatio(model, selectedGroup)
+  const options = { tokenUnit: 'M' as const, groupRatioMultiplier: ratio }
   if (kind === 'request') {
-    const example = getCardExamplePrice(model, {
-      tokenUnit: 'M',
-      groupRatioMultiplier: ratio,
-    })
+    const example = getCardExamplePrice(model, options)
     if (example) return example.total * ratio
   }
-  const summary = getDynamicPricingSummary(model, {
-    tokenUnit: 'M',
-    groupRatioMultiplier: ratio,
-  })
-  if (kind === 'request') {
-    if (summary) {
-      const value = summary.entries.find(
-        (entry) => entry.field === 'fixedPrice' || entry.field === 'modelPrice'
-      )?.value
-      return value === undefined ? undefined : value * ratio
-    }
-    return isTokenBasedModel(model)
-      ? undefined
-      : (model.model_price ?? 0) * ratio
-  }
+  const summary = getDynamicPricingSummary(model, options)
   if (summary) {
     const field = kind === 'input' ? 'inputPrice' : 'outputPrice'
-    const value = summary.entries.find(
-      (entry) => entry.field === field && entry.unit === 'token'
-    )?.value
-    return value === undefined ? undefined : value * ratio
+    const price = summary.entries.find((entry) =>
+      kind === 'request'
+        ? entry.field === 'fixedPrice' || entry.field === 'modelPrice'
+        : entry.field === field && entry.unit === 'token'
+    )
+    return price && price.value * ratio
+  }
+  if (kind === 'request') {
+    if (isTokenBasedModel(model) || model.model_price === undefined) {
+      return undefined
+    }
+    return model.model_price * ratio
   }
   if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
     return undefined
@@ -329,7 +328,7 @@ export function filterAndSortModels(
   let result = filterBySearch(models, filters.search)
   result = filterByVendor(result, filters.vendor)
   result = filterByGroup(result, filters.group)
-  result = filterByQuotaType(result, filters.quotaType)
+  result = filterByQuotaType(result, filters.quotaType, filters.group)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
   result = sortModels(result, filters.sortBy, filters.modelOrder, filters.group)

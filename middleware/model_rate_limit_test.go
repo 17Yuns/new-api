@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -12,22 +13,29 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
-	redisServer, redisClient := useRateLimitMiniRedis(t)
+	_, redisClient := useRateLimitMiniRedis(t)
 	previousLocation := time.Local
 	time.Local = time.FixedZone("test-utc-plus-eight", 8*60*60)
 	t.Cleanup(func() { time.Local = previousLocation })
 
 	ctx := context.Background()
 	recordKey := "rateLimit:model-utc-record"
-	recordRedisRequest(ctx, redisClient, recordKey, 2)
+	complete, err := reserveRedisModelRequest(ctx, redisClient, recordKey, 2, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, complete)
+	complete(true)
 	recorded, err := redisClient.LIndex(ctx, recordKey, 0).Result()
 	require.NoError(t, err)
 	recordedAt, err := time.Parse(modelRateLimitTimeFormat, recorded)
@@ -36,11 +44,11 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 
 	checkKey := "rateLimit:model-utc-check"
 	withinWindow := time.Now().UTC().Add(-30 * time.Second).Format(modelRateLimitTimeFormat)
-	_, err = redisServer.Push(checkKey, withinWindow, withinWindow)
+	_, err = redisClient.LPush(ctx, checkKey, withinWindow, withinWindow).Result()
 	require.NoError(t, err)
-	allowed, err := checkRedisRateLimit(ctx, redisClient, checkKey, 2, 60)
+	complete, err = reserveRedisModelRequest(ctx, redisClient, checkKey, 2, time.Minute)
 	require.NoError(t, err)
-	assert.False(t, allowed, "an existing UTC timestamp inside the window must remain limited on a non-UTC host")
+	assert.Nil(t, complete, "an existing UTC timestamp inside the window must remain limited on a non-UTC host")
 }
 
 var modelRateLimitTestUsers atomic.Int64
@@ -79,31 +87,43 @@ func TestModelRateLimitStreamFailuresDoNotConsumeSuccessLimit(t *testing.T) {
 	}
 }
 
-func TestModelMemoryRateLimitReservesConcurrentSuccessAdmission(t *testing.T) {
+func TestModelRateLimitReservesConcurrentSuccessAdmission(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	subject := strconv.Itoa(7200000 + int(modelRateLimitTestUsers.Add(1)))
-	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	router := gin.New()
-	router.GET("/:outcome", memoryRateLimitHandler(subject, 60, 0, 1), func(c *gin.Context) {
-		if c.Param("outcome") == "failed" {
-			close(entered)
-			<-release
-			status := relaycommon.NewStreamStatus()
-			status.MarkFailed("server_error", "", 0)
-			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
-		}
-		c.Status(http.StatusOK)
-	})
-	go func() {
-		defer close(finished)
-		assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/failed", "127.0.0.1:1000").Code)
-	}()
-	<-entered
-	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
-	close(release)
-	<-finished
-	assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
-	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			subject := strconv.Itoa(7200000 + int(modelRateLimitTestUsers.Add(1)))
+			entered, release, result := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+			router := gin.New()
+			handler := memoryRateLimitHandler(subject, 60, 0, 1)
+			if backend == "redis" {
+				useRateLimitMiniRedis(t)
+				handler = redisRateLimitHandler(subject, 60, 0, 1)
+			}
+			router.GET("/:outcome", handler, func(c *gin.Context) {
+				if c.Param("outcome") == "failed" {
+					close(entered)
+					<-release
+					status := relaycommon.NewStreamStatus()
+					status.MarkFailed("server_error", "", 0)
+					common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+				}
+				c.Status(http.StatusOK)
+			})
+			go func() {
+				result <- performRateLimitRequest(router, "/failed", "127.0.0.1:1000").Code
+			}()
+			select {
+			case <-entered:
+			case code := <-result:
+				t.Fatalf("first request rejected with %d", code)
+			}
+			assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+			close(release)
+			require.Equal(t, http.StatusOK, <-result)
+			assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+			assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+		})
+	}
 }
 
 // The memory limiter answers like the Redis limiter: an OpenAI error body
@@ -166,8 +186,6 @@ func TestModelRateLimitCountsConfiguredGroupsSeparately(t *testing.T) {
 		{"b", http.StatusOK}, {"b", http.StatusTooManyRequests},
 		{"c", http.StatusOK}, {"d", http.StatusTooManyRequests},
 	}
-	// The Redis token bucket binds to the first Redis client it sees and another
-	// test already drives it, so the total limit runs on the memory backend only.
 	for _, tc := range []struct {
 		backend, limit string
 		counts         [2]int // [total, success] for groups a and b and for the global limit
@@ -175,6 +193,7 @@ func TestModelRateLimitCountsConfiguredGroupsSeparately(t *testing.T) {
 		{"memory", "success", [2]int{0, 1}},
 		{"redis", "success", [2]int{0, 1}},
 		{"memory", "total", [2]int{1, 1000}},
+		{"redis", "total", [2]int{1, 1000}},
 	} {
 		t.Run(tc.backend+"/"+tc.limit, func(t *testing.T) {
 			if tc.backend == "redis" {
@@ -194,6 +213,102 @@ func TestModelRateLimitCountsConfiguredGroupsSeparately(t *testing.T) {
 			for _, step := range steps {
 				assert.Equal(t, step.want, performRateLimitRequest(router, "/"+step.group, "127.0.0.1:1000").Code, "group %s", step.group)
 			}
+		})
+	}
+}
+
+func TestAccountAndChannelLimits(t *testing.T) {
+	db := setupChannelRoutingTestDB(t, "sqlite")
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
+	plan := model.SubscriptionPlan{Id: 840013, Title: "limited", ConcurrencyLimit: 1}
+	require.NoError(t, db.Create(&plan).Error)
+	require.NoError(t, model.PurgeSubscriptionPlanCache())
+	t.Cleanup(func() { assert.NoError(t, model.PurgeSubscriptionPlanCache()) })
+	require.NoError(t, i18n.Init())
+	previousGroups, redisOn, enabled, limit := ratio_setting.GetUserGroupsCopy(), common.RedisEnabled, setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitCount
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateUserGroupsFromMap(previousGroups))
+		common.RedisEnabled, setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitCount = redisOn, enabled, limit
+	})
+	group := ratio_setting.UserGroupConfig{WalletConcurrency: 1, RequestLimit: 2, RequestWindowMinutes: 3, DiscountRatio: 1}
+	for _, distributed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", distributed), func(t *testing.T) {
+			if distributed {
+				useRateLimitMiniRedis(t)
+			} else {
+				common.RedisEnabled = false
+			}
+			require.NoError(t, ratio_setting.UpdateUserGroupsFromMap(map[string]ratio_setting.UserGroupConfig{"vip": group}))
+			setting.ModelRequestRateLimitEnabled = false
+			account := int(modelRateLimitTestUsers.Add(1)) + 890000
+			router := gin.New()
+			router.GET("/:group", func(c *gin.Context) {
+				c.Set("id", account)
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "vip")
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, c.Param("group"))
+				common.SetContextKey(c, constant.ContextKeyTokenId, account+len(c.Param("group")))
+			}, ModelRequestRateLimit(), func(c *gin.Context) { c.Status(http.StatusOK) })
+			for i, g := range []string{"a", "bb", "ccc"} {
+				expected := http.StatusOK
+				if i == 2 {
+					expected = http.StatusTooManyRequests
+				}
+				assert.Equal(t, expected, performRateLimitRequest(router, "/"+g, "127.0.0.1:1000").Code)
+			}
+			account++
+			assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/a", "127.0.0.1:1000").Code)
+			account--
+			groupOff := group
+			groupOff.RequestLimit = 0
+			require.NoError(t, ratio_setting.UpdateUserGroupsFromMap(map[string]ratio_setting.UserGroupConfig{"vip": groupOff}))
+			assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/a", "127.0.0.1:1000").Code)
+			setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitCount = true, 1
+			assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/a", "127.0.0.1:1000").Code)
+			assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/a", "127.0.0.1:1000").Code)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ConcurrencyLimit: 2})
+			common.SetContextKey(c, constant.ContextKeyChannelId, 12)
+			info := &relaycommon.RelayInfo{UserId: account, UserGroup: "vip", BillingSource: service.BillingSourceWallet}
+			release, apiErr := service.AcquireRelayCapacity(c, info)
+			require.Nil(t, apiErr)
+			defer release()
+			_, apiErr = service.AcquireRelayCapacity(c, info)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			info.UserId++
+			c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c2.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			common.SetContextKey(c2, constant.ContextKeyChannelSetting, dto.ChannelSettings{ConcurrencyLimit: 2})
+			common.SetContextKey(c2, constant.ContextKeyChannelId, 12)
+			// The same account may occupy one wallet and one plan slot,
+			// both count towards this channel's shared cap.
+			sub := &relaycommon.RelayInfo{UserId: account, UserGroup: "vip", BillingSource: service.BillingSourceSubscription, SubscriptionPlanId: plan.Id}
+			original := c2.Request
+			releasePlan, apiErr := service.AcquireRelayCapacity(c2, sub)
+			require.Nil(t, apiErr)
+			defer releasePlan()
+			_, apiErr = service.AcquireRelayCapacity(c2, sub)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, "concurrency_limit", string(apiErr.GetErrorCode()))
+			_, apiErr = service.AcquireRelayCapacity(c2, info)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, service.ChannelAtCapacity, apiErr.GetErrorCode())
+			releasePlan()
+			assert.Same(t, original, c2.Request)
+			assert.NoError(t, original.Context().Err())
+			releaseSecond, apiErr := service.AcquireRelayCapacity(c2, info)
+			require.Nil(t, apiErr)
+			defer releaseSecond()
+			info.UserId++
+			_, apiErr = service.AcquireRelayCapacity(c, info)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			release()
+			release()
+			releaseThird, apiErr := service.AcquireRelayCapacity(c, info)
+			require.Nil(t, apiErr)
+			releaseThird()
 		})
 	}
 }

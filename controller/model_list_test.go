@@ -557,6 +557,9 @@ func TestListModelsUsesAdvancedCustomEndpointTypesFromPricingCache(t *testing.T)
 		Enabled:   true,
 	}).Error)
 
+	vendor := model.Vendor{Name: "Public Company"}
+	require.NoError(t, db.Create(&vendor).Error)
+	require.NoError(t, db.Create(&model.Model{ModelName: "gemini-", NameRule: model.NameRulePrefix, VendorID: vendor.Id}).Error)
 	model.InitChannelCache()
 	model.GetPricing()
 
@@ -570,10 +573,38 @@ func TestListModelsUsesAdvancedCustomEndpointTypesFromPricingCache(t *testing.T)
 	payload := decodeListModelsPayload(t, recorder)
 	require.Len(t, payload.Data, 1)
 	require.Equal(t, "gemini-3.5-flash", payload.Data[0].Id)
+	assert.Equal(t, "Public Company", payload.Data[0].OwnedBy)
+	assert.NotContains(t, recorder.Body.String(), channel.Name)
 	require.Equal(t, []constant.EndpointType{
 		constant.EndpointTypeOpenAI,
 		constant.EndpointTypeOpenAIResponse,
 	}, payload.Data[0].SupportedEndpointTypes)
+
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	vendor.Name = "Updated Company"
+	require.NoError(t, vendor.Update())
+	for _, tc := range []struct{ detail, restricted bool }{{}, {true, false}, {true, true}} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		c.Set("id", 1003)
+		if tc.restricted {
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{"other": true})
+		}
+		if tc.detail {
+			c.Params = gin.Params{{Key: "model", Value: channel.Models}}
+			RetrieveModel(c, constant.ChannelTypeOpenAI)
+		} else {
+			ListModels(c, constant.ChannelTypeOpenAI)
+		}
+		if tc.restricted {
+			assert.NotContains(t, rec.Body.String(), vendor.Name)
+		} else {
+			assert.Contains(t, rec.Body.String(), `"owned_by":"Updated Company"`)
+		}
+		assert.NotContains(t, rec.Body.String(), channel.Name)
+	}
 }
 
 func TestListModelsTokenLimitIncludesTieredBillingModel(t *testing.T) {
@@ -712,4 +743,62 @@ func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
 	var stored model.User
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, hashedPassword, stored.Password)
+}
+
+func TestModelCatalogsHonorTokenLimits(t *testing.T) {
+	withSelfUseModeEnabled(t)
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.User{Id: 1101, Username: "catalog", Group: "default", Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "default", Model: "gemini-3-pro-image-preview", ChannelId: 1, Enabled: true},
+		{Group: "default", Model: "gemini-embedding-001", ChannelId: 1, Enabled: true},
+		{Group: "default", Model: "hidden", ChannelId: 1, Enabled: true},
+		{Group: "private", Model: "not-in-group", ChannelId: 1, Enabled: true},
+	}).Error)
+	lookup := func(path, id string, kind, status int) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		ctx.Set("id", 1101)
+		if id != "" {
+			ctx.Params = gin.Params{{Key: "model", Value: id}}
+		}
+		common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, true)
+		common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, map[string]bool{"gemini-3-pro-image-preview": true, "gemini-embedding-001": true, "not-in-group": true})
+		ListModels(ctx, kind)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "hidden")
+		require.NotContains(t, rec.Body.String(), "not-in-group")
+		var obj map[string]any
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &obj))
+		return obj
+	}
+	normal := lookup("/v1/models", "", constant.ChannelTypeOpenAI, 200)
+	require.NotContains(t, normal, "models")
+	catalog := lookup("/v1/models?client_version=0.177.4", "", constant.ChannelTypeOpenAI, 200)
+	require.Len(t, catalog["data"], 2)
+	require.Len(t, catalog["models"], 2)
+	for i, raw := range catalog["models"].([]any) {
+		entry := raw.(map[string]any)
+		require.Equal(t, catalog["data"].([]any)[i].(map[string]any)["id"], entry["slug"])
+		require.Equal(t, "list", entry["visibility"])
+		require.Equal(t, true, entry["supported_in_api"])
+		require.Equal(t, []any{}, entry["experimental_supported_tools"])
+		require.Equal(t, []any{}, entry["supported_reasoning_levels"])
+		require.Equal(t, map[string]any{"mode": "tokens", "limit": float64(10000)}, entry["truncation_policy"])
+	}
+	list := lookup("/v1beta/models", "", constant.ChannelTypeGemini, 200)
+	require.Len(t, list["models"], 2)
+	for name, method := range map[string]string{"gemini-3-pro-image-preview": "generateContent", "gemini-embedding-001": "embedContent"} {
+		one := lookup("/v1beta/models/"+name, name, constant.ChannelTypeGemini, 200)
+		require.Equal(t, "models/"+name, one["name"])
+		require.Contains(t, one["supportedGenerationMethods"], method)
+		require.Contains(t, list["models"], one)
+		require.NotContains(t, one, "inputTokenLimit")
+	}
+	for _, id := range []string{"hidden", "not-in-group", "unknown"} {
+		got := lookup("/v1beta/models/"+id, id, constant.ChannelTypeGemini, 404)
+		require.Equal(t, "NOT_FOUND", got["error"].(map[string]any)["status"])
+	}
 }

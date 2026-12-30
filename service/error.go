@@ -124,6 +124,13 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			return
 		}
 	}
+	if resp.StatusCode == http.StatusBadRequest {
+		// Some Responses providers return the error object at the top level.
+		var direct types.OpenAIError
+		if common.Unmarshal(responseBody, &direct) == nil && direct.Param == "input.reasoning" && direct.Type == "invalid_request_error" {
+			return types.WithOpenAIError(direct, resp.StatusCode)
+		}
+	}
 	message := errResponse.ToMessage()
 	if message == "" {
 		// The body parsed as JSON but carried no usable error message; log the
@@ -219,14 +226,21 @@ func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...st
 }
 
 // TaskErrorFromAPIError 将 PreConsumeBilling 返回的 NewAPIError 转换为 TaskError。
+// 保留原始 NewAPIError（含错误码、skipRetry 与 recordErrorLog 语义），
+// 并在错误来源为本机时标记 LocalError，避免被任务重试和渠道错误处理误判为上游失败。
 func TaskErrorFromAPIError(apiErr *types.NewAPIError) *taskdto.TaskError {
 	if apiErr == nil {
 		return nil
 	}
+	cause := apiErr.Err
+	if cause == nil {
+		cause = errors.New(apiErr.Error())
+	}
 	return &taskdto.TaskError{
 		Code:       string(apiErr.GetErrorCode()),
-		Message:    common.PublicError(apiErr.Err).Error(),
+		Message:    common.PublicError(cause).Error(),
 		StatusCode: apiErr.StatusCode,
-		Error:      apiErr.Err,
+		LocalError: RelayErrorSource(apiErr) == "local",
+		Error:      apiErr,
 	}
 }

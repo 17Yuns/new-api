@@ -197,7 +197,11 @@ export function formatRatioBreakdown(params: {
  * Replace model placeholder in endpoint path
  */
 export function replaceModelInPath(path: string, modelName: string): string {
-  return path.replaceAll('{model}', modelName)
+  const encoded = modelName
+    .split('/')
+    .map((segment) => encodeURIComponent(segment).replaceAll("'", '%27'))
+    .join('/')
+  return path.replaceAll('{model}', () => encoded)
 }
 
 /**

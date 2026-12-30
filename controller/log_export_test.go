@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -155,12 +156,58 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 
 			t.Run("usage statistics", verifyLogStatsUserScope)
 			t.Run("relay IP preferences", verifyRelayLogIPPreferences)
+			t.Run("retry visibility", verifyRetryLogVisibility)
 
 			t.Run("database outage", func(t *testing.T) {
 				verifyDatabaseOutageResponses(t, query)
 			})
 		})
 	}
+}
+
+func verifyRetryLogVisibility(t *testing.T) {
+	const userID, tokenID = 71, 70071
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set("username", "retry-owner")
+	c.Set(common.RequestIdKey, "retry-scope")
+	common.SetContextKey(c, constant.ContextKeyIsChannelTest, true)
+	for _, msg := range []string{"final attempt", "internal attempt"} {
+		model.NewRelayErrorLog(c, userID, 0, "chat-model", "retry-token", msg, tokenID, 1, false, "retry-group", model.NewLogOther()).Write(c, msg == "internal attempt")
+	}
+	for _, filter := range []model.LogFilter{
+		{RequestId: "retry-scope"},
+		{RequestId: "retry-scope", Type: model.LogTypeError},
+		{RequestId: "retry-scope", Types: model.LogTypesForScope(model.LogScopeModel)},
+	} {
+		visible, total, err := model.GetUserLogs(userID, filter, 0, 1)
+		require.NoError(t, err)
+		require.Len(t, visible, 1)
+		assert.EqualValues(t, 1, total)
+		assert.Equal(t, "final attempt", visible[0].Content)
+		admin, total, err := model.GetAllLogs(filter, 0, 2)
+		require.NoError(t, err)
+		require.Len(t, admin, 2)
+		assert.EqualValues(t, 2, total)
+		for _, log := range admin {
+			assert.Equal(t, model.LogTypeError, log.Type)
+		}
+		var exported []string
+		collect := func(log *model.Log) error {
+			assert.Equal(t, model.LogTypeError, log.Type)
+			exported = append(exported, log.Content)
+			return nil
+		}
+		require.NoError(t, model.StreamUserLogs(t.Context(), userID, filter, collect))
+		assert.Equal(t, []string{"final attempt"}, exported)
+		exported = nil
+		require.NoError(t, model.StreamAllLogs(t.Context(), filter, common.RoleAdminUser, collect))
+		assert.ElementsMatch(t, []string{"final attempt", "internal attempt"}, exported)
+	}
+	recent, err := model.GetLogByTokenId(tokenID)
+	require.NoError(t, err)
+	require.Len(t, recent, 1)
+	assert.Equal(t, "final attempt", recent[0].Content)
 }
 
 func verifyLogStatsUserScope(t *testing.T) {
@@ -202,6 +249,26 @@ func verifyLogStatsUserScope(t *testing.T) {
 	billing := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, "ip=203.0.113.10&scope=billing")[0]
 	require.Equal(t, true, billing["success"])
 	assert.Equal(t, map[string]any{"quota": 0.0, "rpm": 0.0, "tpm": 0.0}, billing["data"])
+
+	// Refunds change net model spend, but never throughput. An unrelated
+	// wallet refund must not depress consumption even in an unfiltered view.
+	entries := []model.Log{
+		{UserId: 43, Type: model.LogTypeConsume, CreatedAt: now - 300, ModelName: "video", Quota: 90},
+		{UserId: 43, Type: model.LogTypeConsume, CreatedAt: now, ModelName: "video", Quota: 10, PromptTokens: 6, CompletionTokens: 3},
+		{UserId: 43, Type: model.LogTypeRefund, CreatedAt: now, ModelName: "video", Quota: 35, PromptTokens: 6},
+		{UserId: 43, Type: model.LogTypeRefund, CreatedAt: now, Quota: 1000},
+	}
+	require.NoError(t, model.LOG_DB.Create(&entries).Error)
+	for _, tc := range []struct {
+		query string
+		quota float64
+	}{
+		{"", 65}, {"scope=model", 65}, {"scope=model&type=2", 100}, {"scope=model&" + historical, 90},
+	} {
+		got := callLogHandler(t, GetLogsSelfStat, 43, common.RoleCommonUser, tc.query)[0]
+		require.Equal(t, true, got["success"])
+		assert.Equal(t, map[string]any{"quota": tc.quota, "rpm": 1.0, "tpm": 9.0}, got["data"], tc.query)
+	}
 }
 
 func verifyRelayLogIPPreferences(t *testing.T) {

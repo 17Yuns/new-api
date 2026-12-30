@@ -90,13 +90,16 @@ function OAuthCallback() {
     provider === 'telegram' &&
     (search.telegram_bind === 'success' || search.telegram_bind === 'error')
   let mode: 'login' | 'bind' | 'verify' = 'login'
+  let channelName: string | undefined
   if (isTelegramBindCallback) {
     mode = 'bind'
   } else if (typeof window !== 'undefined') {
-    mode = resolveOAuthCallbackMode(provider, callbackState, {
+    const callback = resolveOAuthCallbackMode(provider, callbackState, {
       opener: window.opener,
       storage: getOAuthSessionStorage(window),
     })
+    mode = callback.mode
+    channelName = callback.channel
   }
 
   useEffect(() => {
@@ -131,17 +134,30 @@ function OAuthCallback() {
 
     if (mode === 'bind' || mode === 'verify') {
       const opener = window.opener
-      if (!opener || opener.closed) {
+      let channel: BroadcastChannel | undefined
+      if (channelName) {
+        try {
+          channel = new window.BroadcastChannel(channelName)
+        } catch {
+          toast.error(i18next.t('OAuth window is no longer available.'))
+          return
+        }
+      } else if (!opener || opener.closed) {
         toast.error(i18next.t('OAuth window is no longer available.'))
         return
       }
 
       let cancelResultTimeout: () => void = () => undefined
       let delayedClose: number | undefined
+      const stopListening = () => {
+        channel?.removeEventListener('message', handleBindingResult)
+        channel?.close()
+        window.removeEventListener('message', handleBindingResult)
+      }
       const handleBindingResult = (event: MessageEvent<unknown>) => {
         if (
           event.origin !== window.location.origin ||
-          event.source !== opener
+          (channel ? event.currentTarget !== channel : event.source !== opener)
         ) {
           return
         }
@@ -151,11 +167,13 @@ function OAuthCallback() {
           result.type !== OAUTH_POPUP_RESULT_MESSAGE ||
           result.intent !== mode ||
           result.provider !== provider ||
-          result.state !== state
+          result.state !== state ||
+          typeof result.success !== 'boolean'
         ) {
           return
         }
         cancelResultTimeout()
+        stopListening()
         if (result.success) {
           if (mode === 'bind') toast.success(i18next.t('Binding successful!'))
           window.close()
@@ -165,27 +183,31 @@ function OAuthCallback() {
         delayedClose = window.setTimeout(() => window.close(), 1500)
       }
 
-      window.addEventListener('message', handleBindingResult)
+      if (channel) {
+        channel.addEventListener('message', handleBindingResult)
+      } else {
+        window.addEventListener('message', handleBindingResult)
+      }
       cancelResultTimeout = startOAuthBindResponseDeadline(() => {
+        stopListening()
         toast.error(
           i18next.t('OAuth authorization timed out. Please try again.')
         )
         delayedClose = window.setTimeout(() => window.close(), 1500)
       })
-      opener.postMessage(
-        {
-          type: OAUTH_POPUP_CALLBACK_MESSAGE,
-          intent: mode,
-          provider,
-          code,
-          state,
-          error: search.error,
-          errorDescription: search.error_description,
-        },
-        window.location.origin
-      )
+      const callback = {
+        type: OAUTH_POPUP_CALLBACK_MESSAGE,
+        intent: mode,
+        provider,
+        code,
+        state,
+        error: search.error,
+        errorDescription: search.error_description,
+      }
+      if (channel) channel.postMessage(callback)
+      else opener.postMessage(callback, window.location.origin)
       return () => {
-        window.removeEventListener('message', handleBindingResult)
+        stopListening()
         cancelResultTimeout()
         if (delayedClose !== undefined) window.clearTimeout(delayedClose)
       }
@@ -258,6 +280,7 @@ function OAuthCallback() {
     }
   }, [
     callbackState,
+    channelName,
     mode,
     navigate,
     handleLoginResult,

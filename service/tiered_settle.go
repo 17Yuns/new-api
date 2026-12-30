@@ -16,6 +16,27 @@ import (
 // TieredResultWrapper wraps billingexpr.TieredResult for use at the service layer.
 type TieredResultWrapper = billingexpr.TieredResult
 
+// Gemini includes cached images in both promptTokensDetails and the cache
+// total. In the absence of a breakdown, only the overlap forced by the
+// inclusive prompt count is known.
+func geminiCachedImageTokens(usage *dto.Usage) int {
+	if usage.UsageSemantic != dto.BillingUsageSemanticGemini {
+		return 0
+	}
+	image, cached := usage.PromptTokensDetails.ImageTokens, usage.PromptTokensDetails.CachedTokens
+	if image <= 0 || cached <= 0 || image > usage.PromptTokens || cached > usage.PromptTokens {
+		return 0
+	}
+	overlap := max(0, image-(usage.PromptTokens-cached))
+	if details := usage.PromptTokensDetails.CachedTokensDetails; details != nil && details.ImageTokens != nil {
+		count := *details.ImageTokens
+		if count >= overlap && count <= min(cached, image) {
+			return count
+		}
+	}
+	return overlap
+}
+
 // BuildTieredTokenParams constructs billingexpr.TokenParams from a dto.Usage,
 // normalizing P and C so they mean "tokens not separately priced by the
 // expression". Sub-categories (cache, image, audio) are only subtracted
@@ -80,6 +101,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 				common.SysError(common.LogText("invalid image cache token breakdown; using aggregate cache billing"))
 			}
 		}
+	}
+	if !isClaudeUsageSemantic && usedVars["cr"] && usedVars["img"] && imgCR == 0 {
+		img -= float64(geminiCachedImageTokens(usage))
 	}
 	ai := float64(usage.PromptTokensDetails.AudioTokens)
 	imgO := float64(usage.CompletionTokenDetails.ImageTokens)
@@ -281,7 +305,9 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 	tr, err := billingexpr.ComputeTieredQuotaWithRequest(snap, params, requestInput)
 	if err != nil {
 		quota = relayInfo.FinalPreConsumedQuota
-		if quota <= 0 {
+		// An output allowance is a temporary hold, never proof of usage.
+		session, _ := relayInfo.Billing.(*BillingSession)
+		if quota <= 0 || (session != nil && session.walletOutputBeforeGroup > 0) {
 			quota = snap.EstimatedQuotaAfterGroup
 		}
 		return true, quota, nil

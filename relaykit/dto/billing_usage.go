@@ -332,7 +332,7 @@ func (usage *BillingUsage) canonicalClaudeUsage() *Usage {
 
 func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 	metadata := usage.GeminiUsageMetadata
-	promptTokens := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount
+	promptTokens := metadata.InputTokens()
 	canonical := &Usage{
 		PromptTokens:     promptTokens,
 		CompletionTokens: metadata.CandidatesTokenCount + metadata.ThoughtsTokenCount,
@@ -343,6 +343,7 @@ func (usage *BillingUsage) canonicalGeminiUsage() *Usage {
 	}
 	canonical.CompletionTokenDetails.ReasoningTokens = metadata.ThoughtsTokenCount
 	canonical.PromptTokensDetails.CachedTokens = metadata.CachedContentTokenCount
+	canonical.PromptTokensDetails.CachedTokensDetails = metadata.CachedInputDetails()
 
 	for _, detail := range metadata.PromptTokensDetails {
 		addGeminiInputTokenDetail(&canonical.PromptTokensDetails, detail)
@@ -419,6 +420,7 @@ func cloneClaudeUsage(usage *ClaudeUsage) *ClaudeUsage {
 }
 
 func cloneGeminiUsageMetadata(metadata GeminiUsageMetadata) GeminiUsageMetadata {
+	metadata.CacheTokensDetails = append([]GeminiPromptTokensDetails(nil), metadata.CacheTokensDetails...)
 	metadata.PromptTokensDetails = append([]GeminiPromptTokensDetails{}, metadata.PromptTokensDetails...)
 	metadata.ToolUsePromptTokensDetails = append([]GeminiPromptTokensDetails{}, metadata.ToolUsePromptTokensDetails...)
 	metadata.CandidatesTokensDetails = append([]GeminiPromptTokensDetails{}, metadata.CandidatesTokensDetails...)

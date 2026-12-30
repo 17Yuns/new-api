@@ -20,7 +20,10 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { AuthOperationError } from '@/lib/secure-verification'
 
-import { OAUTH_POPUP_CALLBACK_MESSAGE } from '../../constants'
+import {
+  OAUTH_POPUP_CALLBACK_MESSAGE,
+  OAUTH_POPUP_RESULT_MESSAGE,
+} from '../../constants'
 import { openOAuthPopup } from '../oauth-popup'
 
 function popupWindow() {
@@ -62,6 +65,7 @@ function callbackMessage(
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -235,3 +239,71 @@ it('times out an unfinished authorization and clears its listeners and timers', 
   expect(popup.closed).toBe(true)
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it.each(['bind', 'verify'] as const)(
+  'completes %s when COOP detaches the popup',
+  async (intent) => {
+    vi.useFakeTimers()
+    const channels: MockChannel[] = []
+    class MockChannel extends EventTarget {
+      name: string
+      constructor(name: string) {
+        super()
+        this.name = name
+        channels.push(this)
+      }
+      postMessage = vi.fn()
+      close = vi.fn()
+      send(overrides = {}, origin = window.location.origin) {
+        const event = new MessageEvent('message', {
+          origin,
+          data: {
+            type: OAUTH_POPUP_CALLBACK_MESSAGE,
+            intent,
+            provider: 'oidc',
+            state: 'state',
+            code: 'example',
+            ...overrides,
+          },
+        })
+        this.dispatchEvent(event)
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', MockChannel)
+    const popup = popupWindow()
+    const result = openOAuthPopup({
+      provider: 'oidc',
+      intent,
+      signal: new AbortController().signal,
+      prepare: async () => ({ state: 'state', url: 'https://example.com/idp' }),
+    })
+    await Promise.resolve()
+    const marker = JSON.parse(
+      popup.sessionStorage.getItem('oauth_popup_flow:oidc') ?? 'null'
+    )
+    expect(marker.channel).toMatch(/^oauth-popup:[0-9a-f]{32}$/)
+    const [transport] = channels
+    expect(marker.channel).toBe(transport.name)
+    popup.closed = true
+    await vi.advanceTimersByTimeAsync(2000)
+    transport.send({ code: 'wrong' }, 'https://different.invalid')
+    transport.send({ code: 'wrong', provider: 'github' })
+    transport.send({ code: 'wrong', intent: 'login' })
+    transport.send({ code: 'wrong', state: 'earlier' })
+    transport.send()
+    transport.send({ code: 'duplicate' })
+    const exchange = await result
+    expect(exchange.callback.code).toBe('example')
+    exchange.finish({ success: true })
+    expect(transport.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: OAUTH_POPUP_RESULT_MESSAGE,
+      provider: 'oidc',
+      intent,
+      state: 'state',
+      success: true,
+      message: undefined,
+    })
+    expect(transport.close).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+)

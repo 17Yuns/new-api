@@ -624,6 +624,31 @@ func securityPasskeyResponse(t *testing.T, key *ecdsa.PrivateKey, challenge stri
 	return credential
 }
 
+func TestPasskeyStatusReflectsRegistrationPolicy(t *testing.T) {
+	_, identity := setupSecurityEnrollmentTest(t)
+	for _, enabled := range []bool{false, true} {
+		system_setting.GetPasskeySettings().Enabled = enabled
+		response := securityEnrollmentRequest(http.MethodGet, "/api/user/passkey", "", "", identity, PasskeyStatus)
+		require.Equal(t, http.StatusOK, response.Code)
+		var result struct {
+			Success bool
+			Data    struct {
+				Enabled      bool
+				Registration *bool `json:"registration_enabled"`
+			}
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success)
+		require.NotNil(t, result.Data.Registration)
+		assert.Equal(t, enabled, *result.Data.Registration)
+		assert.False(t, result.Data.Enabled)
+		if !enabled {
+			denied := securityEnrollmentRequest(http.MethodPost, "/api/user/passkey/register/begin", "{}", "", identity, PasskeyRegisterBegin)
+			assert.Contains(t, denied.Body.String(), "Passkey authentication is disabled.")
+		}
+	}
+}
+
 func TestSecurityEnrollmentRejectsMissingProofBeforeCreatingCredentials(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
 	for _, test := range []struct {

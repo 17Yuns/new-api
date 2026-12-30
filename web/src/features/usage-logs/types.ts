@@ -266,6 +266,9 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    claude_refusal?: string
+    refusal_billing?: 'platform' | 'official'
+    waived_quota?: number
     task_plugin?: TaskPluginInfo
   }
   root_info?: {
@@ -309,6 +312,7 @@ export interface LogOtherData {
   cache_tokens?: number
   image_cache_tokens?: number
   billing_tokens?: Record<string, number>
+  cache_write_tokens?: number
   cache_creation_tokens?: number
   cache_creation_tokens_5m?: number
   cache_creation_tokens_1h?: number
@@ -340,6 +344,7 @@ export interface LogOtherData {
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number
+  use_time_ms?: number
   // Tiered (expression-based) billing fields, set by backend when
   // billing_mode === 'tiered_expr'. expr_b64 is the base64-encoded billing
   // expression; the matched tier and request-rule traces come from the actual
@@ -406,6 +411,7 @@ export interface LogOtherData {
   subscription_pre_consumed?: number
   subscription_post_delta?: number
   subscription_consumed?: number
+  wallet_quota_deducted?: number
   subscription_remain?: number
   subscription_total?: number
 }
@@ -485,6 +491,7 @@ export interface TaskLog {
   description?: string
   submit_code?: number
   legacy_video_available?: boolean
+  video_expires_at?: number
   // A synchronous result returned inline and never persisted; artifact
   // retrieval is not offered for it.
   result_discarded?: boolean

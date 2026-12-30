@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef, RowSelectionState } from '@tanstack/react-table'
 import { Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -72,7 +72,7 @@ function isOfficialChannel(channel: UpstreamChannel): boolean {
 
 export function ChannelSelectorDialog({
   open,
-  onOpenChange,
+  onOpenChange: changeOpen,
   channels,
   selectedChannelIds,
   onSelectedChannelIdsChange,
@@ -83,25 +83,19 @@ export function ChannelSelectorDialog({
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebounce(search, 200)
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
-
-  useEffect(() => {
-    if (!selectedChannelIds.length) {
-      setRowSelection({})
-      return
+  const [draft, setDraft] = useState<RowSelectionState | null>(null)
+  const rowSelection = useMemo<RowSelectionState>(
+    () =>
+      draft ?? Object.fromEntries(selectedChannelIds.map((id) => [id, true])),
+    [draft, selectedChannelIds]
+  )
+  const onOpenChange = (next: boolean) => {
+    if (!next) {
+      setDraft(null)
+      setSearch('')
     }
-
-    const availableChannelIds = new Set(channels.map((channel) => channel.id))
-    const newSelection: RowSelectionState = {}
-
-    selectedChannelIds.forEach((id) => {
-      if (availableChannelIds.has(id)) {
-        newSelection[id.toString()] = true
-      }
-    })
-
-    setRowSelection(newSelection)
-  }, [selectedChannelIds, channels])
+    changeOpen(next)
+  }
 
   const updateEndpoint = useCallback(
     (channelId: number, endpoint: string) => {
@@ -227,7 +221,7 @@ export function ChannelSelectorDialog({
         cell: ({ row }) => {
           const channel = row.original
           const currentEndpoint =
-            channelEndpoints[channel.id] || DEFAULT_ENDPOINT
+            channelEndpoints[channel.id] ?? DEFAULT_ENDPOINT
           const endpointType = getEndpointType(currentEndpoint)
 
           const handleTypeChange = (value: string) => {
@@ -306,15 +300,21 @@ export function ChannelSelectorDialog({
     rowSelection,
     getRowId: (row) => row.id.toString(),
     enableRowSelection: true,
-    onRowSelectionChange: setRowSelection,
+    onRowSelectionChange: (update) => {
+      setDraft((previous) =>
+        typeof update === 'function' ? update(previous ?? rowSelection) : update
+      )
+    },
     initialPagination: { pageIndex: 0, pageSize: 10 },
     withSortedRowModel: false,
     withFacetedRowModel: false,
   })
 
   const handleConfirm = () => {
-    const selectedRows = table.getSelectedRowModel().rows
-    const selectedIds = selectedRows.map((row) => row.original.id)
+    // A search hides rows without cancelling their selection. Omit removed sources.
+    const selectedIds = channels
+      .filter((channel) => rowSelection[channel.id])
+      .map((channel) => channel.id)
     onSelectedChannelIdsChange(selectedIds)
     onOpenChange(false)
     onConfirm(selectedIds)

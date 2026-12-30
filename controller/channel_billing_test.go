@@ -1,14 +1,17 @@
 package controller
 
 import (
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -180,4 +183,147 @@ func TestUpdateChannelNewAPIBalanceUsesTheSmallerRemainingQuota(t *testing.T) {
 			assert.InDelta(t, tc.want, channel.Balance, 1e-9)
 		})
 	}
+}
+
+func TestSiliconFlowConfiguredBalanceCurrency(t *testing.T) {
+	setupSub2APIBalanceTest(t)
+	originalRate := operation_setting.USDExchangeRate
+	t.Cleanup(func() { operation_setting.USDExchangeRate = originalRate })
+	for _, tc := range []struct {
+		data       string
+		rate, want float64
+		invalid    bool
+	}{
+		{`{"totalBalance":"14","currency":"CNY"}`, 7, 2, false},
+		{`{"totalBalance":2.5,"currency":"USD","id":99}`, 7, 2.5, false},
+		{`{"totalBalance":"0"}`, 7, 0, false},
+		{`{"totalBalance":"14","currency":"CNY"}`, 0, 0, true},
+		{`{"balance":"1.2"}`, 7, 0, true},
+	} {
+		operation_setting.USDExchangeRate = tc.rate
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/proxy/v1/user/info", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":20000,"data":` + tc.data + "}"))
+		}))
+		t.Cleanup(server.Close)
+		base := server.URL + "/proxy/v1/"
+		ch := &model.Channel{Type: constant.ChannelTypeSiliconFlow, Name: "balance", BaseURL: &base, Key: "fixture", Balance: 8}
+		require.NoError(t, model.DB.Create(ch).Error)
+		got, err := updateStandardChannelBalance(ch)
+		if tc.invalid {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		}
+		var saved model.Channel
+		require.NoError(t, model.DB.First(&saved, ch.Id).Error)
+		if tc.invalid {
+			assert.Equal(t, 8.0, saved.Balance)
+		} else {
+			assert.Equal(t, tc.want, saved.Balance)
+		}
+	}
+}
+
+type miniMaxTransport func(*http.Request) (*http.Response, error)
+
+func (f miniMaxTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMiniMaxRegionalBalance(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{})
+	oldDB, oldMain, oldLog := model.DB, common.MainDatabaseType(), common.LogDatabaseType()
+	model.DB = db
+	common.SetDatabaseTypes(dialect, dialect)
+	t.Cleanup(func() { model.DB = oldDB; common.SetDatabaseTypes(oldMain, oldLog) })
+	old := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7
+	t.Cleanup(func() { operation_setting.USDExchangeRate = old })
+	custom := "https://custom.invalid"
+	ch := model.Channel{Type: constant.ChannelTypeMiniMax, BaseURL: &custom, Key: "ordinary", Name: "Example"}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	cfg := model.MiniMaxBalanceConfig{Region: "cn", IntervalMinutes: 8}
+	require.NoError(t, model.SaveMiniMaxBalanceConfig(ch.Id, cfg, "admin-test", false))
+	stored, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	assert.NotContains(t, stored.MiniMaxMonitor, "admin-test")
+	assert.Equal(t, "ordinary", stored.Key)
+	public, err := common.Marshal(stored)
+	require.NoError(t, err)
+	assert.NotContains(t, string(public), "encrypted")
+	duplicate := *stored
+	duplicate.Id = 0
+	require.NoError(t, db.Create(&duplicate).Error)
+	copied, err := model.GetMiniMaxBalanceConfig(duplicate.Id)
+	require.NoError(t, err)
+	assert.False(t, copied.Configured, "a copied channel does not inherit the Admin Key")
+	due, err := model.DueMiniMaxBalanceIDs(common.GetTimestamp())
+	require.NoError(t, err)
+	assert.Equal(t, []int{ch.Id}, due)
+	client := *miniMaxClient
+	client.Transport = miniMaxTransport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "https://api.minimax.cn/v1/admin/balance", req.URL.String())
+		assert.Equal(t, "Bearer admin-test", req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"available_amount":"70.00","currency":"CNY"}`))}, nil
+	})
+	result, err := queryMiniMaxBalance(t.Context(), ch.Id, true, &client)
+	require.NoError(t, err)
+	require.NotNil(t, result.Detail)
+	assert.Equal(t, 10.0, result.Balance)
+	assert.Equal(t, 70.0, *result.Detail.Amount)
+	due, err = model.DueMiniMaxBalanceIDs(common.GetTimestamp())
+	require.NoError(t, err)
+	assert.Empty(t, due)
+	cfg.IntervalMinutes = 0
+	require.NoError(t, model.SaveMiniMaxBalanceConfig(ch.Id, cfg, "", false))
+	due, err = model.DueMiniMaxBalanceIDs(common.GetTimestamp() + 3600)
+	require.NoError(t, err)
+	assert.Empty(t, due)
+	skipped, err := model.StartMiniMaxBalanceQuery(ch.Id, true)
+	require.NoError(t, err)
+	assert.Nil(t, skipped)
+	oldClient := miniMaxClient
+	miniMaxClient = &client
+	t.Cleanup(func() { miniMaxClient = oldClient })
+	report := func(int, int) {}
+	automatic, err := updateAllChannelsBalance(t.Context(), false, report)
+	require.NoError(t, err)
+	assert.Zero(t, automatic.Queried, "global schedule must not run manual-only checks")
+	manual, err := updateAllChannelsBalance(t.Context(), true, report)
+	require.NoError(t, err)
+	assert.Equal(t, 1, manual.Queried)
+	pending, err := model.StartMiniMaxBalanceQuery(ch.Id, false)
+	require.NoError(t, err)
+	latest, err := model.StartMiniMaxBalanceQuery(ch.Id, false)
+	require.NoError(t, err)
+	_, _, err = latest.Save(20, 20/7.0, "CNY")
+	require.NoError(t, err)
+	_, _, err = pending.Save(1, 1/7.0, "CNY")
+	require.Error(t, err)
+	cfg.Region = "global"
+	require.Error(t, model.SaveMiniMaxBalanceConfig(ch.Id, cfg, "", false))
+	threshold := 4.0
+	cfg.AlertBelow = &threshold
+	require.NoError(t, model.SaveMiniMaxBalanceConfig(ch.Id, cfg, "admin-global", false))
+	for _, tc := range []struct {
+		amount float64
+		alert  bool
+	}{{1, true}, {2, false}, {9, false}, {3, true}} {
+		query, err := model.StartMiniMaxBalanceQuery(ch.Id, false)
+		require.NoError(t, err)
+		_, notify, err := query.Save(tc.amount, tc.amount, "USD")
+		require.NoError(t, err)
+		assert.Equal(t, tc.alert, notify)
+	}
+	client.Transport = miniMaxTransport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "api.minimax.io", req.URL.Host)
+		return &http.Response{StatusCode: 302, Header: http.Header{"Location": []string{custom}}, Body: io.NopCloser(strings.NewReader("admin-global"))}, nil
+	})
+	_, err = queryMiniMaxBalance(t.Context(), ch.Id, false, &client)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "admin-global")
+	require.NoError(t, model.SaveMiniMaxBalanceConfig(ch.Id, cfg, "", true))
+	_, err = model.StartMiniMaxBalanceQuery(ch.Id, false)
+	require.Error(t, err)
 }

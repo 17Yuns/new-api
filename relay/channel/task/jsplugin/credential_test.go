@@ -484,3 +484,26 @@ func TestExpiringTaskCredentialIsRefreshedFirst(t *testing.T) {
 		assert.Contains(t, lines[1], "fresh-tok-b")
 	})
 }
+
+func TestAliPollingStaysOnSubmittingKey(t *testing.T) {
+	useCredentialTestDB(t, &model.Channel{})
+	plugin := registerCredentialTaskPlugin(t, "ali-static-test")
+	upstream := newTaskUpstream(t)
+	info := credentialTaskInfo(upstream.URL, "second", constant.ChannelTypeAli)
+	info.ChannelIsMultiKey = true
+	task := model.InitTask(constant.TaskPlatform("ali"), info)
+	task.PrivateData.UpstreamTaskID = "video"
+	raw, err := task.PrivateData.Value()
+	require.NoError(t, err)
+	assert.NotContains(t, raw, "second")
+	adaptor := New(plugin)
+	adaptor.Init(info)
+	for _, keys := range []string{"first\nsecond", "second\nfirst"} {
+		resp, err := adaptor.FetchTask(upstream.URL, keys, task, "")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, "second", upstream.sent(t, "/tasks/video").Header.Get("X-Seen-Api-Key"))
+	}
+	_, err = adaptor.FetchTask(upstream.URL, "first", task, "")
+	require.ErrorContains(t, err, "no longer available")
+}

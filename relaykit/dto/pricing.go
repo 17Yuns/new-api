@@ -21,15 +21,15 @@ type AnthropicModel struct {
 type GeminiModel struct {
 	Name                       any   `json:"name"`
 	BaseModelId                any   `json:"baseModelId"`
-	Version                    any   `json:"version"`
+	Version                    any   `json:"version,omitempty"`
 	DisplayName                any   `json:"displayName"`
-	Description                any   `json:"description"`
-	InputTokenLimit            any   `json:"inputTokenLimit"`
-	OutputTokenLimit           any   `json:"outputTokenLimit"`
+	Description                any   `json:"description,omitempty"`
+	InputTokenLimit            any   `json:"inputTokenLimit,omitempty"`
+	OutputTokenLimit           any   `json:"outputTokenLimit,omitempty"`
 	SupportedGenerationMethods []any `json:"supportedGenerationMethods"`
-	Thinking                   any   `json:"thinking"`
-	Temperature                any   `json:"temperature"`
-	MaxTemperature             any   `json:"maxTemperature"`
-	TopP                       any   `json:"topP"`
-	TopK                       any   `json:"topK"`
+	Thinking                   any   `json:"thinking,omitempty"`
+	Temperature                any   `json:"temperature,omitempty"`
+	MaxTemperature             any   `json:"maxTemperature,omitempty"`
+	TopP                       any   `json:"topP,omitempty"`
+	TopK                       any   `json:"topK,omitempty"`
 }

@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"database/sql/driver"
 	"fmt"
 	"sync"
 	"time"
@@ -18,6 +20,7 @@ type QuotaData struct {
 	CreatedAt           int64  `json:"created_at" gorm:"bigint;index:idx_qdt_created_at,priority:2"`
 	UseGroup            string `json:"use_group" gorm:"index;size:64;default:''"`
 	TokenID             int    `json:"token_id" gorm:"index;default:0"`
+	TokenSource         string `json:"token_source,omitempty" gorm:"size:16;not null;default:''"`
 	ChannelID           int    `json:"channel_id" gorm:"index;default:0"`
 	NodeName            string `json:"node_name" gorm:"index;size:64;default:''"`
 	TokenUsed           int    `json:"token_used" gorm:"default:0"`
@@ -25,6 +28,52 @@ type QuotaData struct {
 	Quota               int    `json:"quota" gorm:"default:0"`
 	CacheReadTokens     int64  `json:"cache_read_tokens" gorm:"default:0"`
 	CacheCreationTokens int64  `json:"cache_creation_tokens" gorm:"default:0"`
+}
+
+// TaskQuotaData preserves the submission bucket, even if a later poll
+// changes SubmitTime or runs on another node after a user rename.
+type TaskQuotaData struct {
+	CreatedAt int64  `json:"created_at"`
+	Username  string `json:"username"`
+	UseGroup  string `json:"use_group"`
+	NodeName  string `json:"node_name"`
+	ModelName string `json:"model_name"`
+}
+
+func NewTaskQuotaData(username, group, modelName string) *TaskQuotaData {
+	if !common.DataExportEnabled || !common.LogConsumeEnabled {
+		return nil
+	}
+	return &TaskQuotaData{CreatedAt: common.GetTimestamp(), Username: username, UseGroup: group, NodeName: common.NodeName, ModelName: modelName}
+}
+
+// Legacy Midjourney tasks have no private JSON column.
+func (q TaskQuotaData) Value() (driver.Value, error) {
+	raw, err := common.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	return string(raw), nil
+}
+
+func (q *TaskQuotaData) Scan(value any) error {
+	*q = TaskQuotaData{}
+	if data := jsonScanBytes(value); len(data) > 0 {
+		return common.Unmarshal(data, q)
+	}
+	return nil
+}
+
+// Adjust applies a signed quota difference to the original request. A full
+// failure removes one invocation, a price adjustment leaves its count alone.
+func (q *TaskQuotaData) Adjust(userID, tokenID, channelID, quota, count int) {
+	if q == nil || q.CreatedAt <= 0 || !common.DataExportEnabled {
+		return
+	}
+	logQuotaDataDelta(QuotaDataLogParams{
+		UserID: userID, Username: q.Username, ModelName: q.ModelName, CreatedAt: q.CreatedAt,
+		UseGroup: q.UseGroup, TokenID: tokenID, ChannelID: channelID, NodeName: q.NodeName, Quota: quota,
+	}, count)
 }
 
 type QuotaDataLogParams struct {
@@ -38,17 +87,33 @@ type QuotaDataLogParams struct {
 	CacheCreationTokens int64
 	UseGroup            string
 	TokenID             int
+	TokenSource         string
 	ChannelID           int
 	NodeName            string
 }
 
-func UpdateQuotaData() {
-	for {
-		if common.DataExportEnabled {
-			common.SysLog(common.LogText("updating dashboard data..."))
-			SaveQuotaDataCache()
+// StartQuotaDataUpdater uses one writer for periodic and final saves. Its
+// shutdown budget includes a write that was already running at SIGTERM.
+func StartQuotaDataUpdater() func(context.Context) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			saveQuotaDataCache(ctx)
+			select {
+			case <-stop:
+				saveQuotaDataCache(ctx)
+				return
+			case <-time.After(time.Duration(max(1, common.DataExportInterval)) * time.Minute):
+			}
 		}
-		time.Sleep(time.Duration(common.DataExportInterval) * time.Minute)
+	}()
+	return func(deadline context.Context) error {
+		defer cancel()
+		close(stop)
+		return common.WaitForShutdown(deadline, done)
 	}
 }
 
@@ -56,13 +121,14 @@ var CacheQuotaData = make(map[string]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
 
 func logQuotaDataCache(quotaData *QuotaData) {
-	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
+	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%s\x00%d\x00%s",
 		quotaData.UserID,
 		quotaData.Username,
 		quotaData.ModelName,
 		quotaData.CreatedAt,
 		quotaData.UseGroup,
 		quotaData.TokenID,
+		quotaData.TokenSource,
 		quotaData.ChannelID,
 		quotaData.NodeName,
 	)
@@ -82,6 +148,10 @@ func logQuotaDataCache(quotaData *QuotaData) {
 }
 
 func LogQuotaData(params QuotaDataLogParams) {
+	logQuotaDataDelta(params, 1)
+}
+
+func logQuotaDataDelta(params QuotaDataLogParams, count int) {
 	// 只精确到小时
 	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
 	quotaData := &QuotaData{
@@ -91,9 +161,10 @@ func LogQuotaData(params QuotaDataLogParams) {
 		CreatedAt:           createdAt,
 		UseGroup:            params.UseGroup,
 		TokenID:             params.TokenID,
+		TokenSource:         params.TokenSource,
 		ChannelID:           params.ChannelID,
 		NodeName:            params.NodeName,
-		Count:               1,
+		Count:               count,
 		Quota:               params.Quota,
 		TokenUsed:           params.TokenUsed,
 		CacheReadTokens:     max(0, params.CacheReadTokens),
@@ -105,46 +176,48 @@ func LogQuotaData(params QuotaDataLogParams) {
 	logQuotaDataCache(quotaData)
 }
 
-func SaveQuotaDataCache() {
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range CacheQuotaData {
-		quotaDataDB := &QuotaData{}
-		DB.Table("quota_data").
-			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData)
-		} else {
-			DB.Table("quota_data").Create(quotaData)
-		}
+func saveQuotaDataCache(ctx context.Context) {
+	if ctx.Err() != nil || !common.DataExportEnabled {
+		return
 	}
+	// A blocked save must not hold up request completion during HTTP drain.
+	CacheQuotaDataLock.Lock()
+	pending := CacheQuotaData
 	CacheQuotaData = make(map[string]*QuotaData)
-	common.SysLog(common.LogText("saved dashboard data, %d records", size))
-}
+	CacheQuotaDataLock.Unlock()
 
-func increaseQuotaData(quotaData *QuotaData) {
-	err := DB.Table("quota_data").
-		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-		Updates(map[string]any{
-			"count":                 gorm.Expr("count + ?", quotaData.Count),
-			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
-			"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
-			"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
-			"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
-		}).Error
-	if err != nil {
-		common.SysLog(common.LogText("increaseQuotaData error: %s", err))
+	saved := 0
+	for _, quotaData := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		db := DB.WithContext(ctx)
+		// A submit and refund may cancel in the same batch. Avoid creating
+		// an empty duplicate when MySQL reports zero changed rows.
+		if quotaData.Count == 0 && quotaData.Quota == 0 && quotaData.TokenUsed == 0 && quotaData.CacheReadTokens == 0 && quotaData.CacheCreationTokens == 0 {
+			continue
+		}
+		result := db.Table("quota_data").
+			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and token_source = ? and channel_id = ? and node_name = ?",
+				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.TokenSource, quotaData.ChannelID, quotaData.NodeName).
+			Updates(map[string]any{
+				"count":                 gorm.Expr("count + ?", quotaData.Count),
+				"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
+				"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
+				"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
+				"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
+			})
+		if result.Error == nil && result.RowsAffected == 0 {
+			result = db.Table("quota_data").Create(quotaData)
+		}
+		if result.Error != nil {
+			common.SysError(common.LogText("failed to save dashboard data: %v", result.Error))
+			continue
+		}
+		saved++
+	}
+	if saved > 0 {
+		common.SysLog(common.LogText("saved dashboard data, %d records", saved))
 	}
 }
 

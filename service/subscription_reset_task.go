@@ -67,6 +67,16 @@ func runSubscriptionQuotaResetOnce() {
 		}
 	}
 	for {
+		n, err := model.ActivateDueSubscriptions(subscriptionResetBatchSize)
+		if err != nil {
+			logger.LogWarn(ctx, common.LogText("subscription activation failed: %v", err))
+			return
+		}
+		if n < subscriptionResetBatchSize {
+			break
+		}
+	}
+	for {
 		n, err := model.ResetDueSubscriptions(subscriptionResetBatchSize)
 		if err != nil {
 			logger.LogWarn(ctx, common.LogText("subscription quota reset task failed: %v", err))

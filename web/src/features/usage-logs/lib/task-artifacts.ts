@@ -256,13 +256,15 @@ export function parseTaskArtifactsResponse(
 
 export function shouldLoadTaskArtifacts(
   log: TaskLog,
-  dialogOpen: boolean
+  dialogOpen: boolean,
+  now = Date.now()
 ): boolean {
   return (
     dialogOpen &&
     log.source !== 'mjproxy' &&
     log.status === TASK_STATUS.SUCCESS &&
-    log.result_discarded !== true
+    log.result_discarded !== true &&
+    (!log.video_expires_at || log.video_expires_at * 1000 > now)
   )
 }
 

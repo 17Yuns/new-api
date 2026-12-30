@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,20 +104,9 @@ type APGC2DGPTUsageResponse struct {
 type SiliconFlowUsageResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
-	Status  bool   `json:"status"`
 	Data    struct {
-		ID            string `json:"id"`
-		Name          string `json:"name"`
-		Image         string `json:"image"`
-		Email         string `json:"email"`
-		IsAdmin       bool   `json:"isAdmin"`
-		Balance       string `json:"balance"`
-		Status        string `json:"status"`
-		Introduction  string `json:"introduction"`
-		Role          string `json:"role"`
-		ChargeBalance string `json:"chargeBalance"`
-		TotalBalance  string `json:"totalBalance"`
-		Category      string `json:"category"`
+		TotalBalance json.Number `json:"totalBalance"`
+		Currency     string      `json:"currency"`
 	} `json:"data"`
 }
 
@@ -169,18 +159,8 @@ func GetResponseBody(method, url string, channel *model.Channel, headers http.He
 	if err != nil {
 		return nil, err
 	}
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status code: %d", res.StatusCode)
-	}
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, err
-	}
-	err = res.Body.Close()
-	if err != nil {
-		return nil, err
-	}
-	return body, nil
+	defer res.Body.Close()
+	return readChannelResponse(res)
 }
 
 func updateChannelCloseAIBalance(channel *model.Channel) (float64, error) {
@@ -258,8 +238,15 @@ func updateChannelAPI2GPTBalance(channel *model.Channel) (float64, error) {
 }
 
 func updateChannelSiliconFlowBalance(channel *model.Channel) (float64, error) {
-	url := "https://api.siliconflow.cn/v1/user/info"
-	body, err := GetResponseBody("GET", url, channel, GetAuthHeader(channel.Key))
+	base := strings.TrimRight(channel.GetBaseURL(), "/")
+	if base == "" {
+		base = constant.GetChannelBaseURL(constant.ChannelTypeSiliconFlow)
+	}
+	endpoint, err := url.Parse(strings.TrimSuffix(base, "/v1") + "/v1/user/info")
+	if err != nil {
+		return 0, err
+	}
+	body, err := GetResponseBody(http.MethodGet, endpoint.String(), channel, GetAuthHeader(channel.Key))
 	if err != nil {
 		return 0, err
 	}
@@ -271,9 +258,31 @@ func updateChannelSiliconFlowBalance(channel *model.Channel) (float64, error) {
 	if response.Code != 20000 {
 		return 0, fmt.Errorf("code: %d, message: %s", response.Code, response.Message)
 	}
-	balance, err := strconv.ParseFloat(response.Data.TotalBalance, 64)
-	if err != nil {
-		return 0, err
+	balance, err := response.Data.TotalBalance.Float64()
+	if err != nil || math.IsNaN(balance) || math.IsInf(balance, 0) {
+		return 0, errors.New("invalid SiliconFlow total balance")
+	}
+	currency := strings.ToUpper(strings.TrimSpace(response.Data.Currency))
+	if currency == "" {
+		// An unlabelled custom proxy keeps the historical USD display.
+		currency = "USD"
+		if strings.EqualFold(endpoint.Hostname(), "api.siliconflow.cn") {
+			currency = "CNY"
+		}
+	}
+	switch currency {
+	case "CNY", "RMB":
+		rate := operation_setting.USDExchangeRate
+		if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+			return 0, errors.New("invalid USD exchange rate")
+		}
+		balance = decimal.NewFromFloat(balance).Div(decimal.NewFromFloat(rate)).InexactFloat64()
+		if math.IsNaN(balance) || math.IsInf(balance, 0) {
+			return 0, errors.New("invalid converted SiliconFlow balance")
+		}
+	case "USD":
+	default:
+		return 0, errors.New("unsupported SiliconFlow currency")
 	}
 	channel.UpdateBalance(balance)
 	return balance, nil
@@ -627,6 +636,9 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 // updateChannelBalance queries a built-in channel type's balance and stores
 // its detail next to the USD balance the query writes.
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
+	if channel.Type == constant.ChannelTypeMiniMax {
+		return queryMiniMaxBalance(context.Background(), channel.Id, false, miniMaxClient)
+	}
 	var result channelBalanceResult
 	var err error
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
@@ -745,7 +757,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		})
 		return
 	}
-	if channel.ChannelInfo.IsMultiKey {
+	if channel.Type != constant.ChannelTypeMiniMax && channel.ChannelInfo.IsMultiKey {
 		common.ApiErrorT(c, "Multi-key channels do not support balance queries")
 		return
 	}
@@ -776,13 +788,17 @@ type channelBalanceSummary struct {
 // balanceUpdateConcurrency channels at once, and reports how many of them it
 // has queried. Once ctx ends, as when the run loses its task lease, it starts
 // no more queries and returns ctx's error.
-func updateAllChannelsBalance(ctx context.Context, report func(processed, total int)) (channelBalanceSummary, error) {
+func updateAllChannelsBalance(ctx context.Context, manual bool, report func(processed, total int)) (channelBalanceSummary, error) {
 	channels, err := model.GetAllChannels(0, 0, true, false)
 	if err != nil {
 		return channelBalanceSummary{}, err
 	}
 	enabled := make([]*model.Channel, 0, len(channels))
 	for _, channel := range channels {
+		// The per-channel scheduler exclusively owns automatic MiniMax checks.
+		if channel.Type == constant.ChannelTypeMiniMax && (!manual || channel.MiniMaxMonitor == "") {
+			continue
+		}
 		if channel.Status == common.ChannelStatusEnabled {
 			enabled = append(enabled, channel)
 		}
@@ -795,7 +811,7 @@ func updateAllChannelsBalance(ctx context.Context, report func(processed, total 
 	for range balanceUpdateConcurrency {
 		workers.Go(func() {
 			for channel := range queue {
-				updateBalanceInRun(channel)
+				updateBalanceInRun(ctx, channel)
 				queried <- struct{}{}
 				time.Sleep(common.RequestInterval)
 			}
@@ -828,7 +844,7 @@ func updateAllChannelsBalance(ctx context.Context, report func(processed, total 
 // and answers at once with its task id. When one is already queued or
 // running, it answers with that one, and started is false.
 func UpdateAllChannelsBalance(c *gin.Context) {
-	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeChannelBalance, nil)
+	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeChannelBalance, channelBalanceTaskPayload{Manual: true})
 	if err != nil {
 		common.ApiError(c, err)
 		return

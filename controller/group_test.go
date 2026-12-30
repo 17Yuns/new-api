@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
 
@@ -503,4 +504,54 @@ func TestPricingGroupAccessRulesEndToEnd(t *testing.T) {
 	relayEngine.ServeHTTP(recRelocked, reqRelocked)
 	require.Equal(t, http.StatusForbidden, recRelocked.Code)
 	assert.Contains(t, recRelocked.Body.String(), "当前不满足分组 claude 的开启资格")
+}
+
+func TestPricingGroupRateLimitOptionsDatabaseMatrix(t *testing.T) {
+	for _, d := range []struct{ dialect, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(d.dialect, func(t *testing.T) {
+			if d.env != "" && os.Getenv(d.env) == "" {
+				t.Skipf("%s not configured", d.env)
+			}
+			db := modelManagementDB(t, d.dialect, os.Getenv(d.env))
+			groups := setting.ModelRequestRateLimitGroup
+			enabled, minutes := setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes
+			total, success := setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount
+			t.Cleanup(func() {
+				setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes = enabled, minutes
+				setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount = total, success
+				setting.ModelRequestRateLimitMutex.Lock()
+				setting.ModelRequestRateLimitGroup = groups
+				setting.ModelRequestRateLimitMutex.Unlock()
+			})
+			for _, tc := range []struct {
+				key, value string
+				invalid    []string
+			}{
+				{"ModelRequestRateLimitEnabled", "true", []string{"1", "yes"}},
+				{"ModelRequestRateLimitDurationMinutes", "4", []string{"0", "1.1", "-1", "9223372036854775807"}},
+				{"ModelRequestRateLimitCount", "0", []string{"-1", "NaN"}},
+				{"ModelRequestRateLimitSuccessCount", "38", []string{"0", "1.1"}},
+				{"ModelRequestRateLimitGroup", `{"premium":[50,12]}`, []string{`{"premium":[null,1]}`, `{"premium":[1]}`, `{"premium":[2,1,4]}`, `{" ":[2,1]}`, `{"premium":[1.1,1]}`, `{"premium":[-1,1]}`, `{"premium":[0,0]}`, "null"}},
+			} {
+				var response struct{ Success bool }
+				modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: tc.key, Value: tc.value}, &response)
+				require.True(t, response.Success, tc.key)
+				for _, bad := range tc.invalid {
+					modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: tc.key, Value: bad}, &response)
+					require.False(t, response.Success, "%s=%s", tc.key, bad)
+				}
+				var saved model.Option
+				require.NoError(t, db.Where(&model.Option{Key: tc.key}).First(&saved).Error)
+				assert.Equal(t, tc.value, saved.Value)
+			}
+			assert.True(t, setting.ModelRequestRateLimitEnabled)
+			assert.Equal(t, 4, setting.ModelRequestRateLimitDurationMinutes)
+			assert.Zero(t, setting.ModelRequestRateLimitCount)
+			assert.Equal(t, 38, setting.ModelRequestRateLimitSuccessCount)
+			requests, successes, found := setting.GetGroupRateLimit("premium")
+			require.True(t, found)
+			assert.Equal(t, 50, requests)
+			assert.Equal(t, 12, successes)
+		})
+	}
 }

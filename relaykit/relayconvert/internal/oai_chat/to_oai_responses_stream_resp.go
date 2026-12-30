@@ -1,9 +1,10 @@
 package oaichat
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,6 +47,10 @@ type ChatToResponsesStreamState struct {
 	hostedByID         map[string]*chatToResponsesHostedTool
 	outputOrder        []chatToResponsesOutputRef
 	text               strings.Builder
+	refusal            strings.Builder
+	logprobs           []any
+	textPartIndex      int
+	refusalPartIndex   int
 	annotations        []any
 	reasoning          strings.Builder
 	// usageText collects every text, reasoning, and tool argument delta sent
@@ -348,8 +353,21 @@ func ChatCompletionsStreamChunkToResponsesEvents(chunk *dto.ChatCompletionsStrea
 		if choice.Delta.GetReasoningContent() != "" {
 			events = append(events, state.appendReasoningDelta(choice.Delta.GetReasoningContent())...)
 		}
-		if choice.Delta.GetContentString() != "" {
-			events = append(events, state.appendTextDelta(choice.Delta.GetContentString())...)
+		probs := chatContentLogprobs(choice.Logprobs)
+		if choice.Delta.GetContentString() != "" || len(probs) > 0 {
+			events = append(events, state.appendTextDelta(choice.Delta.GetContentString(), probs)...)
+		}
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			events = append(events, state.startText()...)
+			if state.refusalPartIndex < 0 {
+				state.refusalPartIndex = state.textPartIndex + 1
+			}
+			state.refusal.WriteString(*choice.Delta.Refusal)
+			state.usageText.WriteString(*choice.Delta.Refusal)
+			events = append(events, state.event("response.refusal.delta", dto.ResponsesStreamResponse{
+				Type: "response.refusal.delta", OutputIndex: intPtr(state.textOutputIndex),
+				ContentIndex: intPtr(state.refusalPartIndex), ItemID: state.messageID(), Delta: *choice.Delta.Refusal,
+			}))
 		}
 		if len(choice.Delta.Annotations) > 0 {
 			annotationEvents, err := state.appendAnnotationDelta(choice.Delta.Annotations)
@@ -409,14 +427,19 @@ func (s *ChatToResponsesStreamState) UsageText() string {
 	return s.usageText.String()
 }
 
-func (s *ChatToResponsesStreamState) appendTextDelta(delta string) []ChatToResponsesStreamEvent {
+func (s *ChatToResponsesStreamState) appendTextDelta(delta string, logprobs []any) []ChatToResponsesStreamEvent {
 	events := s.startText()
+	if s.textPartIndex < 0 {
+		s.textPartIndex = s.refusalPartIndex + 1
+	}
 	s.text.WriteString(delta)
+	s.logprobs = append(s.logprobs, logprobs...)
 	s.usageText.WriteString(delta)
 	events = append(events, s.event(responsesEventOutputTextDelta, dto.ResponsesStreamResponse{
 		Type:         responsesEventOutputTextDelta,
 		OutputIndex:  intPtr(s.textOutputIndex),
-		ContentIndex: intPtr(0),
+		ContentIndex: intPtr(s.textPartIndex),
+		Logprobs:     logprobs,
 		Delta:        delta,
 		ItemID:       s.messageID(),
 	}))
@@ -429,10 +452,13 @@ func (s *ChatToResponsesStreamState) startText() []ChatToResponsesStreamEvent {
 		s.textStarted = false
 		s.textDone = false
 		s.text.Reset()
+		s.refusal.Reset()
+		s.logprobs = nil
 		s.annotations = nil
 	}
 	if !s.textStarted {
 		s.textStarted = true
+		s.textPartIndex, s.refusalPartIndex = -1, -1
 		s.textOutputIndex = s.nextIndex(chatToResponsesOutputRef{Kind: "message", Segment: s.textSegment})
 		return []ChatToResponsesStreamEvent{s.event(responsesEventOutputItemAdded, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemAdded,
@@ -455,6 +481,9 @@ func (s *ChatToResponsesStreamState) appendAnnotationDelta(raw []byte) ([]ChatTo
 		return nil, err
 	}
 	events := s.startText()
+	if s.textPartIndex < 0 {
+		s.textPartIndex = s.refusalPartIndex + 1
+	}
 	for _, annotation := range annotations {
 		annotationJSON, err := kitutil.Marshal(annotation)
 		if err != nil {
@@ -465,7 +494,7 @@ func (s *ChatToResponsesStreamState) appendAnnotationDelta(raw []byte) ([]ChatTo
 		events = append(events, s.event(responsesEventOutputTextAnnotationAdded, dto.ResponsesStreamResponse{
 			Type:            responsesEventOutputTextAnnotationAdded,
 			OutputIndex:     intPtr(s.textOutputIndex),
-			ContentIndex:    intPtr(0),
+			ContentIndex:    intPtr(s.textPartIndex),
 			AnnotationIndex: intPtr(annotationIndex),
 			Annotation:      annotationJSON,
 			ItemID:          s.messageID(),
@@ -612,17 +641,23 @@ func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEv
 	status := s.outputStatus()
 	if s.textStarted && !s.textDone {
 		s.textDone = true
-		textDone := dto.ResponsesStreamResponse{
-			Type:         "response.output_text.done",
-			OutputIndex:  intPtr(s.textOutputIndex),
-			ContentIndex: intPtr(0),
-			ItemID:       s.messageID(),
-		}
-		if s.EmitSequenceNumber {
-			textDone.Text = kitutil.GetPointer(s.text.String())
-		}
-		events = append(events, s.event("response.output_text.done", textDone))
 		closedMessage := s.messageOutput(status)
+		for index, part := range closedMessage.Content {
+			done := dto.ResponsesStreamResponse{
+				OutputIndex: intPtr(s.textOutputIndex), ContentIndex: intPtr(index), ItemID: s.messageID(),
+			}
+			if part.Type == dto.ContentTypeRefusal {
+				done.Type = "response.refusal.done"
+				done.Refusal = &part.Refusal
+			} else {
+				done.Type = "response.output_text.done"
+				done.Logprobs = part.Logprobs
+				if s.EmitSequenceNumber {
+					done.Text = &part.Text
+				}
+			}
+			events = append(events, s.event(done.Type, done))
+		}
 		events = append(events, s.event(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemDone,
 			OutputIndex: intPtr(s.textOutputIndex),
@@ -830,15 +865,15 @@ func (s *ChatToResponsesStreamState) nextHostedIndex(id string) int {
 }
 
 func (s *ChatToResponsesStreamState) sortedTools() []*chatToResponsesStreamTool {
-	indexes := make([]int, 0, len(s.toolsByIndex))
-	for index := range s.toolsByIndex {
-		indexes = append(indexes, index)
+	// Chat indexes may arrive out of order. Finish calls in the order in
+	// which their Responses output items were announced.
+	tools := make([]*chatToResponsesStreamTool, 0, len(s.toolsByIndex))
+	for _, tool := range s.toolsByIndex {
+		tools = append(tools, tool)
 	}
-	sort.Ints(indexes)
-	tools := make([]*chatToResponsesStreamTool, 0, len(indexes))
-	for _, index := range indexes {
-		tools = append(tools, s.toolsByIndex[index])
-	}
+	slices.SortFunc(tools, func(a, b *chatToResponsesStreamTool) int {
+		return cmp.Compare(a.OutputIndex, b.OutputIndex)
+	})
 	return tools
 }
 
@@ -858,22 +893,21 @@ func (s *ChatToResponsesStreamState) reasoningID() string {
 }
 
 func (s *ChatToResponsesStreamState) messageOutput(status string) *dto.ResponsesOutput {
-	annotations := s.annotations
-	if annotations == nil {
-		annotations = []any{}
+	parts := make([]dto.ResponsesOutputContent, max(s.textPartIndex, s.refusalPartIndex)+1)
+	if s.textPartIndex >= 0 {
+		annotations := s.annotations
+		if annotations == nil {
+			annotations = []any{}
+		}
+		parts[s.textPartIndex] = dto.ResponsesOutputContent{
+			Type: "output_text", Text: s.text.String(), Annotations: annotations, Logprobs: s.logprobs,
+		}
+	}
+	if s.refusalPartIndex >= 0 {
+		parts[s.refusalPartIndex] = dto.ResponsesOutputContent{Type: dto.ContentTypeRefusal, Refusal: s.refusal.String()}
 	}
 	return &dto.ResponsesOutput{
-		Type:   responsesOutputTypeMessage,
-		ID:     s.messageID(),
-		Status: status,
-		Role:   "assistant",
-		Content: []dto.ResponsesOutputContent{
-			{
-				Type:        "output_text",
-				Text:        s.text.String(),
-				Annotations: annotations,
-			},
-		},
+		Type: responsesOutputTypeMessage, ID: s.messageID(), Status: status, Role: "assistant", Content: parts,
 	}
 }
 

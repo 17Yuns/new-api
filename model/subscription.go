@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/samber/hot"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -27,11 +27,12 @@ const (
 
 // Subscription quota reset period
 const (
-	SubscriptionResetNever   = "never"
-	SubscriptionResetDaily   = "daily"
-	SubscriptionResetWeekly  = "weekly"
-	SubscriptionResetMonthly = "monthly"
-	SubscriptionResetCustom  = "custom"
+	SubscriptionResetNever        = "never"
+	SubscriptionResetDaily        = "daily"
+	SubscriptionResetWeekly       = "weekly"
+	SubscriptionResetMonthly      = "monthly"
+	SubscriptionResetBillingMonth = "billing_month"
+	SubscriptionResetCustom       = "custom"
 )
 
 var (
@@ -157,7 +158,9 @@ func PurgeSubscriptionPlanCache() error {
 
 // Subscription plan
 type SubscriptionPlan struct {
-	Id int `json:"id"`
+	ActivationMode   string `json:"activation_mode" gorm:"type:varchar(16);default:'immediate'"`
+	ConcurrencyLimit int    `json:"concurrency_limit" gorm:"default:0"`
+	Id               int    `json:"id"`
 
 	Title    string `json:"title" gorm:"type:varchar(128);not null"`
 	Subtitle string `json:"subtitle" gorm:"type:varchar(255);default:''"`
@@ -215,6 +218,12 @@ func (p *SubscriptionPlan) BeforeUpdate(tx *gorm.DB) error {
 }
 
 func (p *SubscriptionPlan) NormalizeDefaults() {
+	if p.ActivationMode == "" {
+		p.ActivationMode = SubscriptionImmediate
+	}
+	if p.Currency == "" {
+		p.Currency = "USD"
+	}
 	if p.AllowBalancePay == nil {
 		p.AllowBalancePay = common.GetPointer(true)
 	}
@@ -225,10 +234,15 @@ func (p *SubscriptionPlan) NormalizeDefaults() {
 
 // Subscription order (payment -> webhook -> create UserSubscription)
 type SubscriptionOrder struct {
-	Id     int     `json:"id"`
-	UserId int     `json:"user_id" gorm:"index"`
-	PlanId int     `json:"plan_id" gorm:"index"`
-	Money  float64 `json:"money"`
+	Currency       string  `json:"currency" gorm:"type:varchar(8)"`
+	AmountMinor    int64   `json:"amount_minor"`
+	Snapshot       string  `json:"-" gorm:"type:text"`
+	QuoteVersion   string  `json:"-" gorm:"type:varchar(64)"`
+	TransactionKey *string `json:"-" gorm:"type:varchar(64);uniqueIndex"`
+	Id             int     `json:"id"`
+	UserId         int     `json:"user_id" gorm:"index"`
+	PlanId         int     `json:"plan_id" gorm:"index"`
+	Money          float64 `json:"money"`
 
 	TradeNo         string `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string `json:"payment_method" gorm:"type:varchar(50)"`
@@ -252,28 +266,41 @@ func (o *SubscriptionOrder) Update() error {
 }
 
 func GetSubscriptionOrderByTradeNo(tradeNo string) *SubscriptionOrder {
+	order, _ := FindSubscriptionOrderByTradeNo(tradeNo)
+	return order
+}
+
+// FindSubscriptionOrderByTradeNo returns (nil, nil) for a missing order and
+// preserves database errors so webhook callers can request redelivery.
+func FindSubscriptionOrderByTradeNo(tradeNo string) (*SubscriptionOrder, error) {
 	if tradeNo == "" {
-		return nil
+		return nil, nil
 	}
 	var order SubscriptionOrder
-	if err := DB.Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
-		return nil
+	err := DB.Where("trade_no = ?", tradeNo).First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
 	}
-	return &order
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
 }
 
 // User subscription instance
 type UserSubscription struct {
-	Id     int `json:"id"`
-	UserId int `json:"user_id" gorm:"index;index:idx_user_sub_active,priority:1"`
-	PlanId int `json:"plan_id" gorm:"index"`
+	ResetPeriod        string `json:"reset_period,omitempty" gorm:"type:varchar(16)"`
+	ResetCustomSeconds int64  `json:"reset_custom_seconds,omitempty"`
+	Id                 int    `json:"id"`
+	UserId             int    `json:"user_id" gorm:"index;index:idx_user_sub_active,priority:1"`
+	PlanId             int    `json:"plan_id" gorm:"index"`
 
 	AmountTotal int64 `json:"amount_total" gorm:"type:bigint;not null;default:0"`
 	AmountUsed  int64 `json:"amount_used" gorm:"type:bigint;not null;default:0"`
 
 	StartTime int64  `json:"start_time" gorm:"bigint"`
 	EndTime   int64  `json:"end_time" gorm:"bigint;index;index:idx_user_sub_active,priority:3"`
-	Status    string `json:"status" gorm:"type:varchar(32);index;index:idx_user_sub_active,priority:2"` // active/expired/cancelled
+	Status    string `json:"status" gorm:"type:varchar(32);index;index:idx_user_sub_active,priority:2"` // scheduled/active/expired/cancelled
 
 	Source string `json:"source" gorm:"type:varchar(32);default:'order'"` // order/admin
 
@@ -330,6 +357,9 @@ func calcPlanEndTime(start time.Time, plan *SubscriptionPlan) (int64, error) {
 	case SubscriptionDurationYear:
 		return start.AddDate(plan.DurationValue, 0, 0).Unix(), nil
 	case SubscriptionDurationMonth:
+		if plan.QuotaResetPeriod == SubscriptionResetBillingMonth {
+			return billingMonthBoundary(start, plan.DurationValue).Unix(), nil
+		}
 		return start.AddDate(0, plan.DurationValue, 0).Unix(), nil
 	case SubscriptionDurationDay:
 		return start.Add(time.Duration(plan.DurationValue) * 24 * time.Hour).Unix(), nil
@@ -347,14 +377,23 @@ func calcPlanEndTime(start time.Time, plan *SubscriptionPlan) (int64, error) {
 
 func NormalizeResetPeriod(period string) string {
 	switch strings.TrimSpace(period) {
-	case SubscriptionResetDaily, SubscriptionResetWeekly, SubscriptionResetMonthly, SubscriptionResetCustom:
+	case SubscriptionResetDaily, SubscriptionResetWeekly, SubscriptionResetMonthly, SubscriptionResetBillingMonth, SubscriptionResetCustom:
 		return strings.TrimSpace(period)
 	default:
 		return SubscriptionResetNever
 	}
 }
 
-func calcNextResetTime(base time.Time, plan *SubscriptionPlan, endUnix int64) int64 {
+// billingMonthBoundary clamps a missing day to the last day of that month
+// without losing the original anniversary in subsequent months.
+func billingMonthBoundary(start time.Time, months int) time.Time {
+	year, month, day := start.Date()
+	month += time.Month(months)
+	last := time.Date(year, month+1, 0, 0, 0, 0, 0, start.Location()).Day()
+	return time.Date(year, month, min(day, last), start.Hour(), start.Minute(), start.Second(), 0, start.Location())
+}
+
+func calcNextResetTime(base time.Time, plan *SubscriptionPlan, startUnix, endUnix int64) int64 {
 	if plan == nil {
 		return 0
 	}
@@ -377,6 +416,19 @@ func calcNextResetTime(base time.Time, plan *SubscriptionPlan, endUnix int64) in
 		daysUntil := 8 - weekday
 		next = time.Date(base.Year(), base.Month(), base.Day(), 0, 0, 0, 0, base.Location()).
 			AddDate(0, 0, daysUntil)
+	case SubscriptionResetBillingMonth:
+		start := time.Unix(startUnix, 0).In(base.Location())
+		if startUnix <= 0 {
+			start = base
+		}
+		months := max((base.Year()-start.Year())*12+int(base.Month()-start.Month()), 1)
+		next = billingMonthBoundary(start, months)
+		if !next.After(base) {
+			next = billingMonthBoundary(start, months+1)
+		}
+		if endUnix > 0 && next.Unix() >= endUnix {
+			return 0
+		}
 	case SubscriptionResetMonthly:
 		// Align to first day of next month 00:00
 		next = time.Date(base.Year(), base.Month(), 1, 0, 0, 0, 0, base.Location()).
@@ -450,9 +502,40 @@ func getUserGroupByIdTx(tx *gorm.DB, userId int) (string, error) {
 	return group, nil
 }
 
+// previousSubscriptionGroupTx follows only overlapping grants of this same
+// upgrade. Older renewals omitted prev_user_group while the upgrade was active.
+// Never cross a gap to infer a group from an unrelated purchase.
+func previousSubscriptionGroupTx(tx *gorm.DB, userID int, upgrade string, start int64, beforeID int) (string, error) {
+	if start <= 0 || upgrade == "" {
+		return "", nil
+	}
+	query := tx.Where("user_id = ? AND upgrade_group = ? AND start_time <= ?", userID, upgrade, start)
+	if beforeID > 0 {
+		query = query.Where("id < ?", beforeID)
+	}
+	var previous []UserSubscription
+	if err := query.Select("start_time", "end_time", "prev_user_group").
+		Order("end_time desc, id desc").Find(&previous).Error; err != nil {
+		return "", err
+	}
+	for _, grant := range previous {
+		if grant.EndTime < start || grant.StartTime <= 0 {
+			break
+		}
+		if group := strings.TrimSpace(grant.PrevUserGroup); group != "" {
+			return group, nil
+		}
+		start = min(start, grant.StartTime)
+	}
+	return "", nil
+}
+
 func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now int64) (string, error) {
 	if tx == nil || sub == nil {
 		return "", errors.New("invalid downgrade args")
+	}
+	if sub.Status == "scheduled" || sub.StartTime > now {
+		return "", nil
 	}
 	downgradeGroup := strings.TrimSpace(sub.DowngradeGroup)
 	upgradeGroup := strings.TrimSpace(sub.UpgradeGroup)
@@ -471,7 +554,10 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 		Order("end_time desc, id desc").
 		Limit(1).
 		Find(&activeSub)
-	if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+	if activeQuery.Error != nil {
+		return "", activeQuery.Error
+	}
+	if activeQuery.RowsAffected > 0 {
 		return "", nil
 	}
 	// Determine the downgrade target: an explicit downgrade group takes precedence,
@@ -483,6 +569,12 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 			return "", nil
 		}
 		target = strings.TrimSpace(sub.PrevUserGroup)
+		if target == "" {
+			target, err = previousSubscriptionGroupTx(tx, sub.UserId, upgradeGroup, sub.StartTime, sub.Id)
+			if err != nil {
+				return "", err
+			}
+		}
 	}
 	if target == "" || target == currentGroup {
 		return "", nil
@@ -504,42 +596,42 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 	if userId <= 0 {
 		return nil, errors.New("invalid user id")
 	}
-	if plan.MaxPurchasePerUser > 0 {
-		var count int64
-		if err := tx.Model(&UserSubscription{}).
-			Where("user_id = ? AND plan_id = ?", userId, plan.Id).
-			Count(&count).Error; err != nil {
-			return nil, err
+	if err := plan.checkPurchaseLimit(tx, userId); err != nil {
+		return nil, err
+	}
+	nowUnix := dbTimestamp(tx)
+	start := nowUnix
+	status := "active"
+	if plan.ActivationMode == SubscriptionExtend {
+		var latest UserSubscription
+		query := lockForUpdate(tx).Select("end_time").Where("user_id = ? AND plan_id = ? AND status IN ? AND end_time > ?", userId, plan.Id, []string{"active", "scheduled"}, nowUnix).Order("end_time desc, id desc").Limit(1).Find(&latest)
+		if query.Error != nil {
+			return nil, query.Error
 		}
-		if count >= int64(plan.MaxPurchasePerUser) {
-			return nil, common.NewMessage("Purchase limit for this plan has been reached")
+		if latest.EndTime > nowUnix {
+			start = latest.EndTime
+			status = "scheduled"
 		}
 	}
-	nowUnix := GetDBTimestamp()
-	now := time.Unix(nowUnix, 0)
+	now := time.Unix(start, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
 		return nil, err
 	}
-	resetBase := now
-	nextReset := calcNextResetTime(resetBase, plan, endUnix)
+	if endUnix <= start {
+		return nil, errors.New("invalid subscription duration")
+	}
+	nextReset := calcNextResetTime(now, plan, start, endUnix)
 	lastReset := int64(0)
 	if nextReset > 0 {
 		lastReset = now.Unix()
 	}
 	upgradeGroup := strings.TrimSpace(plan.UpgradeGroup)
 	prevGroup := ""
-	if upgradeGroup != "" {
-		currentGroup, err := getUserGroupByIdTx(tx, userId)
+	if upgradeGroup != "" && status == "active" {
+		prevGroup, err = applySubscriptionGroupTx(tx, userId, upgradeGroup, start, 0)
 		if err != nil {
 			return nil, err
-		}
-		if currentGroup != upgradeGroup {
-			prevGroup = currentGroup
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("group", upgradeGroup).Error; err != nil {
-				return nil, err
-			}
 		}
 	}
 	allowWalletOverflow := true
@@ -553,7 +645,9 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		AmountUsed:          0,
 		StartTime:           now.Unix(),
 		EndTime:             endUnix,
-		Status:              "active",
+		Status:              status,
+		ResetPeriod:         NormalizeResetPeriod(plan.QuotaResetPeriod),
+		ResetCustomSeconds:  plan.QuotaResetCustomSeconds,
 		Source:              source,
 		LastResetTime:       lastReset,
 		NextResetTime:       nextReset,
@@ -570,16 +664,76 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 	return sub, nil
 }
 
+func applySubscriptionGroupTx(tx *gorm.DB, userID int, upgrade string, start int64, beforeID int) (string, error) {
+	current, err := getUserGroupByIdTx(tx, userID)
+	if err != nil {
+		return "", err
+	}
+	if current == upgrade {
+		return previousSubscriptionGroupTx(tx, userID, upgrade, start, beforeID)
+	}
+	if err := tx.Model(&User{}).Where("id = ?", userID).Update("group", upgrade).Error; err != nil {
+		return "", err
+	}
+	return current, nil
+}
+
+// ActivateDueSubscriptions runs after expiration so the next grant snapshots
+// the effective group even when consecutive terms have different benefits.
+func ActivateDueSubscriptions(limit int) (int, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	now := GetDBTimestamp()
+	var due []UserSubscription
+	if err := DB.Select("id", "user_id").Where("status = ? AND start_time <= ?", "scheduled", now).Order("start_time, id").Limit(limit).Find(&due).Error; err != nil {
+		return 0, err
+	}
+	for i, entry := range due {
+		changed := false
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			var user User
+			if err := lockForUpdate(tx).Unscoped().Select("id", "deleted_at").First(&user, entry.UserId).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			var sub UserSubscription
+			result := lockForUpdate(tx).Where("id = ? AND user_id = ? AND status = ? AND start_time <= ?", entry.Id, entry.UserId, "scheduled", now).Limit(1).Find(&sub)
+			if result.Error != nil || result.RowsAffected == 0 {
+				return result.Error
+			}
+			if user.Id == 0 || user.DeletedAt.Valid || sub.EndTime <= now {
+				return tx.Model(&sub).Update("status", "expired").Error
+			}
+			if sub.UpgradeGroup != "" {
+				previous, err := applySubscriptionGroupTx(tx, entry.UserId, sub.UpgradeGroup, sub.StartTime, sub.Id)
+				if err != nil {
+					return err
+				}
+				sub.PrevUserGroup = previous
+				changed = true
+			}
+			sub.Status = "active"
+			return tx.Save(&sub).Error
+		})
+		if err != nil {
+			return i, err
+		}
+		if changed {
+			refreshSubscriptionUserGroupCache(entry.UserId, common.LogText("subscription activation"))
+		}
+	}
+	return len(due), nil
+}
+
 func refreshSubscriptionUserGroupCache(userId int, operation string) {
 	if err := RefreshUserGroupCache(userId); err != nil {
 		common.SysError(common.LogText("failed to refresh user group cache after %s for user %d: %v", operation, userId, err))
 	}
 }
 
-// Complete a subscription order (idempotent). Creates a UserSubscription snapshot from the plan.
-// expectedPaymentProvider guards against cross-gateway callback attacks (empty skips the check).
-// actualPaymentMethod updates the order's PaymentMethod to reflect the real payment type used (empty skips update).
-func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) error {
+// CompleteSubscriptionOrder commits the receipt and the frozen grant together.
+// Legacy orders without a verifiable snapshot require manual reconciliation.
+func CompleteSubscriptionOrder(tradeNo string, receipt SubscriptionReceipt) error {
 	if tradeNo == "" {
 		return errors.New("tradeNo is empty")
 	}
@@ -589,16 +743,26 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	}
 	var logUserId int
 	var logPlanTitle string
-	var logMoney float64
+	var logMoney string
 	var logPaymentMethod string
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var order SubscriptionOrder
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(&order).Error; err != nil {
-			return ErrSubscriptionOrderNotFound
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSubscriptionOrderNotFound
+			}
+			return err
 		}
-		if expectedPaymentProvider != "" && order.PaymentProvider != expectedPaymentProvider {
+		if receipt.Provider == "" || order.PaymentProvider != receipt.Provider {
 			return ErrPaymentMethodMismatch
+		}
+		if tradeNo != order.TradeNo {
+			return ErrSubscriptionPaymentMismatch
+		}
+		quote, err := order.verifyReceipt(receipt)
+		if err != nil {
+			return err
 		}
 		if order.Status == common.TopUpStatusSuccess {
 			return nil
@@ -606,13 +770,8 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if order.Status != common.TopUpStatusPending {
 			return ErrSubscriptionOrderStatusInvalid
 		}
-		plan, err := GetSubscriptionPlanById(order.PlanId)
-		if err != nil {
-			return err
-		}
-		if !plan.Enabled {
-			// still allow completion for already purchased orders
-		}
+		plan := &quote.Plan
+		plan.ActivationMode = quote.Activation
 		// 锁定用户行：并发完成同一用户的不同订单（包括多实例部署下）时，
 		// 使 CreateUserSubscriptionFromPlanTx 的 MaxPurchasePerUser 检查按用户串行。
 		var userRow User
@@ -631,18 +790,13 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		}
 		order.Status = common.TopUpStatusSuccess
 		order.CompleteTime = common.GetTimestamp()
-		if providerPayload != "" {
-			order.ProviderPayload = providerPayload
-		}
-		if actualPaymentMethod != "" && order.PaymentMethod != actualPaymentMethod {
-			order.PaymentMethod = actualPaymentMethod
-		}
+		order.ProviderPayload = common.GetJsonString(receipt)
 		if err := tx.Save(&order).Error; err != nil {
 			return err
 		}
 		logUserId = order.UserId
 		logPlanTitle = plan.Title
-		logMoney = order.Money
+		logMoney = quote.Amount().StringFixed(2) + " " + quote.Currency
 		logPaymentMethod = order.PaymentMethod
 		return nil
 	})
@@ -655,7 +809,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	if logUserId > 0 {
 		RecordLog(logUserId, LogTypeTopup, common.NewMessage("Subscription purchased, plan: {{plan}}, payment amount: {{amount}}, payment method: {{method}}", map[string]any{
 			"plan":   logPlanTitle,
-			"amount": fmt.Sprintf("%.2f", logMoney),
+			"amount": logMoney,
 			"method": logPaymentMethod,
 		}))
 	}
@@ -671,19 +825,25 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 	if err := tx.Where("trade_no = ?", order.TradeNo).First(&topup).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			topup = TopUp{
-				UserId:        order.UserId,
-				Amount:        0,
-				Money:         order.Money,
-				TradeNo:       order.TradeNo,
-				PaymentMethod: order.PaymentMethod,
-				CreateTime:    order.CreateTime,
-				CompleteTime:  now,
-				Status:        common.TopUpStatusSuccess,
+				UserId:          order.UserId,
+				Amount:          0,
+				Money:           order.Money,
+				PaymentCurrency: order.Currency,
+				PaymentProvider: order.PaymentProvider,
+				TradeNo:         order.TradeNo,
+				PaymentMethod:   order.PaymentMethod,
+				CreateTime:      order.CreateTime,
+				CompleteTime:    now,
+				Status:          common.TopUpStatusSuccess,
 			}
 			return tx.Create(&topup).Error
 		}
 		return err
 	}
+	if topup.UserId != order.UserId || topup.TradeNo != order.TradeNo || topup.Amount != 0 {
+		return ErrSubscriptionPaymentMismatch
+	}
+	topup.PaymentCurrency = order.Currency
 	topup.Money = order.Money
 	if topup.PaymentMethod == "" {
 		topup.PaymentMethod = order.PaymentMethod
@@ -699,17 +859,25 @@ func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
 }
 
 func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) error {
+	return closeSubscriptionOrder(tradeNo, expectedPaymentProvider, common.TopUpStatusExpired)
+}
+
+func FailSubscriptionOrder(tradeNo string, expectedPaymentProvider string) error {
+	return closeSubscriptionOrder(tradeNo, expectedPaymentProvider, common.TopUpStatusFailed)
+}
+
+// Only pending orders may be closed by a provider's failure or expiry event.
+func closeSubscriptionOrder(tradeNo, expectedPaymentProvider, status string) error {
 	if tradeNo == "" {
 		return errors.New("tradeNo is empty")
 	}
-	refCol := "`trade_no`"
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		refCol = `"trade_no"`
-	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		var order SubscriptionOrder
-		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(&order).Error; err != nil {
-			return ErrSubscriptionOrderNotFound
+		if err := lockForUpdate(tx).Where("trade_no = ?", tradeNo).First(&order).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSubscriptionOrderNotFound
+			}
+			return err
 		}
 		if expectedPaymentProvider != "" && order.PaymentProvider != expectedPaymentProvider {
 			return ErrPaymentMethodMismatch
@@ -717,9 +885,9 @@ func ExpireSubscriptionOrder(tradeNo string, expectedPaymentProvider string) err
 		if order.Status != common.TopUpStatusPending {
 			return nil
 		}
-		order.Status = common.TopUpStatusExpired
-		order.CompleteTime = common.GetTimestamp()
-		return tx.Save(&order).Error
+		return tx.Model(&order).Where("status = ?", common.TopUpStatusPending).Updates(map[string]any{
+			"status": status, "complete_time": common.GetTimestamp(),
+		}).Error
 	})
 }
 
@@ -755,110 +923,139 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (*common.M
 	return nil, nil
 }
 
-func calcSubscriptionBalanceQuota(priceAmount float64) (int, error) {
-	if priceAmount <= 0 {
-		return 0, nil
+// reserveSubscriptionBalance runs under the buyer's SQL row lock. The
+// returned Redis generation identifies the reservation to undo on rollback.
+func reserveSubscriptionBalance(user User, required int) (string, error) {
+	if user.Quota < required {
+		return "", common.NewMessage("Insufficient balance")
 	}
-	if common.QuotaPerUnit <= 0 {
-		return 0, common.NewMessage("Quota unit is misconfigured")
+	// SQL may still include money reserved by relay requests. Pending
+	// credits never increase the amount available for a new purchase.
+	var queued, writing int
+	if common.BatchUpdateEnabled {
+		row := batchRow{BatchUpdateTypeUserQuota, user.Id}
+		batchUpdateMu.Lock()
+		queued, writing = batchUpdateStores[row].quota, writingBatch[row].quota
+		batchUpdateMu.Unlock()
+		remaining := user.Quota - required
+		for _, delta := range []int{queued, writing} {
+			if delta < -remaining {
+				return "", common.NewMessage("Insufficient balance")
+			}
+			remaining += min(delta, 0)
+		}
 	}
-	quota := decimal.NewFromFloat(priceAmount).
-		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
-		Ceil()
-	return common.WalletQuotaFromDecimalStrict(quota)
+	if !common.RedisEnabled {
+		return "", nil
+	}
+	result, generation, err := cacheTryReserveUserQuota(user.Id, int64(required))
+	if err == nil && result == cacheQuotaMiss && queued == 0 && writing == 0 {
+		// Use the locked pre-charge row. A second SQL connection can
+		// deadlock SQLite, and cache fills preserve any live counter.
+		if err = populateUserCache(user); err == nil {
+			result, generation, err = cacheTryReserveUserQuota(user.Id, int64(required))
+		}
+	}
+	if err != nil || result == cacheQuotaMiss {
+		return "", common.NewMessage("Payment request failed")
+	}
+	if result == cacheQuotaInsufficient {
+		return "", common.NewMessage("Insufficient balance")
+	}
+	return generation, nil
 }
 
-// PurchaseSubscriptionWithBalance creates a subscription by deducting the user's wallet quota.
-func PurchaseSubscriptionWithBalance(userId int, planId int) error {
-	if userId <= 0 || planId <= 0 {
-		return errors.New("invalid userId or planId")
+func (q SubscriptionQuote) PurchaseWithBalance() error {
+	if q.Provider != PaymentProviderBalance || q.CheckoutID == "" {
+		return ErrSubscriptionPaymentMismatch
 	}
-
-	var logPlanTitle string
-	var logMoney float64
-	var chargedQuota int
+	userId := q.UserID
+	var generation string
+	var committed bool
 	var upgradeGroup string
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		plan, err := getSubscriptionPlanByIdTx(tx, planId)
-		if err != nil {
+	err := settlementTransaction(func(tx *gorm.DB) error {
+		if err := q.checkCurrent(tx); err != nil {
 			return err
 		}
-		if !plan.Enabled {
-			return common.NewMessage("Subscription plan is not enabled")
-		}
-		if plan.PriceAmount < 0 {
-			return common.NewMessage("Price cannot be negative")
-		}
-		if plan.AllowBalancePay != nil && !*plan.AllowBalancePay {
-			return common.NewMessage("This plan does not allow balance redemption")
-		}
-
-		requiredQuota, err := calcSubscriptionBalanceQuota(plan.PriceAmount)
-		if err != nil {
-			return err
-		}
-
+		plan := &q.Plan
+		requiredQuota := q.WalletQuota
 		var user User
 		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
 			return err
 		}
-		if requiredQuota > 0 && user.Quota < requiredQuota {
-			return common.NewMessage("Insufficient balance")
+		// The wallet has no provider transaction ID. Each server quote has
+		// its own checkout ID, so a retry reuses the unique order number.
+		tradeNo := balanceTradeNo(userId, q.CheckoutID)
+		var existing SubscriptionOrder
+		result := tx.Where("trade_no = ?", tradeNo).Limit(1).Find(&existing)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected > 0 {
+			if existing.UserId != userId || existing.QuoteVersion != q.Version() ||
+				existing.PaymentProvider != PaymentProviderBalance || existing.Status != common.TopUpStatusSuccess {
+				return ErrSubscriptionPaymentMismatch
+			}
+			return nil
 		}
 		if requiredQuota > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
+			var err error
+			generation, err = reserveSubscriptionBalance(user, requiredQuota)
+			if err != nil {
+				return err
+			}
+			if err := applyUserQuotaDelta(tx, userId, -requiredQuota); err != nil {
 				return err
 			}
 		}
 
-		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, plan, PaymentMethodBalance)
+		grant := *plan
+		grant.ActivationMode = q.Activation
+		subscription, err := CreateUserSubscriptionFromPlanTx(tx, userId, &grant, PaymentMethodBalance)
 		if err != nil {
 			return err
 		}
 
 		now := common.GetTimestamp()
-		tradeNo := fmt.Sprintf("SUBBALUSR%dNO%s%d", userId, common.GetRandomString(6), time.Now().UnixNano())
-		order := &SubscriptionOrder{
-			UserId:          userId,
-			PlanId:          plan.Id,
-			Money:           plan.PriceAmount,
-			TradeNo:         tradeNo,
-			PaymentMethod:   PaymentMethodBalance,
-			PaymentProvider: PaymentProviderBalance,
-			Status:          common.TopUpStatusSuccess,
-			CreateTime:      now,
-			CompleteTime:    now,
-			ProviderPayload: fmt.Sprintf("charged_quota=%d", requiredQuota),
+		order, err := q.order(tradeNo)
+		if err != nil {
+			return err
 		}
+		order.Status = common.TopUpStatusSuccess
+		order.CompleteTime = now
+		order.ProviderPayload = fmt.Sprintf("charged_quota=%d", requiredQuota)
 		if err := tx.Create(order).Error; err != nil {
 			return err
 		}
 
-		logPlanTitle = plan.Title
-		logMoney = plan.PriceAmount
-		chargedQuota = requiredQuota
+		committed = true
 		if subscription.PrevUserGroup != "" {
 			upgradeGroup = strings.TrimSpace(subscription.UpgradeGroup)
 		}
 		return nil
 	})
 	if err != nil {
+		// Only a definite rollback can release a reservation. A lost COMMIT
+		// reply is resolved by the original checkout ID, never by recharging.
+		if generation != "" && !errors.Is(err, ErrSettlementCommitUnknown) {
+			if cacheErr := common.RDB.Eval(context.Background(), matchQuotaGeneration+userQuotaDeltaScript,
+				[]string{getUserCacheKey(userId)}, q.WalletQuota, userId, userCacheSchemaVersion, generation).Err(); cacheErr != nil {
+				common.SysError(common.LogText("failed to sync settlement for user %d: %s", userId, cacheErr))
+			}
+		}
 		return err
 	}
 
-	if chargedQuota > 0 {
-		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
-			common.SysLog(common.LogText("failed to decrease user quota cache after subscription balance purchase: %s", err.Error()))
-		}
+	if !committed {
+		return nil
 	}
 	if upgradeGroup != "" {
 		refreshSubscriptionUserGroupCache(userId, common.LogText("subscription balance purchase"))
 	}
 	RecordLog(userId, LogTypeTopup, common.NewMessage("Subscription purchased with balance, plan: {{plan}}, payment amount: {{amount}}, quota deducted: {{quota}}", map[string]any{
-		"plan":   logPlanTitle,
-		"amount": fmt.Sprintf("%.2f", logMoney),
-		"quota":  chargedQuota,
+		"plan":   q.Plan.Title,
+		"amount": q.Amount().StringFixed(2) + " USD",
+		"quota":  q.WalletQuota,
 	}))
 	return nil
 }
@@ -899,12 +1096,16 @@ func HasActiveUserSubscription(userId int) (bool, error) {
 // after the user's subscription quota is exhausted. A single active subscription that
 // disallows wallet overflow (allow_wallet_overflow = false) blocks the fallback.
 func UserActiveSubscriptionsAllowWalletOverflow(userId int) (bool, error) {
+	return activeSubscriptionsAllowWalletOverflow(DB, userId)
+}
+
+func activeSubscriptionsAllowWalletOverflow(tx *gorm.DB, userId int) (bool, error) {
 	if userId <= 0 {
 		return false, errors.New("invalid userId")
 	}
 	now := common.GetTimestamp()
 	var strictCount int64
-	if err := DB.Model(&UserSubscription{}).
+	if err := tx.Model(&UserSubscription{}).
 		Where("user_id = ? AND status = ? AND end_time > ? AND allow_wallet_overflow = ?",
 			userId, "active", now, false).
 		Count(&strictCount).Error; err != nil {
@@ -1034,7 +1235,8 @@ func resetUserSubscriptionTx(tx *gorm.DB, sub *UserSubscription, plan *Subscript
 	}
 	sub.AmountUsed = 0
 	if advanceResetTime {
-		nextReset := calcNextResetTime(time.Unix(now, 0), plan, sub.EndTime)
+		plan = sub.resetPlan(plan)
+		nextReset := calcNextResetTime(time.Unix(now, 0), plan, sub.StartTime, sub.EndTime)
 		sub.NextResetTime = nextReset
 		if nextReset > 0 {
 			sub.LastResetTime = now
@@ -1148,6 +1350,7 @@ func AdminResetPlanSubscriptions(planId int, advanceResetTime bool) (*Subscripti
 }
 
 type SubscriptionPreConsumeResult struct {
+	PlanId             int
 	UserSubscriptionId int
 	PreConsumed        int64
 	AmountTotal        int64
@@ -1190,21 +1393,11 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			if res.Error != nil {
 				return res.Error
 			}
-			expiredCount += int(res.RowsAffected)
-
-			// If there's an active upgraded subscription, keep current group.
-			var activeSub UserSubscription
-			activeQuery := tx.Where("user_id = ? AND status = ? AND end_time > ? AND upgrade_group <> ''",
-				userId, "active", now).
-				Order("end_time desc, id desc").
-				Limit(1).
-				Find(&activeSub)
-			if activeQuery.Error == nil && activeQuery.RowsAffected > 0 {
+			if res.RowsAffected == 0 {
 				return nil
 			}
+			expiredCount += int(res.RowsAffected)
 
-			// Find the most recently expired subscription that defines a group transition
-			// (an explicit downgrade target or an upgrade snapshot to revert).
 			var lastExpired UserSubscription
 			expiredQuery := tx.Where("user_id = ? AND status = ? AND (downgrade_group <> '' OR upgrade_group <> '')",
 				userId, "expired").
@@ -1212,36 +1405,11 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 				Limit(1).
 				Find(&lastExpired)
 			if expiredQuery.Error != nil || expiredQuery.RowsAffected == 0 {
-				return nil
+				return expiredQuery.Error
 			}
-			currentGroup, err := getUserGroupByIdTx(tx, userId)
-			if err != nil {
-				return err
-			}
-			// An explicit downgrade group takes precedence; otherwise revert to the
-			// group held before purchase (legacy behavior, only when the subscription
-			// actually elevated the user).
-			target := strings.TrimSpace(lastExpired.DowngradeGroup)
-			if target == "" {
-				upgradeGroup := strings.TrimSpace(lastExpired.UpgradeGroup)
-				prevGroup := strings.TrimSpace(lastExpired.PrevUserGroup)
-				if upgradeGroup == "" || prevGroup == "" {
-					return nil
-				}
-				if currentGroup != upgradeGroup {
-					return nil
-				}
-				target = prevGroup
-			}
-			if target == "" || target == currentGroup {
-				return nil
-			}
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("group", target).Error; err != nil {
-				return err
-			}
-			cacheGroup = target
-			return nil
+			var err error
+			cacheGroup, err = downgradeUserGroupForSubscriptionTx(tx, &lastExpired, now)
+			return err
 		})
 		if err != nil {
 			return expiredCount, err
@@ -1277,6 +1445,14 @@ func (r *SubscriptionPreConsumeRecord) BeforeUpdate(tx *gorm.DB) error {
 	return nil
 }
 
+// Legacy grants without a reset snapshot retain the original behavior.
+func (s *UserSubscription) resetPlan(current *SubscriptionPlan) *SubscriptionPlan {
+	if s.ResetPeriod == "" {
+		return current
+	}
+	return &SubscriptionPlan{QuotaResetPeriod: s.ResetPeriod, QuotaResetCustomSeconds: s.ResetCustomSeconds}
+}
+
 func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, plan *SubscriptionPlan, now int64) error {
 	if tx == nil || sub == nil || plan == nil {
 		return errors.New("invalid reset args")
@@ -1284,6 +1460,7 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 	if sub.NextResetTime > 0 && sub.NextResetTime > now {
 		return nil
 	}
+	plan = sub.resetPlan(plan)
 	if NormalizeResetPeriod(plan.QuotaResetPeriod) == SubscriptionResetNever {
 		return nil
 	}
@@ -1292,12 +1469,12 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 		baseUnix = sub.StartTime
 	}
 	base := time.Unix(baseUnix, 0)
-	next := calcNextResetTime(base, plan, sub.EndTime)
+	next := calcNextResetTime(base, plan, sub.StartTime, sub.EndTime)
 	advanced := false
 	for next > 0 && next <= now {
 		advanced = true
 		base = time.Unix(next, 0)
-		next = calcNextResetTime(base, plan, sub.EndTime)
+		next = calcNextResetTime(base, plan, sub.StartTime, sub.EndTime)
 	}
 	if !advanced {
 		if sub.NextResetTime == 0 && next > 0 {
@@ -1335,6 +1512,9 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			return query.Error
 		}
 		if query.RowsAffected > 0 {
+			if existing.UserId != userId {
+				return errors.New("subscription pre-consume owner mismatch")
+			}
 			if existing.Status == "refunded" {
 				return errors.New("subscription pre-consume already refunded")
 			}
@@ -1342,6 +1522,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			if err := tx.Where("id = ?", existing.UserSubscriptionId).First(&sub).Error; err != nil {
 				return err
 			}
+			returnValue.PlanId = sub.PlanId
 			returnValue.UserSubscriptionId = sub.Id
 			returnValue.PreConsumed = existing.PreConsumed
 			returnValue.AmountTotal = sub.AmountTotal
@@ -1386,9 +1567,13 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			if err := tx.Create(record).Error; err != nil {
 				var dup SubscriptionPreConsumeRecord
 				if err2 := tx.Where("request_id = ?", requestId).First(&dup).Error; err2 == nil {
+					if dup.UserSubscriptionId != sub.Id || dup.UserId != userId {
+						return err
+					}
 					if dup.Status == "refunded" {
 						return errors.New("subscription pre-consume already refunded")
 					}
+					returnValue.PlanId = sub.PlanId
 					returnValue.UserSubscriptionId = sub.Id
 					returnValue.PreConsumed = dup.PreConsumed
 					returnValue.AmountTotal = sub.AmountTotal
@@ -1402,6 +1587,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			if err := tx.Save(&sub).Error; err != nil {
 				return err
 			}
+			returnValue.PlanId = sub.PlanId
 			returnValue.UserSubscriptionId = sub.Id
 			returnValue.PreConsumed = amount
 			returnValue.AmountTotal = sub.AmountTotal
@@ -1431,12 +1617,15 @@ func RefundSubscriptionPreConsume(requestId string) error {
 		if record.Status == "refunded" {
 			return nil
 		}
-		if record.PreConsumed <= 0 {
-			record.Status = "refunded"
-			return tx.Save(&record).Error
-		}
-		if err := PostConsumeUserSubscriptionDelta(record.UserSubscriptionId, -record.PreConsumed); err != nil {
-			return err
+		// The usage change and refund marker must commit together. A second
+		// transaction would also wait on our own SQLite write lock.
+		if record.PreConsumed > 0 {
+			if record.UserSubscriptionId <= 0 {
+				return errors.New("invalid userSubscriptionId")
+			}
+			if err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed); err != nil {
+				return err
+			}
 		}
 		record.Status = "refunded"
 		return tx.Save(&record).Error
@@ -1527,26 +1716,34 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 
 // Update subscription used amount by delta (positive consume more, negative refund).
 func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error {
+	return PostConsumeSubscriptionQuota(userSubscriptionId, delta, nil)
+}
+
+// PostConsumeSubscriptionQuota keeps the strict allowance check used for
+// reservations and realtime usage, including when a token is charged.
+func PostConsumeSubscriptionQuota(userSubscriptionId int, delta int64, token *SettlementToken) error {
 	if userSubscriptionId <= 0 {
 		return errors.New("invalid userSubscriptionId")
 	}
 	if delta == 0 {
 		return nil
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
-		}
-		newUsed := max(sub.AmountUsed+delta, 0)
-		if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
-			return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
-		}
-		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+	return settleQuota(delta, token, 0, func(tx *gorm.DB) (int64, error) {
+		return 0, postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
 	})
+}
+
+func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) error {
+	var sub UserSubscription
+	if err := lockForUpdate(tx).Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
+		return err
+	}
+	newUsed := max(sub.AmountUsed+delta, 0)
+	if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
+		return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
+	}
+	sub.AmountUsed = newUsed
+	return tx.Save(&sub).Error
 }
 
 // SettleUserSubscriptionDelta applies a post-request settlement delta and
@@ -1556,18 +1753,36 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 // to AmountTotal and logs the uncovered part so subsequent requests do not keep
 // passing small pre-consumes on an unexhausted plan.
 func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied int64, err error) {
-	if userSubscriptionId <= 0 {
-		return 0, errors.New("invalid userSubscriptionId")
+	return SettleSubscriptionQuota(userSubscriptionId, delta, nil)
+}
+
+// SettleSubscriptionQuota caps the plan charge but accounts for the full
+// request on the token, in the same transaction.
+func SettleSubscriptionQuota(userSubscriptionId int, delta int64, token *SettlementToken) (int64, error) {
+	applied, _, err := SettleSubscriptionWithWallet(userSubscriptionId, 0, delta, token)
+	return applied, err
+}
+
+// SettleSubscriptionWithWallet charges the permitted wallet only for the
+// part of a final charge the plan cannot cover. A zero walletID keeps the
+// subscription-only policy, including legacy task snapshots.
+func SettleSubscriptionWithWallet(userSubscriptionId, walletID int, delta int64, token *SettlementToken) (applied, wallet int64, err error) {
+	if userSubscriptionId <= 0 || walletID < 0 || (walletID > 0 && delta > common.MaxQuota) {
+		return 0, 0, errors.New("invalid subscription settlement")
 	}
 	if delta == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	if delta < 0 {
+		walletID = 0
+	}
+	err = settleQuota(delta, token, walletID, func(tx *gorm.DB) (int64, error) {
 		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
+		if err := lockForUpdate(tx).Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
+			return 0, err
+		}
+		if walletID != 0 && walletID != sub.UserId {
+			return 0, errors.New("subscription and wallet owners differ")
 		}
 		charge := delta
 		if charge > 0 {
@@ -1579,14 +1794,24 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 		}
 		newUsed := max(sub.AmountUsed+charge, 0)
 		applied = newUsed - sub.AmountUsed
+		wallet = 0
+		if walletID > 0 && sub.AllowWalletOverflow && sub.AmountTotal > 0 && charge < delta {
+			allowed, err := activeSubscriptionsAllowWalletOverflow(tx, walletID)
+			if err != nil {
+				return 0, err
+			}
+			if allowed {
+				wallet = delta - charge
+			}
+		}
 		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+		return wallet, tx.Save(&sub).Error
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	if delta > 0 && applied < delta {
-		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, delta-applied))
+	if delta > 0 && applied+wallet < delta {
+		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, delta-applied-wallet))
 	}
-	return applied, nil
+	return applied, wallet, nil
 }

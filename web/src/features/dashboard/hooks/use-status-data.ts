@@ -29,7 +29,8 @@ export function useStatusData<T = unknown>(
 ): { items: T[]; loading: boolean } {
   const { status, loading } = useStatus()
   const enabled = status ? status[enabledKey] !== false : false
-  const items = (enabled ? status?.[dataKey] || [] : []) as T[]
+  const value = enabled ? status?.[dataKey] : undefined
+  const items = Array.isArray(value) ? (value as T[]) : []
 
   return { items, loading }
 }
@@ -38,7 +39,20 @@ export function useStatusData<T = unknown>(
  * Get API info list
  */
 export function useApiInfo() {
-  return useStatusData<ApiInfoItem>('api_info_enabled', 'api_info')
+  const { items, loading } = useStatusData<ApiInfoItem>(
+    'api_info_enabled',
+    'api_info'
+  )
+  // Cached status may predate the current shape. Keep usable routes.
+  const routes = items.filter(
+    (item) =>
+      typeof item?.url === 'string' &&
+      item.url.trim() &&
+      (item.route == null || typeof item.route === 'string') &&
+      (item.description == null || typeof item.description === 'string') &&
+      (item.color == null || typeof item.color === 'string')
+  )
+  return { items: routes, loading }
 }
 
 /**

@@ -189,3 +189,41 @@ func TestChannelNoticesFollowEachAdministratorsSwitch(t *testing.T) {
 		},
 	}, received)
 }
+
+func TestWorkerRequiredForMediaAndNotifications(t *testing.T) {
+	original := system_setting.WorkerRequiredEnabled.Swap(true)
+	previousClient, previousURL := httpClient, system_setting.WorkerUrl
+	fetch := system_setting.GetFetchSetting()
+	oldFetch := *fetch
+	t.Cleanup(func() {
+		system_setting.WorkerRequiredEnabled.Store(original)
+		httpClient, system_setting.WorkerUrl = previousClient, previousURL
+		*fetch = oldFetch
+	})
+	system_setting.WorkerUrl = ""
+	const target = "https://example.invalid/notify"
+	data := dto.Notify{Title: "Sample", Content: "Test"}
+	_, err := DoDownloadRequest(target)
+	assert.ErrorIs(t, err, errWorkerRequired)
+	assert.ErrorIs(t, SendWebhookNotify(target, "", data), errWorkerRequired)
+	assert.ErrorIs(t, sendBarkNotify(target, data), errWorkerRequired)
+	assert.ErrorIs(t, sendGotifyNotify(target, "", 3, data), errWorkerRequired)
+
+	// A configured worker still serves the same paths with the switch on.
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req WorkerRequest
+		if err := common.DecodeJson(r.Body, &req); err != nil || req.URL != target {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(worker.Close)
+	httpClient, system_setting.WorkerUrl = worker.Client(), worker.URL
+	fetch.EnableSSRFProtection = false
+	resp, err := DoDownloadRequest(target)
+	require.NoError(t, err)
+	assert.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	require.NoError(t, SendWebhookNotify(target, "", data))
+}

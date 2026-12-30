@@ -26,6 +26,7 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
 const { api } = await import('@/lib/api')
+const { createAppQueryClient } = await import('@/lib/query-client')
 const { ApiKeysProvider } = await import('../api-keys-provider')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
 
@@ -71,7 +72,11 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
         return {
           data: {
             success: true,
-            data: { groups: ['vip', 'default'], max_count: 3 },
+            data: {
+              groups: ['vip', 'default'],
+              max_count: 3,
+              remaining_tokens: 2,
+            },
           },
         }
       default:
@@ -86,7 +91,10 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(models: string[] = [], locked = false): Promise<void> {
+async function renderCreateDrawer(
+  models: string[] = [],
+  locked = false
+): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -117,7 +125,7 @@ async function renderCreateDrawer(models: string[] = [], locked = false): Promis
     ['token-auto-groups'],
     {
       success: true,
-      data: { groups: ['vip', 'default'], max_count: 3 },
+      data: { groups: ['vip', 'default'], max_count: 3, remaining_tokens: 2 },
     },
     { updatedAt: freshAt }
   )
@@ -217,6 +225,79 @@ describe('API keys mutate drawer Auto group integration', () => {
     await waitFor(() => expect(findButton('Save changes', true)).toBeDisabled())
   })
 
+  test.each(['/api/user/self/groups', '/api/token/auto-groups'])(
+    'blocks stale group settings until %s recovers',
+    async (path) => {
+      installApiFixtures([])
+      await renderCreateDrawer()
+      changeInput(getControlByLabel('Name'), 'pending-key')
+      const get = apiClient.get
+      let unavailable = true
+      apiClient.get = async (url) => {
+        if (url === path && unavailable) {
+          return { data: { success: false } }
+        }
+        return get(url)
+      }
+      const queryKey = path.endsWith('/auto-groups')
+        ? ['token-auto-groups']
+        : ['user-groups']
+      await act(async () => {
+        await renderedDrawer?.queryClient.invalidateQueries({ queryKey })
+      })
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      expect(findButton('Save changes', true)).toBeDisabled()
+      unavailable = false
+      fireEvent.click(retry)
+      await waitFor(() =>
+        expect(findButton('Save changes', true)).toBeEnabled()
+      )
+      expect(getControlByLabel('Name')).toHaveValue('pending-key')
+    }
+  )
+
+  test('keeps form values and never submits on model-list retry', async () => {
+    const created: Array<Record<string, unknown>> = []
+    installApiFixtures(created)
+    const get = apiClient.get
+    let unavailable = true
+    apiClient.get = async (url) => {
+      if (url === '/api/user/models' && unavailable) {
+        return { data: { success: false } }
+      }
+      return get(url)
+    }
+    await renderCreateDrawer()
+    changeInput(getControlByLabel('Name'), 'pending-key')
+    fireEvent.click(findButton('Advanced Settings', true))
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    unavailable = false
+    fireEvent.click(retry)
+    expect(
+      await screen.findByPlaceholderText('Select models (empty for allow all)')
+    ).toBeVisible()
+    expect(getControlByLabel('Name')).toHaveValue('pending-key')
+    expect(created).toHaveLength(0)
+  })
+
+  test('rejects invalid batch quantities before creating any key', async () => {
+    const created: Array<Record<string, unknown>> = []
+    installApiFixtures(created)
+    await renderCreateDrawer()
+    changeInput(getControlByLabel('Name'), 'batch')
+    const quantity = getControlByLabel('Quantity')
+    for (const value of ['0', '1.5', '3', '99999999999999999999999', '']) {
+      changeInput(quantity, value)
+      const form = quantity.closest('form')
+      if (!form) throw new Error('Expected the key creation form')
+      fireEvent.submit(form)
+      await waitFor(() =>
+        expect(quantity).toHaveAttribute('aria-invalid', 'true')
+      )
+      expect(created).toHaveLength(0)
+    }
+  })
+
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
@@ -293,6 +374,81 @@ describe('API keys mutate drawer Auto group integration', () => {
 })
 
 describe('API key expiry across editing sessions', () => {
+  test('blocks saving after a detail error and requires a deliberate replacement for an invalid expiry', async () => {
+    installApiFixtures([])
+    const detail = {
+      id: 7,
+      name: 'legacy',
+      key: '',
+      group: 'default',
+      auto_groups: [],
+      status: 1,
+      remain_quota: 0,
+      used_quota: 0,
+      unlimited_quota: true,
+      created_time: 1,
+      accessed_time: 0,
+      expired_time: 9_000_000_000_000,
+      cross_group_retry: false,
+      model_limits_enabled: false,
+      model_limits: '',
+      allow_ips: '',
+      allow_user_quota_query: false,
+    }
+    const get = apiClient.get
+    let unavailable = true
+    apiClient.get = async (url) => {
+      if (url !== '/api/token/7') return get(url)
+      if (unavailable) {
+        throw Object.assign(new Error('Failed request'), {
+          response: { status: 500 },
+        })
+      }
+      return { data: { success: true, data: detail } }
+    }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const redirect = vi.fn()
+    const queryClient = createAppQueryClient(redirect)
+    queryClient.setDefaultOptions({ queries: { retry: false } })
+    queryClient.setQueryData(['status'], {})
+    renderedDrawer = { queryClient }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ApiKeysProvider>
+            <ApiKeysMutateDrawer
+              open
+              currentRow={detail}
+              onOpenChange={vi.fn()}
+            />
+          </ApiKeysProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(redirect).not.toHaveBeenCalled()
+    expect(findButton('Save changes', true)).toBeDisabled()
+    unavailable = false
+    fireEvent.click(retry)
+    expect(
+      await screen.findByText(
+        'Invalid expiration time. Choose a date or select Never.'
+      )
+    ).toBeVisible()
+    expect(screen.queryByText('Never expires')).toBeNull()
+    expect(findButton('Save changes', true)).toBeDisabled()
+    expect(put).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '1 Day' }))
+    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(
+      (put.mock.calls[0][1] as { expired_time: number }).expired_time
+    ).toBeGreaterThan(0)
+  })
+
   test.each(['close', 'save'] as const)(
     'keeps an uncached key non-expiring after %s of a key with an expiry',
     async (finish) => {
@@ -316,7 +472,12 @@ describe('API key expiry across editing sessions', () => {
         allow_ips: '',
         allow_user_quota_query: true,
       }
-      const second = { ...first, id: 2, name: 'non-expiring', expired_time: -1 }
+      const second = {
+        ...first,
+        id: 2,
+        name: 'non-expiring',
+        expired_time: -1,
+      }
       let resolveDetail!: (value: { data: unknown }) => void
       const detail = new Promise<{ data: unknown }>((resolve) => {
         resolveDetail = resolve
@@ -447,8 +608,10 @@ describe('API keys mutate drawer user quota query switch', () => {
   test('renders model brand logos in the Model Limits dropdown options', async () => {
     installApiFixtures([])
     const baseGet = apiClient.get
-    apiClient.get = async (url) => {
+    const requestedGroups: unknown[] = []
+    apiClient.get = async (url, config) => {
       if (url === '/api/user/models') {
+        requestedGroups.push(config)
         return {
           data: { success: true, data: ['claude-sonnet-4-6', 'gpt-5.4'] },
         }
@@ -464,10 +627,40 @@ describe('API keys mutate drawer user quota query switch', () => {
     fireEvent.focus(input)
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     const option = await screen.findByText('claude-sonnet-4-6')
+    expect(requestedGroups).toContainEqual({ params: { group: 'auto' } })
     expect(
       option
         .closest('[data-slot="combobox-item"]')
         ?.querySelector('[data-slot="model-logo"]')
     ).not.toBeNull()
   })
+})
+
+test('retains an exact quota unit and local seconds after switching displays', async () => {
+  const payloads: Array<Record<string, unknown>> = []
+  installApiFixtures(payloads)
+  await renderCreateDrawer()
+  changeInput(getControlByLabel('Name'), 'precise')
+  fireEvent.click(screen.getByRole('button', { name: '1 Month' }))
+  fireEvent.change(screen.getByLabelText('Time'), {
+    target: { value: '13:22:49' },
+  })
+  fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remaining quota units' }))
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: 'Remaining quota units' }),
+    { target: { value: '500003' } }
+  )
+  fireEvent.click(screen.getByRole('button', { name: /^Quota \(/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remaining quota units' }))
+  expect(
+    screen.getByRole('spinbutton', { name: 'Remaining quota units' })
+  ).toHaveValue(500003)
+  fireEvent.click(findButton('Save changes', true))
+  await waitFor(() => expect(payloads).toHaveLength(1))
+  expect(payloads[0].remain_quota).toBe(500003)
+  const expiry = new Date(Number(payloads[0].expired_time) * 1000)
+  expect([expiry.getHours(), expiry.getMinutes(), expiry.getSeconds()]).toEqual(
+    [13, 22, 49]
+  )
 })

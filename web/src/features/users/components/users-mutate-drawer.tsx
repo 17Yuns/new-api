@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -107,7 +107,12 @@ type UsersMutateDrawerProps = {
   currentRow?: User
 }
 
-export function UsersMutateDrawer({
+export function UsersMutateDrawer(props: UsersMutateDrawerProps) {
+  const key = props.open ? (props.currentRow?.id ?? 'create') : 'closed'
+  return <UserEditor key={key} {...props} />
+}
+
+function UserEditor({
   open,
   onOpenChange,
   currentRow,
@@ -145,36 +150,50 @@ export function UsersMutateDrawer({
     defaultValues: USER_FORM_DEFAULT_VALUES,
   })
 
-  // Load existing data when updating
+  const [detailRevision, setDetailRevision] = useState(0)
+  const [loadedRevision, setLoadedRevision] = useState<number>()
+  const userId = currentRow?.id
+  const detailsPending = isUpdate && loadedRevision !== detailRevision
+
   useEffect(() => {
-    if (open && isUpdate && currentRow) {
-      // For update, fetch fresh data
-      getUser(currentRow.id)
-        .then((result) => {
-          if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
-            form.reset(transformUserToFormDefaults(result.data))
-          } else {
-            handleServerError(result, t('Failed to load'))
-          }
-        })
-        .catch((error) => handleServerError(error, t('Failed to load')))
-    } else if (open && !isUpdate) {
-      // For create, reset to defaults
-      form.reset(USER_FORM_DEFAULT_VALUES)
+    loadedPermissions.current = undefined
+    if (!open) return
+    form.reset(USER_FORM_DEFAULT_VALUES)
+    if (!userId) return
+    let active = true
+    void getUser(userId)
+      .then((result) => {
+        if (!active) return
+        if (!result.success || result.data?.id !== userId) {
+          handleServerError(result, t('Failed to load'))
+          return
+        }
+        loadedPermissions.current = result.data.admin_permissions
+        form.reset(transformUserToFormDefaults(result.data))
+        setLoadedRevision(detailRevision)
+      })
+      .catch((error) => {
+        if (active) handleServerError(error, t('Failed to load'))
+      })
+    return () => {
+      active = false
     }
-  }, [open, isUpdate, currentRow, form, t])
+  }, [open, userId, detailRevision, form, t])
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
 
-  const currentQuotaRaw = form.watch('quota_dollars') || 0
-  const selectedRole = form.watch('role')
+  const [quotaDollars, selectedRole] = useWatch({
+    control: form.control,
+    name: ['quota_dollars', 'role'],
+  })
+  const currentQuotaRaw = quotaDollars || 0
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
   const onSubmit = async (data: UserFormValues) => {
+    if (detailsPending) return
     if (!isUpdate || data.password) {
       if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
         form.setError('password', {
@@ -242,7 +261,12 @@ export function UsersMutateDrawer({
         : await createUser(payload, proofToken)
 
       if (result.success) {
-        if (isUpdate && currentRow && currentUser && currentRow.id === currentUser.id) {
+        if (
+          isUpdate &&
+          currentRow &&
+          currentUser &&
+          currentRow.id === currentUser.id
+        ) {
           setCurrentUser({
             ...currentUser,
             display_name: payload.display_name ?? currentUser.display_name,
@@ -274,18 +298,10 @@ export function UsersMutateDrawer({
     }
   }
 
-  const refreshUserData = async () => {
-    if (!currentRow) return
-    try {
-      const result = requireServerSuccess(await getUser(currentRow.id))
-      if (result.success && result.data) {
-        loadedPermissions.current = result.data.admin_permissions
-        form.reset(transformUserToFormDefaults(result.data))
-      }
-      triggerRefresh()
-    } catch (error) {
-      handleServerError(error, t('Failed to load'))
-    }
+  const refreshUserData = () => {
+    setQuotaDialogOpen(false)
+    setDetailRevision((revision) => revision + 1)
+    triggerRefresh()
   }
 
   return (
@@ -315,7 +331,8 @@ export function UsersMutateDrawer({
           <Form {...form}>
             <form
               id='user-form'
-              onSubmit={form.handleSubmit(onSubmit)}
+              inert={detailsPending}
+              onSubmit={(event) => form.handleSubmit(onSubmit)(event)}
               className={sideDrawerFormClassName()}
             >
               {/* Basic Information */}
@@ -438,97 +455,102 @@ export function UsersMutateDrawer({
                 />
               </SideDrawerSection>
 
-              {/* Group & Quota Settings (Update only) */}
-              {isUpdate && (
-                <SideDrawerSection>
-                  <h3 className='text-sm font-medium'>{t('Group & Quota')}</h3>
+              <SideDrawerSection>
+                <h3 className='text-sm font-medium'>
+                  {isUpdate ? t('Group & Quota') : t('User Group')}
+                </h3>
 
-                  <FormField
-                    control={form.control}
-                    name='group'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Group')}</FormLabel>
-                        <FormControl>
-                          <Combobox
-                            options={userGroups.map((group) => ({
-                              value: group.name,
-                              label:
-                                group.discount_ratio !== 1
-                                  ? `${group.name} (${group.discount_ratio}x)`
-                                  : group.name,
-                            }))}
-                            onValueChange={field.onChange}
-                            value={field.value}
-                            className='w-full'
-                            placeholder={t('Select a group')}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+                <FormField
+                  control={form.control}
+                  name='group'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Group')}</FormLabel>
+                      <FormControl>
+                        <Combobox
+                          options={userGroups.map((group) => ({
+                            value: group.name,
+                            label:
+                              group.discount_ratio !== 1
+                                ? `${group.name} (${group.discount_ratio}x)`
+                                : group.name,
+                          }))}
+                          onValueChange={field.onChange}
+                          value={field.value}
+                          className='w-full'
+                          placeholder={t('Select a group')}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
 
-                  <FormField
-                    control={form.control}
-                    name='quota_dollars'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          {t('Remaining Quota ({{currency}})', {
-                            currency: currencyLabel,
-                          })}
-                        </FormLabel>
-                        <div className='flex gap-2'>
+                {isUpdate && (
+                  <>
+                    <FormField
+                      control={form.control}
+                      name='quota_dollars'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>
+                            {t('Remaining Quota ({{currency}})', {
+                              currency: currencyLabel,
+                            })}
+                          </FormLabel>
+                          <div className='flex gap-2'>
+                            <FormControl>
+                              <Input
+                                value={
+                                  tokensOnly
+                                    ? String(field.value || 0)
+                                    : (field.value || 0).toFixed(6)
+                                }
+                                readOnly
+                                className='flex-1'
+                              />
+                            </FormControl>
+                            <Button
+                              type='button'
+                              variant='outline'
+                              onClick={() => setQuotaDialogOpen(true)}
+                            >
+                              <Pencil className='mr-1 h-4 w-4' />
+                              {t('Adjust Quota')}
+                            </Button>
+                          </div>
+                          <FormDescription>
+                            {formatQuota(
+                              parseQuotaFromDollars(field.value || 0)
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    <FormField
+                      control={form.control}
+                      name='remark'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Remark')}</FormLabel>
                           <FormControl>
-                            <Input
-                              value={
-                                tokensOnly
-                                  ? String(field.value || 0)
-                                  : (field.value || 0).toFixed(6)
-                              }
-                              readOnly
-                              className='flex-1'
+                            <Textarea
+                              {...field}
+                              placeholder={t(
+                                'Admin notes (only visible to admins)'
+                              )}
+                              rows={3}
                             />
                           </FormControl>
-                          <Button
-                            type='button'
-                            variant='outline'
-                            onClick={() => setQuotaDialogOpen(true)}
-                          >
-                            <Pencil className='mr-1 h-4 w-4' />
-                            {t('Adjust Quota')}
-                          </Button>
-                        </div>
-                        <FormDescription>
-                          {formatQuota(parseQuotaFromDollars(field.value || 0))}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name='remark'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Remark')}</FormLabel>
-                        <FormControl>
-                          <Textarea
-                            {...field}
-                            placeholder={t(
-                              'Admin notes (only visible to admins)'
-                            )}
-                            rows={3}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </SideDrawerSection>
-              )}
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </>
+                )}
+              </SideDrawerSection>
 
               {canEditAdminPermissions &&
                 targetIsAdmin &&
@@ -616,7 +638,11 @@ export function UsersMutateDrawer({
             <SheetClose render={<Button variant='outline' />}>
               {t('Close')}
             </SheetClose>
-            <Button form='user-form' type='submit' disabled={isSubmitting}>
+            <Button
+              form='user-form'
+              type='submit'
+              disabled={isSubmitting || detailsPending}
+            >
               {isSubmitting ? t('Saving...') : t('Save changes')}
             </Button>
           </SheetFooter>

@@ -22,7 +22,7 @@ import (
 
 func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, stream bool) (int, error) {
 	if fileMeta == nil || fileMeta.Source == nil {
-		return 0, fmt.Errorf("image_url_is_nil")
+		return 0, asMediaInputError(errors.New("image_url_is_nil"))
 	}
 
 	img := tokenkit.Image{Detail: fileMeta.Detail}
@@ -38,7 +38,7 @@ func getImageToken(c *gin.Context, fileMeta *types.FileMeta, model string, strea
 		return 0, err
 	}
 	if (config.Width == 0 || config.Height == 0) && format == "" {
-		return 0, fmt.Errorf("fail to decode image config: %s", fileMeta.GetIdentifier())
+		return 0, asMediaInputError(fmt.Errorf("fail to decode image config: %s", fileMeta.GetIdentifier()))
 	}
 	img.Width, img.Height = config.Width, config.Height
 	logger.LogDebug(c, "image token input: format=%s, width=%d, height=%d", format, img.Width, img.Height)
@@ -110,50 +110,33 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 		tkm += 3
 	}
 
-	shouldFetchFiles := true
-
-	if info.RelayFormat == types.RelayFormatGemini {
-		shouldFetchFiles = false
-	}
-
-	// 是否本地计算媒体token数量
-	if !constant.GetMediaToken {
-		shouldFetchFiles = false
-	}
-
-	// 是否在非流模式下本地计算媒体token数量
-	if !constant.GetMediaTokenNotStream && !info.IsStream {
-		shouldFetchFiles = false
-	}
-
-	// 使用统一的文件服务获取文件类型
+	// A known image goes directly to getImageToken. It loads the file only
+	// when the pricing model needs dimensions. Other known types are fixed.
+	shouldFetchFiles := info.RelayFormat != types.RelayFormatGemini && constant.GetMediaToken &&
+		(info.IsStream || constant.GetMediaTokenNotStream)
 	for _, file := range meta.Files {
-		if file.Source == nil {
+		if file == nil || file.Source == nil || file.FileType != "" || (!shouldFetchFiles && file.Source.IsURL()) {
 			continue
 		}
-
-		// 如果文件类型未知且需要获取，通过 MIME 类型检测
-		if file.FileType == "" || (file.Source.IsURL() && shouldFetchFiles) {
-			// 注意：这里我们直接调用 LoadFileSource 而不是 GetMimeType
-			// 因为 GetMimeType 内部可能会调用 GetFileTypeFromUrl (HEAD 请求)
-			// 而我们这里既然要计算 token，通常需要完整数据
-			cachedData, err := LoadFileSource(c, file.Source, "token_counter")
-			if err != nil {
-				if shouldFetchFiles {
-					return 0, fmt.Errorf("error getting file type: %v", err)
-				}
-				continue
+		cachedData, err := LoadFileSource(c, file.Source, "token_counter")
+		if err != nil {
+			if shouldFetchFiles {
+				return 0, fmt.Errorf("error getting file type: %w", err)
 			}
-			file.FileType = DetectFileType(cachedData.MimeType)
+			continue
 		}
+		file.FileType = DetectFileType(cachedData.MimeType)
 	}
 
 	for i, file := range meta.Files {
+		if file == nil {
+			continue
+		}
 		switch file.FileType {
 		case types.FileTypeImage:
 			token, err := getImageToken(c, file, model, info.IsStream)
 			if err != nil {
-				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
+				return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %w", i, file.GetIdentifier(), err)
 			}
 			tkm += token
 		case types.FileTypeAudio:

@@ -131,6 +131,13 @@ const createModelSchema = (t: Translate) =>
     PluginBillingExpr: createJsonStringField(t),
   })
 
+function formatAutoGroups(value: string) {
+  const raw = value?.trim()
+  return !raw || raw === 'null' || raw === '<nil>'
+    ? '[]'
+    : formatJsonForTextarea(raw)
+}
+
 const createGroupSchema = (t: Translate) =>
   z.object({
     UserGroups: createJsonStringField(t).optional(),
@@ -272,7 +279,7 @@ export function RatioSettingsCard({
       groupDefaults.GroupAccessRules ?? '{}'
     ),
     GroupGroupRatio: normalizeJsonString(groupDefaults.GroupGroupRatio),
-    AutoGroups: normalizeJsonString(groupDefaults.AutoGroups),
+    AutoGroups: normalizeJsonString(groupDefaults.AutoGroups ?? ''),
     MaxTokenAutoGroups: groupDefaults.MaxTokenAutoGroups,
     DefaultUseAutoGroup: groupDefaults.DefaultUseAutoGroup,
     GroupSpecialUsableGroup: normalizeJsonString(
@@ -317,7 +324,7 @@ export function RatioSettingsCard({
         groupDefaults.GroupAccessRules ?? '{}'
       ),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
-      AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
+      AutoGroups: formatAutoGroups(groupDefaults.AutoGroups),
       GroupSpecialUsableGroup: formatJsonForTextarea(
         groupDefaults.GroupSpecialUsableGroup
       ),
@@ -371,7 +378,7 @@ export function RatioSettingsCard({
         groupDefaults.GroupAccessRules ?? '{}'
       ),
       GroupGroupRatio: normalizeJsonString(groupDefaults.GroupGroupRatio),
-      AutoGroups: normalizeJsonString(groupDefaults.AutoGroups),
+      AutoGroups: normalizeJsonString(groupDefaults.AutoGroups ?? ''),
       MaxTokenAutoGroups: groupDefaults.MaxTokenAutoGroups,
       DefaultUseAutoGroup: groupDefaults.DefaultUseAutoGroup,
       GroupSpecialUsableGroup: normalizeJsonString(
@@ -390,7 +397,7 @@ export function RatioSettingsCard({
         groupDefaults.GroupAccessRules ?? '{}'
       ),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
-      AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
+      AutoGroups: formatAutoGroups(groupDefaults.AutoGroups),
       GroupSpecialUsableGroup: formatJsonForTextarea(
         groupDefaults.GroupSpecialUsableGroup
       ),
@@ -457,7 +464,7 @@ export function RatioSettingsCard({
         GroupIcons: normalizeJsonString(values.GroupIcons ?? '{}'),
         GroupAccessRules: normalizeJsonString(values.GroupAccessRules ?? '{}'),
         GroupGroupRatio: normalizeJsonString(values.GroupGroupRatio),
-        AutoGroups: normalizeJsonString(values.AutoGroups),
+        AutoGroups: normalizeJsonString(values.AutoGroups) || '[]',
         MaxTokenAutoGroups: values.MaxTokenAutoGroups,
         DefaultUseAutoGroup: values.DefaultUseAutoGroup,
         GroupSpecialUsableGroup: normalizeJsonString(
@@ -481,7 +488,8 @@ export function RatioSettingsCard({
         (key) => normalized[key] !== groupNormalizedDefaults.current[key]
       )
 
-      const paired = updates.includes('GroupRatio') && updates.includes('GroupAccessRules')
+      const paired =
+        updates.includes('GroupRatio') && updates.includes('GroupAccessRules')
       try {
         for (const key of updates) {
           if (paired && key === 'GroupAccessRules') continue

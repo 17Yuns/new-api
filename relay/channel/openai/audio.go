@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -36,7 +37,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
 
-	if info.IsStream {
+	if info.IsStream || strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 			if service.SundaySearch(data, "usage") {
 				var simpleResponse dto.SimpleResponse
@@ -55,25 +56,42 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 		})
 	} else {
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-		// 读取响应体到缓冲区
-		bodyBytes, err := io.ReadAll(resp.Body)
-		if err != nil {
-			logger.LogError(c, common.LogText("failed to read TTS response body: %v", err))
-			c.Writer.WriteHeaderNow()
-			return usage
-		}
-
-		// 写入响应到客户端
-		c.Writer.WriteHeaderNow()
-		_, err = c.Writer.Write(bodyBytes)
-		if err != nil {
-			logger.LogError(c, common.LogText("failed to write TTS response: %v", err))
-		}
-
-		// 计算音频时长并更新 usage
-		audioFormat := "mp3" // 默认格式
+		audioFormat := "mp3"
 		if audioReq, ok := info.Request.(*dto.AudioRequest); ok && audioReq.ResponseFormat != "" {
 			audioFormat = audioReq.ResponseFormat
+		}
+		// PCM duration depends only on the byte count. Encoded formats need
+		// a seekable copy for the existing duration decoder after delivery.
+		var encoded bytes.Buffer
+		var byteCount int64
+		buf := make([]byte, 32<<10)
+		for {
+			n, readErr := resp.Body.Read(buf)
+			if n > 0 {
+				written, writeErr := c.Writer.Write(buf[:n])
+				if written > 0 {
+					byteCount += int64(written)
+					if audioFormat != "pcm" {
+						encoded.Write(buf[:written])
+					}
+					info.Generation.HasOutput = true
+				}
+				if writeErr == nil {
+					writeErr = helper.FlushWriter(c)
+				}
+				if writeErr != nil {
+					info.Generation.DownstreamStopped = true
+					logger.LogError(c, common.LogText("failed to write TTS response: %v", writeErr))
+					break
+				}
+			}
+			if readErr != nil {
+				if readErr != io.EOF {
+					info.Generation.JSONUnfinished = true
+					logger.LogError(c, common.LogText("failed to read TTS response body: %v", readErr))
+				}
+				break
+			}
 		}
 
 		var duration float64
@@ -85,10 +103,10 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			const sampleRate = 24000
 			const bytesPerSample = 2
 			const channels = 1
-			duration = float64(len(bodyBytes)) / float64(sampleRate*bytesPerSample*channels)
+			duration = float64(byteCount) / float64(sampleRate*bytesPerSample*channels)
 		} else {
 			ext := "." + audioFormat
-			reader := bytes.NewReader(bodyBytes)
+			reader := bytes.NewReader(encoded.Bytes())
 			duration, durationErr = common.GetAudioDuration(c.Request.Context(), reader, ext)
 		}
 
@@ -97,8 +115,8 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 		if durationErr != nil {
 			logger.LogWarn(c, common.LogText("failed to get audio duration: %v", durationErr))
 			// 如果无法获取时长，则设置保底的 CompletionTokens，根据body大小计算
-			sizeInKB := float64(len(bodyBytes)) / 1000.0
-			estimatedTokens := int(math.Ceil(sizeInKB)) // 粗略估算每KB约等于1 token
+			sizeInKB := float64(byteCount) / 1000.0
+			estimatedTokens := common.QuotaRound(math.Ceil(sizeInKB)) // 粗略估算每KB约等于1 token
 			usage.CompletionTokens = estimatedTokens
 			usage.CompletionTokenDetails.AudioTokens = estimatedTokens
 		} else if duration > 0 {
@@ -117,6 +135,66 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 func OpenaiSTTHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, responseFormat string) (*types.NewAPIError, *dto.Usage) {
 	defer service.CloseResponseBodyGracefully(resp)
 
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		info.IsStream = true
+		for k, values := range resp.Header {
+			if service.ShouldCopyUpstreamHeader(c, k, values) {
+				c.Writer.Header().Set(k, values[0])
+			}
+		}
+		c.Writer.Header().Del("Content-Length")
+		helper.SetEventStreamHeaders(c)
+		scanner := helper.NewStreamScanner(resp.Body)
+		var reported *dto.Usage
+		for scanner.Scan() {
+			line := scanner.Text()
+			if data, ok := strings.CutPrefix(line, "data:"); ok {
+				var frame struct {
+					Usage *dto.Usage `json:"usage"`
+					Delta string     `json:"delta"`
+					Text  string     `json:"text"`
+				}
+				if common.UnmarshalJsonStr(data, &frame) == nil {
+					if frame.Usage != nil {
+						reported = dto.MergeUsageNonZero(reported, frame.Usage)
+					}
+					if frame.Delta != "" || frame.Text != "" {
+						info.Generation.HasOutput = true
+					}
+				}
+			}
+			if _, err := c.Writer.WriteString(line + "\n"); err != nil {
+				info.Generation.DownstreamStopped = true
+				break
+			}
+			if line == "" {
+				if err := helper.FlushWriter(c); err != nil {
+					info.Generation.DownstreamStopped = true
+					break
+				}
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			if !c.Writer.Written() {
+				return types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusBadGateway), nil
+			}
+			info.Generation.JSONUnfinished = true
+			logger.LogError(c, common.LogText("error_scanning_stream_response: %s", err.Error()))
+		}
+		if reported != nil && (reported.TotalTokens > 0 || reported.InputTokens > 0 || reported.OutputTokens > 0 || service.ValidUsage(reported)) {
+			if reported.PromptTokens == 0 {
+				reported.PromptTokens = reported.InputTokens
+			}
+			if reported.CompletionTokens == 0 {
+				reported.CompletionTokens = reported.OutputTokens
+			}
+			if reported.TotalTokens == 0 {
+				reported.TotalTokens = reported.PromptTokens + reported.CompletionTokens
+			}
+			return nil, reported
+		}
+		return nil, &dto.Usage{PromptTokens: info.GetEstimatePromptTokens(), TotalTokens: info.GetEstimatePromptTokens()}
+	}
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError), nil

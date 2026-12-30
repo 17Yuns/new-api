@@ -60,7 +60,15 @@ func AuthLogout(c *gin.Context) {
 				writeAuthSessionError(c, service.ErrLoginSessionMismatch)
 				return
 			}
-			if _, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "logout"); err != nil {
+			var provider string
+			if requested := c.GetHeader("X-OIDC-Logout"); requested != "" && expectedSID == identity.SessionID {
+				session, _, err := service.ValidateLoginSession(identity)
+				if err == nil && session.LoginMethod == "oauth:"+requested {
+					provider = requested
+				}
+			}
+			revoked, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "logout")
+			if err != nil {
 				writeAuthSessionError(c, err)
 				return
 			}
@@ -73,11 +81,13 @@ func AuthLogout(c *gin.Context) {
 				service.ClearRefreshCookie(c)
 				cookieCleared = true
 			}
-			c.JSON(http.StatusOK, gin.H{
-				"success": true,
-				"message": "",
-				"data":    gin.H{"revoked_sid": identity.SessionID, "cookie_cleared": cookieCleared},
-			})
+			data := gin.H{"revoked_sid": identity.SessionID, "cookie_cleared": cookieCleared}
+			if revoked && provider != "" {
+				if target := startProviderLogout(c, provider); target != "" {
+					data["provider_logout_url"] = target
+				}
+			}
+			c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": data})
 			return
 		}
 	}

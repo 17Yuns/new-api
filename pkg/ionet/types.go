@@ -1,7 +1,11 @@
 package ionet
 
 import (
+	"fmt"
+	"strings"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 )
 
 // Client represents the IO.NET API client
@@ -31,13 +35,47 @@ type HTTPResponse struct {
 	Body       []byte
 }
 
+// ResourceID preserves the JSON type of network IDs (integers) and regional
+// IDs (strings). Numeric-looking regional IDs must also stay strings.
+type ResourceID struct {
+	value any
+}
+
+func (id *ResourceID) UnmarshalJSON(data []byte) error {
+	if common.GetJsonType(data) == "string" {
+		var name string
+		if err := common.Unmarshal(data, &name); err != nil {
+			return err
+		}
+		if strings.TrimSpace(name) == "" || len(name) > 128 {
+			return fmt.Errorf("invalid IO.NET resource ID")
+		}
+		id.value = name
+		return nil
+	}
+	var number int
+	if err := common.Unmarshal(data, &number); err != nil || number <= 0 {
+		return fmt.Errorf("invalid IO.NET resource ID")
+	}
+	id.value = number
+	return nil
+}
+
+func (id ResourceID) MarshalJSON() ([]byte, error) {
+	return common.Marshal(id.value)
+}
+
+func (id ResourceID) String() string {
+	return fmt.Sprint(id.value)
+}
+
 // DeploymentRequest represents a container deployment request
 type DeploymentRequest struct {
 	ResourcePrivateName string          `json:"resource_private_name"`
 	DurationHours       int             `json:"duration_hours"`
 	GPUsPerContainer    int             `json:"gpus_per_container"`
-	HardwareID          int             `json:"hardware_id"`
-	LocationIDs         []int           `json:"location_ids"`
+	HardwareID          ResourceID      `json:"hardware_id"`
+	LocationIDs         []ResourceID    `json:"location_ids"`
 	ContainerConfig     ContainerConfig `json:"container_config"`
 	RegistryConfig      RegistryConfig  `json:"registry_config"`
 }
@@ -78,7 +116,7 @@ type DeploymentDetail struct {
 	GPUsPerContainer        int                       `json:"gpus_per_container"`
 	TotalContainers         int                       `json:"total_containers"`
 	HardwareName            string                    `json:"hardware_name"`
-	HardwareID              int                       `json:"hardware_id"`
+	HardwareID              ResourceID                `json:"hardware_id"`
 	Locations               []DeploymentLocation      `json:"locations"`
 	BrandName               string                    `json:"brand_name"`
 	ComputeMinutesServed    int                       `json:"compute_minutes_served"`
@@ -88,9 +126,9 @@ type DeploymentDetail struct {
 
 // DeploymentLocation represents a location in deployment details
 type DeploymentLocation struct {
-	ID   int    `json:"id"`
-	ISO2 string `json:"iso2"`
-	Name string `json:"name"`
+	ID   ResourceID `json:"id"`
+	ISO2 string     `json:"iso2"`
+	Name string     `json:"name"`
 }
 
 // DeploymentContainerConfig represents container config in deployment details
@@ -175,24 +213,27 @@ type MaxGPUResponse struct {
 
 // MaxGPUInfo represents max GPU information for a hardware type
 type MaxGPUInfo struct {
-	MaxGPUsPerContainer int    `json:"max_gpus_per_container"`
-	Available           int    `json:"available"`
-	HardwareID          int    `json:"hardware_id"`
-	HardwareName        string `json:"hardware_name"`
-	BrandName           string `json:"brand_name"`
+	MaxGPUsPerContainer int         `json:"max_gpus_per_container"`
+	Available           *int        `json:"available"`
+	MinGPUsPerContainer int         `json:"min_gpus_per_container"`
+	Location            *ResourceID `json:"location"`
+	Price               float64     `json:"price"`
+	HardwareID          ResourceID  `json:"hardware_id"`
+	HardwareName        string      `json:"hardware_name"`
+	BrandName           string      `json:"brand_name"`
 }
 
 // PriceEstimationRequest represents a price estimation request
 type PriceEstimationRequest struct {
-	LocationIDs      []int  `json:"location_ids"`
-	HardwareID       int    `json:"hardware_id"`
-	GPUsPerContainer int    `json:"gpus_per_container"`
-	DurationHours    int    `json:"duration_hours"`
-	ReplicaCount     int    `json:"replica_count"`
-	Currency         string `json:"currency"`
-	DurationType     string `json:"duration_type"`
-	DurationQty      int    `json:"duration_qty"`
-	HardwareQty      int    `json:"hardware_qty"`
+	LocationIDs      []ResourceID `json:"location_ids"`
+	HardwareID       ResourceID   `json:"hardware_id"`
+	GPUsPerContainer int          `json:"gpus_per_container"`
+	DurationHours    int          `json:"duration_hours"`
+	ReplicaCount     int          `json:"replica_count"`
+	Currency         string       `json:"currency"`
+	DurationType     string       `json:"duration_type"`
+	DurationQty      int          `json:"duration_qty"`
+	HardwareQty      int          `json:"hardware_qty"`
 }
 
 // PriceEstimationResponse represents the price estimation response
@@ -301,19 +342,21 @@ type GetLogsOptions struct {
 
 // HardwareType represents a hardware type available for deployment
 type HardwareType struct {
-	ID             int     `json:"id"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description,omitempty"`
-	GPUType        string  `json:"gpu_type"`
-	GPUMemory      int     `json:"gpu_memory"` // in GB
-	MaxGPUs        int     `json:"max_gpus"`
-	CPU            string  `json:"cpu,omitempty"`
-	Memory         int     `json:"memory,omitempty"`  // in GB
-	Storage        int     `json:"storage,omitempty"` // in GB
-	HourlyRate     float64 `json:"hourly_rate"`
-	Available      bool    `json:"available"`
-	BrandName      string  `json:"brand_name,omitempty"`
-	AvailableCount int     `json:"available_count,omitempty"`
+	ID             ResourceID  `json:"id"`
+	Name           string      `json:"name"`
+	Description    string      `json:"description,omitempty"`
+	GPUType        string      `json:"gpu_type"`
+	GPUMemory      int         `json:"gpu_memory"` // in GB
+	MaxGPUs        int         `json:"max_gpus"`
+	CPU            string      `json:"cpu,omitempty"`
+	Memory         int         `json:"memory,omitempty"`  // in GB
+	Storage        int         `json:"storage,omitempty"` // in GB
+	HourlyRate     float64     `json:"hourly_rate"`
+	Available      bool        `json:"available"`
+	BrandName      string      `json:"brand_name,omitempty"`
+	AvailableCount int         `json:"available_count"`
+	MinGPUs        int         `json:"min_gpus"`
+	Location       *ResourceID `json:"location,omitempty"`
 }
 
 // Location represents a deployment location

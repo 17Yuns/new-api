@@ -110,12 +110,15 @@ func InitEnv() {
 
 	// Initialize variables with GetEnvOrDefault
 	SyncFrequency = GetEnvOrDefault("SYNC_FREQUENCY", 60)
-	BatchUpdateInterval = GetEnvOrDefault("BATCH_UPDATE_INTERVAL", 5)
+	BatchUpdateEnabled = os.Getenv("BATCH_UPDATE_ENABLED") == "true"
+	BatchUpdateInterval = max(1, GetEnvOrDefault("BATCH_UPDATE_INTERVAL", 5))
 	RelayTimeout = GetEnvOrDefault("RELAY_TIMEOUT", 0)
 	RelayIdleConnTimeout = GetEnvOrDefault("RELAY_IDLE_CONN_TIMEOUT", 90)
 	RelayHTTP2PingIdleTimeout = GetEnvOrDefault("RELAY_HTTP2_PING_IDLE_TIMEOUT", 0)
 	RelayHTTP2PingTimeout = GetEnvOrDefault("RELAY_HTTP2_PING_TIMEOUT", 15)
 	RelayResponseHeaderTimeout = GetEnvOrDefault("RELAY_RESPONSE_HEADER_TIMEOUT", 1800)
+	RelayResponseBodyTimeout = GetEnvOrDefault("RELAY_RESPONSE_BODY_TIMEOUT", 1800)
+	MaxResponsesBodyMB = GetEnvOrDefault("MAX_RESPONSES_BODY_MB", 128)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
 
@@ -191,6 +194,9 @@ func initConstantEnv() {
 	// MaxRequestBodyMB 请求体最大大小（解压后），用于防止超大请求/zip bomb导致内存暴涨
 	constant.MaxRequestBodyMB = GetEnvOrDefault("MAX_REQUEST_BODY_MB", 128)
 	constant.PluginMemoryLimitMB = GetEnvOrDefault("PLUGIN_MEMORY_LIMIT_MB", 512)
+	constant.PluginConcurrency = GetEnvOrDefault("PLUGIN_CONCURRENCY", 0)
+	constant.PluginMaxParked = GetEnvOrDefault("PLUGIN_MAX_PARKED", 0)
+	constant.PluginIdlePoolSize = GetEnvOrDefault("PLUGIN_IDLE_POOL_SIZE", 0)
 	constant.AnonymousRequestBodyLimitKB = GetEnvOrDefault("ANONYMOUS_REQUEST_BODY_LIMIT_KB", 512)
 	// ForceStreamOption 覆盖请求参数，强制返回usage信息
 	constant.ForceStreamOption = GetEnvOrDefaultBool("FORCE_STREAM_OPTION", true)

@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -1121,7 +1122,7 @@ func TestAdaptorCrossProtocolChatUpstreamRequestsStreamUsage(t *testing.T) {
 				return
 			}
 			require.NotNil(t, chatReq.StreamOptions)
-			assert.True(t, chatReq.StreamOptions.IncludeUsage)
+			assert.Equal(t, new(true), chatReq.StreamOptions.IncludeUsage)
 		})
 	}
 }
@@ -1249,4 +1250,26 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 	raw, err := common.Marshal(value)
 	require.NoError(t, err)
 	return raw
+}
+
+func TestMappedClaudeToChatRouteMatchesClientAndForwardsUpstreamName(t *testing.T) {
+	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
+		{IncomingPath: "/v1/messages", UpstreamPath: "/v1/chat/completions", Converter: relayconvert.ConverterClaudeMessagesToOpenAIChat, Models: []string{"re:^model-think$"}},
+	}})
+	info.RelayFormat = types.RelayFormatClaude
+	info.RequestURLPath = "/v1/messages"
+	info.OriginModelName = "model-think"
+	info.UpstreamModelName = info.OriginModelName
+	c := advancedCustomGinContext("/v1/messages")
+	c.Set("model_mapping", `{"model-think":"model"}`)
+	req := &dto.ClaudeRequest{Model: info.OriginModelName, Messages: []dto.ClaudeMessage{{Role: "user", Content: "hello"}}}
+	require.NoError(t, helper.ModelMappedHelper(c, info, req))
+	a := &Adaptor{}
+	a.Init(info)
+	body, err := a.ConvertClaudeRequest(c, info, req)
+	require.NoError(t, err)
+	assert.Equal(t, "model", body.(*dto.GeneralOpenAIRequest).Model)
+	path, err := a.GetRequestURL(info)
+	require.NoError(t, err)
+	assert.Equal(t, "https://fallback.example/v1/chat/completions", path)
 }

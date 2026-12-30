@@ -1,9 +1,13 @@
 package ionet
 
 import (
-	"encoding/json"
+	"cmp"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+
+	"github.com/QuantumNous/new-api/common"
 
 	"github.com/samber/lo"
 )
@@ -17,7 +21,7 @@ func (c *Client) GetAvailableReplicas(hardwareID int, gpuCount int) (*AvailableR
 		return nil, fmt.Errorf("gpu_count must be at least 1")
 	}
 
-	params := map[string]interface{}{
+	params := map[string]any{
 		"hardware_id":  hardwareID,
 		"hardware_qty": gpuCount,
 	}
@@ -33,7 +37,7 @@ func (c *Client) GetAvailableReplicas(hardwareID int, gpuCount int) (*AvailableR
 		ID                int    `json:"id"`
 		ISO2              string `json:"iso2"`
 		Name              string `json:"name"`
-		AvailableReplicas int    `json:"available_replicas"`
+		AvailableReplicas *int   `json:"available_replicas"`
 	}
 	var payload []availableReplicaPayload
 
@@ -41,13 +45,21 @@ func (c *Client) GetAvailableReplicas(hardwareID int, gpuCount int) (*AvailableR
 		return nil, fmt.Errorf("failed to parse available replicas response: %w", err)
 	}
 
+	if payload == nil {
+		return nil, fmt.Errorf("missing IO.NET replica inventory")
+	}
+	for _, item := range payload {
+		if item.ID <= 0 || item.AvailableReplicas == nil || *item.AvailableReplicas < 0 {
+			return nil, fmt.Errorf("invalid IO.NET replica inventory")
+		}
+	}
 	replicas := lo.Map(payload, func(item availableReplicaPayload, _ int) AvailableReplica {
 		return AvailableReplica{
 			LocationID:     item.ID,
-			LocationName:   item.Name,
+			LocationName:   cmp.Or(strings.TrimSpace(item.Name), item.ISO2, fmt.Sprint(item.ID)),
 			HardwareID:     hardwareID,
 			HardwareName:   "",
-			AvailableCount: item.AvailableReplicas,
+			AvailableCount: *item.AvailableReplicas,
 			MaxGPUs:        gpuCount,
 		}
 	})
@@ -55,58 +67,69 @@ func (c *Client) GetAvailableReplicas(hardwareID int, gpuCount int) (*AvailableR
 	return &AvailableReplicasResponse{Replicas: replicas}, nil
 }
 
-// GetMaxGPUsPerContainer retrieves the maximum number of GPUs available per hardware type
+// The current CaaS catalog is data[] at /hardware. Older installations
+// expose data.hardware at /hardware/max-gpus-per-container.
 func (c *Client) GetMaxGPUsPerContainer() (*MaxGPUResponse, error) {
-	resp, err := c.makeRequest("GET", "/hardware/max-gpus-per-container", nil)
+	resp, err := c.makeRequest(http.MethodGet, "/hardware", nil)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && (apiErr.Code == http.StatusNotFound || apiErr.Code == http.StatusMethodNotAllowed || apiErr.Code == http.StatusGone) {
+		resp, err = c.makeRequest(http.MethodGet, "/hardware/max-gpus-per-container", nil)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to get max GPUs per container: %w", err)
+		return nil, fmt.Errorf("failed to get hardware: %w", err)
 	}
-
-	var maxGPUResp MaxGPUResponse
-	if err := decodeData(resp.Body, &maxGPUResp); err != nil {
-		return nil, fmt.Errorf("failed to parse max GPU response: %w", err)
+	var result MaxGPUResponse
+	var payload struct {
+		Data common.RawMessage `json:"data"`
 	}
-
-	return &maxGPUResp, nil
+	if err := common.Unmarshal(resp.Body, &payload); err != nil {
+		return nil, fmt.Errorf("failed to parse IO.NET hardware catalog: %w", err)
+	}
+	if common.GetJsonType(payload.Data) == "array" {
+		err = common.Unmarshal(payload.Data, &result.Hardware)
+	} else {
+		err = common.Unmarshal(payload.Data, &result)
+	}
+	if err != nil || result.Hardware == nil {
+		return nil, fmt.Errorf("invalid IO.NET hardware catalog")
+	}
+	total := 0
+	for i := range result.Hardware {
+		hw := &result.Hardware[i]
+		if hw.HardwareID.value == nil || hw.Available == nil || *hw.Available < 0 {
+			return nil, fmt.Errorf("invalid IO.NET hardware inventory")
+		}
+		hw.MinGPUsPerContainer = max(1, hw.MinGPUsPerContainer)
+		if *hw.Available > 0 && hw.MaxGPUsPerContainer < hw.MinGPUsPerContainer {
+			return nil, fmt.Errorf("invalid IO.NET GPU limits")
+		}
+		total += *hw.Available
+	}
+	if result.Total == 0 {
+		result.Total = total
+	}
+	return &result, nil
 }
 
-// ListHardwareTypes retrieves available hardware types using the max GPUs endpoint
 func (c *Client) ListHardwareTypes() ([]HardwareType, int, error) {
-	maxGPUResp, err := c.GetMaxGPUsPerContainer()
+	catalog, err := c.GetMaxGPUsPerContainer()
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to list hardware types: %w", err)
+		return nil, 0, err
 	}
-
-	mapped := lo.Map(maxGPUResp.Hardware, func(hw MaxGPUInfo, _ int) HardwareType {
-		name := strings.TrimSpace(hw.HardwareName)
-		if name == "" {
-			name = fmt.Sprintf("Hardware %d", hw.HardwareID)
-		}
-
+	mapped := lo.Map(catalog.Hardware, func(hw MaxGPUInfo, _ int) HardwareType {
 		return HardwareType{
 			ID:             hw.HardwareID,
-			Name:           name,
-			GPUType:        "",
-			GPUMemory:      0,
+			Name:           cmp.Or(strings.TrimSpace(hw.HardwareName), "Hardware "+hw.HardwareID.String()),
+			MinGPUs:        hw.MinGPUsPerContainer,
 			MaxGPUs:        hw.MaxGPUsPerContainer,
-			CPU:            "",
-			Memory:         0,
-			Storage:        0,
-			HourlyRate:     0,
-			Available:      hw.Available > 0,
+			Available:      *hw.Available > 0,
 			BrandName:      strings.TrimSpace(hw.BrandName),
-			AvailableCount: hw.Available,
+			AvailableCount: *hw.Available,
+			Location:       hw.Location,
+			HourlyRate:     hw.Price,
 		}
 	})
-
-	totalAvailable := maxGPUResp.Total
-	if totalAvailable == 0 {
-		totalAvailable = lo.SumBy(maxGPUResp.Hardware, func(hw MaxGPUInfo) int {
-			return hw.Available
-		})
-	}
-
-	return mapped, totalAvailable, nil
+	return mapped, catalog.Total, nil
 }
 
 // ListLocations retrieves available deployment locations (if supported by the API)
@@ -150,7 +173,7 @@ func (c *Client) GetHardwareType(hardwareID int) (*HardwareType, error) {
 
 	// API response format not documented, assuming direct format
 	var hardwareType HardwareType
-	if err := json.Unmarshal(resp.Body, &hardwareType); err != nil {
+	if err := common.Unmarshal(resp.Body, &hardwareType); err != nil {
 		return nil, fmt.Errorf("failed to parse hardware type: %w", err)
 	}
 
@@ -172,7 +195,7 @@ func (c *Client) GetLocation(locationID int) (*Location, error) {
 
 	// API response format not documented, assuming direct format
 	var location Location
-	if err := json.Unmarshal(resp.Body, &location); err != nil {
+	if err := common.Unmarshal(resp.Body, &location); err != nil {
 		return nil, fmt.Errorf("failed to parse location: %w", err)
 	}
 
@@ -194,7 +217,7 @@ func (c *Client) GetLocationAvailability(locationID int) (*LocationAvailability,
 
 	// API response format not documented, assuming direct format
 	var availability LocationAvailability
-	if err := json.Unmarshal(resp.Body, &availability); err != nil {
+	if err := common.Unmarshal(resp.Body, &availability); err != nil {
 		return nil, fmt.Errorf("failed to parse location availability: %w", err)
 	}
 

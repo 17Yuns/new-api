@@ -16,8 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { AuthBundle } from '@/stores/auth-store'
 import type { UserGroupBadgeMap } from '@/lib/user-group-badge'
+import type { AuthBundle } from '@/stores/auth-store'
 
 import type { LoginResult } from './secure-verification/types'
 
@@ -103,6 +103,8 @@ export interface SystemStatus {
     oidc_authorization_endpoint?: string
     oidc_client_id?: string
     oidc_display_name?: string
+    oidc_switch_providers?: string[]
+    oidc_logout_providers?: string[]
     linuxdo_oauth?: boolean
     linuxdo_client_id?: string
     telegram_oauth?: boolean
@@ -151,6 +153,8 @@ export interface SystemStatus {
   oidc_authorization_endpoint?: string
   oidc_client_id?: string
   oidc_display_name?: string
+  oidc_switch_providers?: string[]
+  oidc_logout_providers?: string[]
   linuxdo_oauth?: boolean
   linuxdo_client_id?: string
   telegram_oauth?: boolean

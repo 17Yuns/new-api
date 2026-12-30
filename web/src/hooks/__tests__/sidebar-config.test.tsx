@@ -31,15 +31,18 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { checkIsActive } from '@/components/layout/lib/url-utils'
 import { invalidateModelPricing } from '@/features/model-pricing/api'
+import { SettingsPageProvider } from '@/features/system-settings/components/settings-page-context'
 import {
   parseSidebarModulesAdmin,
   serializeSidebarModulesAdmin,
 } from '@/features/system-settings/maintenance/config'
+import { SidebarModulesSection } from '@/features/system-settings/maintenance/sidebar-modules-section'
 import {
   MODEL_PRICING_ISSUES_QUERY_KEY,
   type ModelPricingIssue,
@@ -624,4 +627,48 @@ describe('platform horizontal navigation entries in sidebar', () => {
       result.current.find((group) => group.id === 'platform')
     ).toBeUndefined()
   })
+})
+
+it('shows one Media Tasks switch and saves both legacy sidebar keys together', async () => {
+  const user = userEvent.setup()
+  const config = parseSidebarModulesAdmin(
+    '{"console":{"enabled":true,"task":false,"midjourney":true}}'
+  )
+  const client = new QueryClient()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const actions = document.createElement('div')
+  document.body.append(actions)
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <SettingsPageProvider actionsContainer={actions}>
+          <SidebarModulesSection
+            config={config}
+            initialSerialized={serializeSidebarModulesAdmin(config)}
+          />
+        </SettingsPageProvider>
+      </QueryClientProvider>
+    )
+    expect(screen.queryByRole('switch', { name: 'MjProxy' })).toBeNull()
+    const media = screen.getByRole('switch', { name: 'Media Tasks' })
+    expect(media).toBeChecked()
+    await user.click(media)
+    expect(media).not.toBeChecked()
+    await user.click(
+      screen.getByRole('button', { name: 'Save sidebar modules' })
+    )
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    const update = put.mock.calls[0][1] as { value: string }
+    expect(JSON.parse(update.value).console).toMatchObject({
+      task: false,
+      midjourney: false,
+      enabled: true,
+    })
+  } finally {
+    put.mockRestore()
+    actions.remove()
+    client.clear()
+  }
 })

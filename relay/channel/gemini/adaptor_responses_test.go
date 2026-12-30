@@ -216,3 +216,18 @@ func TestConvertEmbeddingRequestRejectsContentParts(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `["a cat","a dog"]`, ojson.GetBytes(wire, "requests.#.content.parts.0.text").Raw)
 }
+
+func TestImagenExplicitTwoKSize(t *testing.T) {
+	for _, tc := range []struct{ model, quality, want string }{
+		{"imagen-4.0-generate-001", "", "2K"},
+		{"imagen-4.0-ultra-generate-001", "standard", "2K"},
+		{"imagen-4.0-fast-generate-001", "", ""},
+	} {
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: tc.model}}
+		out, err := (&Adaptor{}).ConvertImageRequest(nil, info, dto.ImageRequest{Size: "2048x2048", Quality: tc.quality})
+		require.NoError(t, err)
+		req := out.(dto.GeminiImageRequest)
+		assert.Equal(t, "1:1", req.Parameters.AspectRatio)
+		assert.Equal(t, tc.want, req.Parameters.ImageSize)
+	}
+}

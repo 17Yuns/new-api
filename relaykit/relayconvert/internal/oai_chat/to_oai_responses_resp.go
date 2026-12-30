@@ -84,23 +84,30 @@ func ChatCompletionsResponseToResponsesResponseWithTools(resp *dto.OpenAITextRes
 			},
 		})
 	}
+	var content []dto.ResponsesOutputContent
 	if text := choice.Message.StringContent(); text != "" {
 		annotations, err := chatAnnotationsToResponses(choice.Message.Annotations)
 		if err != nil {
 			return nil, nil, err
 		}
+		content = append(content, dto.ResponsesOutputContent{
+			Type: "output_text", Text: text, Annotations: annotations, Logprobs: chatContentLogprobs(choice.Logprobs),
+		})
+	}
+	if choice.Message.Refusal != nil || !choice.Message.IsStringContent() {
+		for _, part := range choice.Message.ContentWithRefusal() {
+			if part.Type == dto.ContentTypeRefusal && part.Refusal != nil {
+				content = append(content, dto.ResponsesOutputContent{Type: dto.ContentTypeRefusal, Refusal: *part.Refusal})
+			}
+		}
+	}
+	if len(content) > 0 {
 		out.Output = append(out.Output, dto.ResponsesOutput{
-			Type:   responsesOutputTypeMessage,
-			ID:     fmt.Sprintf("%s_msg_0", id),
-			Status: responseOutputStatus(out),
-			Role:   "assistant",
-			Content: []dto.ResponsesOutputContent{
-				{
-					Type:        "output_text",
-					Text:        text,
-					Annotations: annotations,
-				},
-			},
+			Type:    responsesOutputTypeMessage,
+			ID:      fmt.Sprintf("%s_msg_0", id),
+			Status:  responseOutputStatus(out),
+			Role:    "assistant",
+			Content: content,
 		})
 	}
 
@@ -116,6 +123,16 @@ func ChatCompletionsResponseToResponsesResponseWithTools(resp *dto.OpenAITextRes
 	}
 
 	return out, usage, nil
+}
+
+// Keep the complete token records, including bytes, alternatives and provider extensions.
+func chatContentLogprobs(logprobs *any) []any {
+	if logprobs == nil {
+		return nil
+	}
+	fields, _ := (*logprobs).(map[string]any)
+	content, _ := fields["content"].([]any)
+	return content
 }
 
 func chatAnnotationsToResponses(raw []byte) ([]any, error) {
@@ -203,19 +220,10 @@ func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 }
 
 func responseOutputStatus(resp *dto.OpenAIResponsesResponse) string {
-	if resp == nil || responseStatusString(resp) != "incomplete" {
+	if resp == nil || resp.StatusString() != "incomplete" {
 		return "completed"
 	}
 	return "incomplete"
-}
-
-func responseStatusString(resp *dto.OpenAIResponsesResponse) string {
-	if resp == nil || len(resp.Status) == 0 {
-		return ""
-	}
-	var status string
-	_ = kitutil.Unmarshal(resp.Status, &status)
-	return strings.TrimSpace(status)
 }
 
 func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID string, index int, status string, tools *convmeta.ResponsesToolState) (dto.ResponsesOutput, error) {

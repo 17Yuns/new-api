@@ -1,15 +1,15 @@
 package cloudflare
 
 import (
-	"bufio"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -31,40 +31,59 @@ func convertCf2CompletionsRequest(textRequest dto.GeneralOpenAIRequest) *CfReque
 }
 
 func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
+	defer helper.CloseStreamOnCancel(c.Request.Context(), resp.Body)()
 	scanner := helper.NewStreamScanner(resp.Body)
-	scanner.Split(bufio.ScanLines)
+	defer helper.TrackGenerationStream(c, info, scanner)()
 
 	helper.SetEventStreamHeaders(c)
 	id := helper.GetResponseID(c)
-	var responseText string
+	var responseText strings.Builder
+	var reported *dto.Usage
 	isFirst := true
 
 	for scanner.Scan() {
 		data := scanner.Text()
-		if len(data) < len("data: ") {
+		data, ok := strings.CutPrefix(data, "data:")
+		if !ok {
 			continue
 		}
-		data = strings.TrimPrefix(data, "data: ")
-		data = strings.TrimSuffix(data, "\r")
+		data = strings.TrimSpace(data)
 
 		if data == "[DONE]" {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 			break
 		}
 
+		openai.ObserveChatStreamOutcome(info, data)
 		var response dto.ChatCompletionsStreamResponse
-		err := json.Unmarshal([]byte(data), &response)
+		err := common.UnmarshalJsonStr(data, &response)
 		if err != nil {
 			logger.LogError(c, common.LogText("error_unmarshalling_stream_response: %s", err.Error()))
 			continue
 		}
-		for _, choice := range response.Choices {
-			choice.Delta.Role = "assistant"
-			responseText += choice.Delta.GetContentString()
+		if response.Usage != nil {
+			reported = dto.MergeUsageNonZero(reported, response.Usage)
+			if len(response.Choices) == 0 && !ojson.Get(data, "error").Exists() {
+				continue
+			}
 		}
-		response.Id = id
-		response.Model = info.UpstreamModelName
-		err = helper.ObjectData(c, response)
-		if isFirst {
+		for _, choice := range response.Choices {
+			responseText.WriteString(choice.Delta.GetContentString())
+			responseText.WriteString(choice.Delta.GetReasoningContent())
+		}
+		// Preserve vendor fields and mixed finish chunks. Only publish one
+		// normalized usage frame when the client requested it.
+		data, err = ojson.Delete(data, "usage")
+		if err == nil {
+			data, err = ojson.Set(data, "id", id)
+		}
+		if err == nil {
+			data, err = ojson.Set(data, "model", info.UpstreamModelName)
+		}
+		if err == nil {
+			err = helper.StringData(c, data)
+		}
+		if isFirst && info.Generation.HasOutput {
 			isFirst = false
 			info.FirstResponseTime = time.Now()
 		}
@@ -76,8 +95,11 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	if err := scanner.Err(); err != nil {
 		logger.LogError(c, common.LogText("error_scanning_stream_response: %s", err.Error()))
 	}
-	usage := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
-	if info.ShouldIncludeUsage {
+	usage := reported
+	if !service.ValidUsage(usage) {
+		usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+	}
+	if info.ShouldIncludeUsage && !info.FollowStreamUsage {
 		response := helper.GenerateFinalUsageResponse(id, info.StartTime.Unix(), info.UpstreamModelName, *usage)
 		err := helper.ObjectData(c, response)
 		if err != nil {
@@ -85,32 +107,34 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 		}
 	}
 	helper.Done(c)
-
-	service.CloseResponseBodyGracefully(resp)
-
 	return nil, usage
 }
 
 func cfHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
+	defer service.CloseResponseBodyGracefully(resp)
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
-	service.CloseResponseBodyGracefully(resp)
 	var response dto.TextResponse
-	err = json.Unmarshal(responseBody, &response)
+	err = common.Unmarshal(responseBody, &response)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
+	openai.ObserveChatOutcome(c, info, responseBody, response.Choices, &response.Usage)
 	response.Model = info.UpstreamModelName
-	var responseText string
-	for _, choice := range response.Choices {
-		responseText += choice.Message.StringContent()
+	usage := &response.Usage
+	if !service.ValidUsage(usage) {
+		var text strings.Builder
+		for _, choice := range response.Choices {
+			text.WriteString(choice.Message.StringContent())
+			text.WriteString(choice.Message.GetReasoningContent())
+		}
+		usage = service.ResponseText2Usage(c, text.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		response.Usage = *usage
 	}
-	usage := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
-	response.Usage = *usage
 	response.Id = helper.GetResponseID(c)
-	jsonResponse, err := json.Marshal(response)
+	jsonResponse, err := common.Marshal(response)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
@@ -122,12 +146,12 @@ func cfHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response)
 
 func cfSTTHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {
 	var cfResp CfAudioResponse
+	defer service.CloseResponseBodyGracefully(resp)
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
-	service.CloseResponseBodyGracefully(resp)
-	err = json.Unmarshal(responseBody, &cfResp)
+	err = common.Unmarshal(responseBody, &cfResp)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}
@@ -136,7 +160,7 @@ func cfSTTHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respon
 		Text: cfResp.Result.Text,
 	}
 
-	jsonResponse, err := json.Marshal(audioResp)
+	jsonResponse, err := common.Marshal(audioResp)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody), nil
 	}

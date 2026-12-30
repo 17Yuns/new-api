@@ -1,6 +1,7 @@
 package common_handler
 
 import (
+	"errors"
 	"io"
 	"net/http"
 
@@ -17,11 +18,11 @@ import (
 )
 
 func RerankHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	defer service.CloseResponseBodyGracefully(resp)
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	service.CloseResponseBodyGracefully(resp)
 	logger.LogDebug(c, "reranker response body: %s", responseBody)
 	var jinaResp dto.RerankResponse
 	if info.ChannelType == constant.ChannelTypeXinference {
@@ -40,7 +41,7 @@ func RerankHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 				var document any
 				if result.Document != nil {
 					if doc, ok := result.Document.(string); ok {
-						if doc == "" {
+						if doc == "" && result.Index >= 0 && result.Index < len(info.Documents) {
 							document = info.Documents[result.Index]
 						} else {
 							document = doc
@@ -65,7 +66,27 @@ func RerankHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		if err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
-		jinaResp.Usage.PromptTokens = jinaResp.Usage.TotalTokens
+		if jinaResp.Results == nil {
+			// DashScope-compatible custom routes wrap results in output.
+			var nested struct {
+				Output struct {
+					Results []dto.RerankResponseResult `json:"results"`
+				} `json:"output"`
+			}
+			if common.Unmarshal(responseBody, &nested) != nil || nested.Output.Results == nil {
+				return nil, types.NewOpenAIError(errors.New("upstream rerank response has no results"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			}
+			jinaResp.Results = nested.Output.Results
+		}
+		if jinaResp.Usage.PromptTokens == 0 {
+			jinaResp.Usage.PromptTokens = max(0, jinaResp.Usage.TotalTokens, jinaResp.Usage.InputTokens)
+		}
+		if jinaResp.Usage.PromptTokens == 0 {
+			jinaResp.Usage.PromptTokens = info.GetEstimatePromptTokens()
+		}
+		if jinaResp.Usage.TotalTokens == 0 {
+			jinaResp.Usage.TotalTokens = jinaResp.Usage.PromptTokens
+		}
 	}
 
 	c.Writer.Header().Set("Content-Type", "application/json")

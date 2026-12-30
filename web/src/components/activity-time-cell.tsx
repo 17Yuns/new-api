@@ -37,16 +37,21 @@ interface TimestampCellProps {
 }
 
 export function TimestampCell(props: TimestampCellProps) {
+  const { t } = useTranslation()
   if (!props.timestamp || props.timestamp === -1) {
     return <span className='text-muted-foreground'>-</span>
   }
 
   const timestampMs = props.timestamp * 1000
+  const date = new Date(timestampMs)
+  if (!Number.isFinite(date.getTime())) {
+    return <span className='text-muted-foreground'>{t('Unavailable')}</span>
+  }
   const absoluteTime = formatTimestampToDate(props.timestamp)
   if (props.format === 'absolute') {
     return (
       <time
-        dateTime={new Date(timestampMs).toISOString()}
+        dateTime={date.toISOString()}
         className={cn('block whitespace-nowrap tabular-nums', props.className)}
       >
         {absoluteTime}
@@ -54,8 +59,10 @@ export function TimestampCell(props: TimestampCellProps) {
     )
   }
 
-  const now = props.now ?? Date.now()
-  const isJustNow = timestampMs <= now && now - timestampMs < 60_000
+  const isJustNow =
+    props.now !== undefined &&
+    timestampMs <= props.now &&
+    props.now - timestampMs < 60_000
   const relativeTime = isJustNow
     ? props.justNowLabel
     : formatTimestampRelative(props.timestamp, 'seconds', props.locale)
@@ -68,7 +75,7 @@ export function TimestampCell(props: TimestampCellProps) {
       <TooltipTrigger
         render={
           <time
-            dateTime={new Date(timestampMs).toISOString()}
+            dateTime={date.toISOString()}
             tabIndex={0}
             className={cn('block truncate', props.className)}
           />

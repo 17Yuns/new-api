@@ -1,11 +1,16 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"github.com/MoeForge/moego/ojson"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -17,6 +22,59 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
+
+// normalizeReasoningSummaries moves only unambiguous historical summaries.
+// Keep the original request and the raw JSON of unrelated items for retries.
+func normalizeReasoningSummaries(input []byte) ([]byte, bool) {
+	if !bytes.Contains(input, []byte("summary_text")) {
+		return input, false
+	}
+	var items []json.RawMessage
+	if common.Unmarshal(input, &items) != nil {
+		return input, false
+	}
+	changed := false
+	for i, item := range items {
+		if ojson.GetBytesNoCopy(item, "type").Str != "reasoning" ||
+			ojson.GetBytesNoCopy(item, "summary").Exists() || ojson.GetBytesNoCopy(item, "encrypted_content").Exists() {
+			continue
+		}
+		content := ojson.GetBytesNoCopy(item, "content")
+		if !content.IsArray() {
+			continue
+		}
+		parts := content.Array()
+		valid := len(parts) > 0
+		for _, part := range parts {
+			text := part.Get("text")
+			if part.Get("type").Str != "summary_text" || text.Type != ojson.String || strings.TrimSpace(text.Str) == "" || part.Get("encrypted_content").Exists() {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		without, err := ojson.DeleteBytes(item, "content")
+		if err != nil {
+			return input, false
+		}
+		moved, err := ojson.SetRawBytes(without, "summary", []byte(content.Raw))
+		if err != nil {
+			return input, false
+		}
+		items[i] = moved
+		changed = true
+	}
+	if !changed {
+		return input, false
+	}
+	normalized, err := common.Marshal(items)
+	if err != nil {
+		return input, false
+	}
+	return normalized, true
+}
 
 // PrepareResponsesRequest applies the same model, conversion and channel rules
 // for HTTP and WebSocket requests. The caller closes closer after the attempt;
@@ -50,6 +108,13 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		return nil, nil, nil, types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
 	}
 	adaptor.Init(info)
+	info.ReasoningSummaryRejected = false
+	converted, eligible := normalizeReasoningSummaries(request.Input)
+	convert := info.ChannelSetting.ResponsesReasoningSummary || info.ConvertReasoningSummary
+	info.ReasoningSummaryEligible = eligible && !convert
+	if eligible && convert {
+		request.Input = converted
+	}
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
@@ -58,10 +123,52 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 		if apiErr := requestplugin.PassThrough(c, info, storage); apiErr != nil {
 			return nil, nil, nil, apiErr
 		}
+		if convert && eligible {
+			raw, err := storage.Bytes()
+			if err != nil {
+				return nil, nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+			}
+			data, err := ojson.SetRawBytes(raw, "input", converted)
+			if err != nil {
+				return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+			}
+			body, closer, err := relaycommon.NewOutboundJSONBody(data)
+			if err != nil {
+				return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+			}
+			return adaptor, body, closer, nil
+		}
 		body := common.NewReplayableBodyReader(storage)
 		return adaptor, body, io.NopCloser(body), nil
 	}
 
+	if prompt := info.ChannelSetting.SystemPrompt; prompt != "" {
+		var current string
+		if len(request.Instructions) > 0 && common.Unmarshal(request.Instructions, &current) != nil {
+			// Structured instructions cannot be concatenated as plain text.
+			if info.ChannelSetting.SystemPromptOverride {
+				var instructions []json.RawMessage
+				if err := common.Unmarshal(request.Instructions, &instructions); err != nil {
+					return nil, nil, nil, newConvertRequestFailedError(c, info, fmt.Errorf("invalid Responses instructions"))
+				}
+				first, marshalErr := common.Marshal(map[string]string{"role": "system", "content": prompt})
+				if marshalErr != nil {
+					return nil, nil, nil, newConvertRequestFailedError(c, info, marshalErr)
+				}
+				request.Instructions, err = common.Marshal(append([]json.RawMessage{first}, instructions...))
+				common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
+			}
+		} else if strings.TrimSpace(current) == "" || info.ChannelSetting.SystemPromptOverride {
+			if current != "" {
+				common.SetContextKey(c, constant.ContextKeySystemPromptOverride, true)
+				prompt += "\n" + current
+			}
+			request.Instructions, err = common.Marshal(prompt)
+		}
+		if err != nil {
+			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
+		}
+	}
 	convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
 	if err != nil {
 		return nil, nil, nil, newConvertRequestFailedError(c, info, err)
@@ -91,8 +198,7 @@ func PrepareResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, req *d
 			return nil, nil, nil, newConvertRequestFailedError(c, info, err)
 		}
 	}
-	// egress reads the body as it is sent, after the channel finalized it.
-	if apiErr = requestplugin.Egress(c, info, jsonData); apiErr != nil {
+	if jsonData, apiErr = finalizeTextRequest(c, info, adaptor, jsonData); apiErr != nil {
 		return nil, nil, nil, apiErr
 	}
 

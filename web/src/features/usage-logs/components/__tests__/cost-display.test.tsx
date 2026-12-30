@@ -81,6 +81,22 @@ describe('log cost display', () => {
     }
   )
 
+  test('shows both funding sources and their combined charge', () => {
+    renderCost({
+      quota: 5000,
+      other: {
+        billing_source: 'subscription',
+        subscription_consumed: 3000,
+        wallet_quota_deducted: 2000,
+      },
+      showBillingSource: false,
+    })
+    expect(screen.getByText('$0.01')).toBeVisible()
+    expect(
+      screen.getByRole('img', { name: 'Subscription + Wallet' })
+    ).toBeVisible()
+  })
+
   test('shows wallet cost and source icon without using subscription metadata', () => {
     renderCost({
       quota: 5000,

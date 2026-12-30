@@ -38,6 +38,7 @@ import {
 import { ModelCard } from '../components/model-card'
 import { ModelCardGrid } from '../components/model-card-grid'
 import { ModelDetailsContent } from '../components/model-details'
+import { ModelDetailsApi } from '../components/model-details-api'
 import {
   getAvailableGroups,
   getDisplayGroupSelection,
@@ -94,6 +95,88 @@ afterEach(() => {
 })
 
 describe('model cards', () => {
+  it('matches the card billing badge to the selected provider group', () => {
+    const schema = { seconds: { type: 'number', unit: 'second' } } as const
+    const model = pricingModel({
+      ordinary_pricing: true,
+      ordinary_pricing_groups: ['default'],
+      billing_usage_schema: schema,
+      billing_plugin_variants: [
+        {
+          plugin_key: 'video',
+          plugin_name: 'Video',
+          enable_groups: ['premium'],
+          billing_expr: 'tier("video", u("seconds") * 0.4)',
+          billing_usage_schema: schema,
+        },
+      ],
+    })
+    const display = (group: string) => (
+      <QueryClientProvider client={queryClient}>
+        <ModelCard model={model} onClick={vi.fn()} selectedGroup={group} />
+      </QueryClientProvider>
+    )
+    const { container, rerender } = render(display('default'))
+    expect(container).toHaveTextContent('Token-based')
+    rerender(display('premium'))
+    expect(container).toHaveTextContent('1.2')
+    expect(container).toHaveTextContent('Task billing')
+    expect(container).not.toHaveTextContent('Token-based')
+  })
+
+  it('hides the task expression and legacy request price on the card when filtering out the last provider', () => {
+    const schema = { seconds: { type: 'number', unit: 'second' } } as const
+    const expression = 'tier("base",u("seconds") * 0.4)'
+    const model = pricingModel({
+      quota_type: 1,
+      model_price: 0.25,
+      billing_mode: 'tiered_expr',
+      billing_expr: expression,
+      billing_usage_schema: schema,
+      billing_plugin_variants: [
+        {
+          plugin_key: 'video',
+          plugin_name: 'Video',
+          enable_groups: ['default'],
+          billing_expr: expression,
+          billing_usage_schema: schema,
+        },
+      ],
+    })
+    const display = (group: string) => (
+      <QueryClientProvider client={queryClient}>
+        <ModelCard model={model} onClick={vi.fn()} selectedGroup={group} />
+      </QueryClientProvider>
+    )
+    const { container, rerender } = render(display('premium'))
+    expect(container).not.toHaveTextContent(/0\.75|1\.2/)
+    expect(container).toHaveTextContent('No available price')
+    rerender(display('default'))
+    expect(container).toHaveTextContent('0.4')
+    expect(container).not.toHaveTextContent('No available price')
+  })
+
+  it.each([0, 0.25])(
+    'keeps a genuine %s per-request price only in its ordinary group after the server hides all providers',
+    (price) => {
+      const model = pricingModel({
+        ordinary_pricing: true,
+        ordinary_pricing_groups: ['default'],
+        quota_type: 1,
+        model_price: price,
+      })
+      const display = (group: string) => (
+        <ModelCard model={model} onClick={vi.fn()} selectedGroup={group} />
+      )
+      const { container, rerender } = render(display('default'))
+      expect(container).toHaveTextContent('Per Request')
+      expect(container).toHaveTextContent(`$${price}`)
+      rerender(display('premium'))
+      expect(container).toHaveTextContent('No available price')
+      expect(container).not.toHaveTextContent('Per Request')
+    }
+  )
+
   it('shows separate generic and image cache prices including a free image cache', () => {
     vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: { summary: null } },
@@ -1149,4 +1232,109 @@ describe('model cards', () => {
     )
     expect(screen.queryByText('Rate limits')).not.toBeInTheDocument()
   })
+})
+
+it.each([
+  ['openai-video', '/v1/videos', 'prompt'],
+  ['jina-rerank', '/v1/rerank', 'documents'],
+  ['gemini', '/v1beta/models/{model}:generateContent', 'contents'],
+])(
+  'renders a %s example for the selected model and gateway',
+  async (type, path, key) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    client.setQueryData(['status'], {
+      server_address: 'https://gateway.example',
+    })
+    const user = userEvent.setup()
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ModelDetailsApi
+          model={pricingModel({
+            supported_endpoint_types: [type],
+            endpoint_overrides: { [type]: { path, method: 'POST' } },
+          })}
+          endpointMap={{ [type]: { path: '/wrong-model', method: 'GET' } }}
+        />
+      </QueryClientProvider>
+    )
+    try {
+      for (const language of ['cURL', 'Python', 'TypeScript', 'JavaScript']) {
+        await user.click(screen.getByRole('tab', { name: language }))
+        const code = view.container.querySelector('pre code')?.textContent || ''
+        expect(code).toContain(path.replace('{model}', 'example-model'))
+        expect(code).toContain(JSON.stringify(key))
+        expect(code).toContain('NEW_API_KEY')
+        expect(code).not.toContain('/wrong-model')
+        expect(code).not.toContain('"messages"')
+        if (language === 'cURL') {
+          const body = code.match(/-d '([\s\S]+)'$/)?.[1]
+          expect(JSON.parse(body || '{}')).toHaveProperty(key)
+        }
+      }
+    } finally {
+      view.unmount()
+      client.clear()
+    }
+  }
+)
+
+it('keeps the model literal and indentation when copying a highlighted sample', async () => {
+  queryClient.setQueryData(['status'], {
+    server_address: 'https://gateway.example',
+  })
+  const name = `demo/John's "mini" $&?#`
+  const user = userEvent.setup()
+  const { container } = render(
+    <QueryClientProvider client={queryClient}>
+      <ModelDetailsApi
+        model={pricingModel({
+          model_name: name,
+          supported_endpoint_types: ['openai', 'anthropic'],
+          endpoint_overrides: {
+            anthropic: { path: '/custom/{model}', method: 'POST' },
+          },
+        })}
+        endpointMap={{ openai: { path: '/v1/chat/completions' } }}
+      />
+    </QueryClientProvider>
+  )
+  const code = () => container.querySelector('pre code')?.textContent || ''
+  for (const language of ['cURL', 'Python', 'TypeScript', 'JavaScript']) {
+    await user.click(screen.getByRole('tab', { name: language }))
+    await waitFor(
+      () => {
+        const style = container
+          .querySelector('pre.shiki code span')
+          ?.getAttribute('style')
+        expect(style).toContain('--shiki-light')
+        expect(style).toContain('--shiki-dark')
+      },
+      { timeout: 10000 }
+    )
+    if (language === 'cURL') {
+      const json = code().match(/-d '([\s\S]+)'$/)?.[1]
+      expect(JSON.parse(json?.replaceAll("'\\''", "'") || '{}').model).toBe(
+        name
+      )
+      expect(code()).toContain(
+        "curl 'https://gateway.example/v1/chat/completions'"
+      )
+    } else {
+      expect(code()).toContain(JSON.stringify(name))
+      if (language === 'JavaScript') {
+        expect(code()).toContain('  body: JSON.stringify({\n    "model":')
+      }
+    }
+  }
+  await user.click(screen.getByRole('tab', { name: 'anthropic' }))
+  for (const language of ['cURL', 'Python', 'TypeScript', 'JavaScript']) {
+    await user.click(screen.getByRole('tab', { name: language }))
+    expect(code()).toContain(
+      '/custom/demo/John%27s%20%22mini%22%20%24%26%3F%23'
+    )
+    expect(code()).toContain('x-api-key')
+    expect(code()).toContain('anthropic-version')
+  }
 })

@@ -77,6 +77,21 @@ async function chineseTranslator() {
 }
 
 describe('usage log CSV export', () => {
+  test('duration uses milliseconds for new logs and never precedes the first token in old logs', async () => {
+    const t = await chineseTranslator()
+    for (const [other, duration] of [
+      [{ frt: 620, use_time_ms: 774 }, '0.774s'],
+      [{ frt: 620 }, '0.62s'],
+    ] as const) {
+      const row = getLogCsvRow(
+        { ...consumeLog, use_time: 0, other: JSON.stringify(other) },
+        true,
+        t
+      )
+      expect(row).toContain(duration)
+    }
+  })
+
   test('header in the user view has no user or channel column', async () => {
     const t = await chineseTranslator()
 
@@ -141,6 +156,23 @@ describe('usage log CSV export', () => {
     )
 
     expect(row[header.indexOf('Cache Write')]).toBe('1500')
+  })
+
+  test('exports the recorded total when only part of the cache write was split by duration', async () => {
+    const t = await chineseTranslator()
+    const row = getLogCsvRow(
+      {
+        ...consumeLog,
+        other: JSON.stringify({
+          cache_write_tokens: 1742,
+          cache_creation_tokens_5m: 1000,
+          cache_creation_tokens_1h: 700,
+        }),
+      },
+      false,
+      t
+    )
+    expect(row[getLogCsvHeader(false, t).indexOf('Cache Write')]).toBe('1742')
   })
 
   test('top-up log row leaves usage cells empty and shows the translated content', async () => {

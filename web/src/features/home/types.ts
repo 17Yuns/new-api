@@ -27,6 +27,7 @@ export interface HomePageContentResponse {
   success: boolean
   message?: string
   data?: string
+  trusted_origin?: string
 }
 
 /**
@@ -36,4 +37,5 @@ export interface HomePageContentResult {
   content: string
   isLoaded: boolean
   isUrl: boolean
+  trustedOrigin?: string
 }

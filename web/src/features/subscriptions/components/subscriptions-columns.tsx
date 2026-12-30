@@ -26,7 +26,13 @@ import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
 import { formatQuota } from '@/lib/format'
 
-import { formatDuration, formatResetPeriod } from '../lib'
+import {
+  formatPlanPrice,
+  planPriceUSD,
+  formatSettlementPrice,
+  formatDuration,
+  formatResetPeriod,
+} from '../lib'
 import type { PlanRecord } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
 
@@ -64,12 +70,18 @@ export function useSubscriptionsColumns(): ColumnDef<PlanRecord>[] {
         size: 200,
       },
       {
-        accessorFn: (row) => row.plan.price_amount,
+        accessorFn: (row) => planPriceUSD(row.plan),
         id: 'price',
         header: t('Price'),
         cell: ({ row }) => (
           <span className='font-semibold text-emerald-600'>
-            ${Number(row.original.plan.price_amount || 0).toFixed(2)}
+            {formatPlanPrice(row.original.plan)}
+            <span className='text-muted-foreground block text-xs font-normal'>
+              {formatSettlementPrice(
+                row.original.plan.price_amount,
+                row.original.plan.currency
+              )}
+            </span>
           </span>
         ),
         size: 100,

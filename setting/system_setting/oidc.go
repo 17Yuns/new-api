@@ -7,6 +7,10 @@ import (
 )
 
 type OIDCSettings struct {
+	SelectAccount      bool   `json:"select_account"`
+	ProviderLogout     bool   `json:"provider_logout"`
+	EndSessionEndpoint string `json:"end_session_endpoint"`
+
 	Enabled               bool   `json:"enabled"`
 	DisplayName           string `json:"display_name"`
 	ClientId              string `json:"client_id"`

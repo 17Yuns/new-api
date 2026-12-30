@@ -2,12 +2,13 @@ package ionet
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 )
 
 const (
@@ -96,12 +97,12 @@ func NewClientWithConfig(apiKey, baseURL string, httpClient HTTPClient) *Client 
 }
 
 // makeRequest performs an HTTP request and handles common response processing
-func (c *Client) makeRequest(method, endpoint string, body interface{}) (*HTTPResponse, error) {
+func (c *Client) makeRequest(method, endpoint string, body any) (*HTTPResponse, error) {
 	var reqBody []byte
 	var err error
 
 	if body != nil {
-		reqBody, err = json.Marshal(body)
+		reqBody, err = common.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal request body: %w", err)
 		}
@@ -132,7 +133,7 @@ func (c *Client) makeRequest(method, endpoint string, body interface{}) (*HTTPRe
 			var errorResp struct {
 				Detail string `json:"detail"`
 			}
-			if err := json.Unmarshal(resp.Body, &errorResp); err == nil && errorResp.Detail != "" {
+			if err := common.Unmarshal(resp.Body, &errorResp); err == nil && errorResp.Detail != "" {
 				apiErr = APIError{
 					Code:    resp.StatusCode,
 					Message: errorResp.Detail,
@@ -158,7 +159,7 @@ func (c *Client) makeRequest(method, endpoint string, body interface{}) (*HTTPRe
 }
 
 // buildQueryParams builds query parameters for GET requests
-func buildQueryParams(params map[string]interface{}) string {
+func buildQueryParams(params map[string]any) string {
 	if len(params) == 0 {
 		return ""
 	}
@@ -195,17 +196,9 @@ func buildQueryParams(params map[string]interface{}) string {
 			if v != nil && !v.IsZero() {
 				values.Add(key, v.Format(time.RFC3339))
 			}
-		case []int:
-			if len(v) > 0 {
-				if encoded, err := json.Marshal(v); err == nil {
-					values.Add(key, string(encoded))
-				}
-			}
-		case []string:
-			if len(v) > 0 {
-				if encoded, err := json.Marshal(v); err == nil {
-					values.Add(key, string(encoded))
-				}
+		case []ResourceID, []int, []string:
+			if encoded, err := common.Marshal(v); err == nil && len(encoded) > 2 && string(encoded) != "null" {
+				values.Add(key, string(encoded))
 			}
 		default:
 			values.Add(key, fmt.Sprint(v))

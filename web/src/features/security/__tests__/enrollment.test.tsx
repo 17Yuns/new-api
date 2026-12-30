@@ -89,6 +89,23 @@ afterEach(() => {
   } else Reflect.deleteProperty(navigator, 'credentials')
 })
 
+it('does not start a proof flow when Passkey registration is disabled', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: { enabled: false, registration_enabled: false },
+    },
+  })
+  const post = vi.spyOn(api, 'post')
+  render(<PasskeyCard loading={false} />)
+  const button = await screen.findByRole('button', { name: 'Enable Passkey' })
+  expect(button).toBeDisabled()
+  expect(screen.getByText('Passkey authentication is disabled.')).toBeVisible()
+  await userEvent.setup().click(button)
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(post).not.toHaveBeenCalled()
+})
+
 it.each(['2fa', 'passkey'] as const)(
   'blocks %s enrollment and explains missing Telegram configuration',
   async (factor) => {

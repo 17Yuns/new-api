@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { AnchorHTMLAttributes, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { ThemeProvider } from '@/context/theme-provider'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
+import { useNotificationStore } from '@/stores/notification-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { getHomePageContent } from '../api'
@@ -56,10 +57,14 @@ vi.mock('../api', () => ({
 
 const mockedGetHomePageContent = vi.mocked(getHomePageContent)
 
-function renderHome(statusOverrides: Record<string, unknown> = {}) {
+function renderHome(
+  statusOverrides: Record<string, unknown> = {},
+  notice = ''
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
+  queryClient.setQueryData(['notice'], { success: true, data: notice })
   queryClient.setQueryData(STATUS_QUERY_KEY, {
     docs_link: 'https://docs.example.test',
     ...statusOverrides,
@@ -87,6 +92,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  useNotificationStore.setState(useNotificationStore.getInitialState(), true)
   localStorage.clear()
   useAuthStore.getState().auth.reset('complete')
   useSystemConfigStore.getState().setConfig({
@@ -234,3 +242,120 @@ describe('Home page', () => {
     expect(document.querySelector('.home-atelier')).toBeNull()
   })
 })
+
+test('sends preferences to a late listener, handles ready only from this frame and cancels retries', async () => {
+  mockedGetHomePageContent.mockResolvedValue({
+    success: true,
+    data: 'https://page.example/home',
+  })
+  const view = renderHome()
+  const frame = await screen.findByTitle<HTMLIFrameElement>('Custom Home Page')
+  expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin')
+  expect(frame.getAttribute('sandbox')).toContain(
+    'allow-top-navigation-by-user-activation'
+  )
+  const target = frame.contentWindow
+  if (!target) throw new Error('Expected the public page frame window')
+  const post = vi.spyOn(target, 'postMessage').mockImplementation(() => {})
+  vi.useFakeTimers()
+  fireEvent.load(frame)
+  post.mockClear()
+  act(() => {
+    vi.advanceTimersByTime(2000)
+  })
+  post.mockClear()
+  act(() => {
+    vi.advanceTimersByTime(1000)
+  })
+  expect(post).toHaveBeenCalledWith(
+    { lang: expect.any(String), themeMode: 'light' },
+    '*'
+  )
+  post.mockClear()
+  const ready = (source: Window) =>
+    fireEvent(
+      window,
+      new MessageEvent('message', {
+        source,
+        data: { type: 'newapi:custom-home:ready' },
+      })
+    )
+  ready(window)
+  expect(post).not.toHaveBeenCalled()
+  ready(target)
+  expect(post).toHaveBeenCalledTimes(1)
+  act(() => {
+    vi.advanceTimersByTime(7000)
+  })
+  expect(post).toHaveBeenCalledTimes(1)
+  fireEvent.load(frame)
+  post.mockClear()
+  view.unmount()
+  ready(target)
+  act(() => {
+    vi.advanceTimersByTime(7000)
+  })
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('shows a configured notice once per visit or closes it for the local day', async () => {
+  const user = userEvent.setup()
+  mockedGetHomePageContent.mockResolvedValue({ success: true, data: '# Home' })
+  const visit = renderHome({}, ' Scheduled maintenance ')
+  const dialog = await screen.findByRole('dialog', { name: 'System Notice' })
+  expect(dialog).toHaveTextContent('Scheduled maintenance')
+  expect(useNotificationStore.getState().lastReadNotice).toBe(
+    'Scheduled maintenance'
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(useNotificationStore.getState().isNoticeClosed()).toBe(false)
+  visit.unmount()
+  const next = renderHome({}, 'Scheduled maintenance')
+  await user.click(await screen.findByRole('button', { name: 'Close Today' }))
+  expect(useNotificationStore.getState().isNoticeClosed()).toBe(true)
+  next.unmount()
+  renderHome({}, 'Scheduled maintenance')
+  await screen.findByText('Home', { selector: 'h1' })
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  act(() => {
+    useNotificationStore.getState().setClosedUntilDate('yesterday')
+  })
+  expect(
+    await screen.findByRole('dialog', { name: 'System Notice' })
+  ).toBeInTheDocument()
+})
+
+test('a trusted external homepage gets its own storage inside a restricted frame', async () => {
+  mockedGetHomePageContent.mockResolvedValue({
+    success: true,
+    data: 'https://pages.example/welcome',
+    trusted_origin: 'https://pages.example',
+  })
+  renderHome()
+  const frame = await screen.findByTitle<HTMLIFrameElement>('Custom Home Page')
+  expect(frame.srcdoc).toContain('frame-src https://pages.example')
+})
+
+test.each([
+  [window.location.origin, window.location.origin],
+  ['https://pages.example.invalid/', 'https://pages.example'],
+  ['http://pages.example/', 'http://pages.example'],
+  ['https://admin@pages.example/', 'https://pages.example'],
+])(
+  'keeps %s isolated if the origin does not qualify',
+  async (data, trusted_origin) => {
+    mockedGetHomePageContent.mockResolvedValue({
+      success: true,
+      data,
+      trusted_origin,
+    })
+    renderHome()
+    const frame =
+      await screen.findByTitle<HTMLIFrameElement>('Custom Home Page')
+    expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin')
+    expect(frame.srcdoc).toBeFalsy()
+  }
+)

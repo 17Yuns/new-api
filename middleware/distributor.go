@@ -140,7 +140,10 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if apiErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); apiErr != nil && channel != nil {
+			abortWithOpenAiMessage(c, apiErr.StatusCode, apiErr.Error(), apiErr.GetErrorCode())
+			return
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
@@ -627,6 +630,21 @@ func getTaskOriginModelName(c *gin.Context) string {
 }
 
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	return setupContextForChannel(c, channel, modelName, -1)
+}
+
+// SetupContextForChannelRecovery is restricted to synthetic health checks.
+// It never changes the key statuses or advances the polling cursor.
+func SetupContextForChannelRecovery(c *gin.Context, channel *model.Channel, modelName string, index int) *types.NewAPIError {
+	if !common.GetContextKeyBool(c, constant.ContextKeyIsChannelTest) || !common.AutomaticEnableChannelEnabled ||
+		channel == nil || !channel.ChannelInfo.IsMultiKey || channel.Status == common.ChannelStatusManuallyDisabled || index < 0 ||
+		index >= len(channel.GetKeys()) || channel.ChannelInfo.MultiKeyStatusList[index] != common.ChannelStatusAutoDisabled {
+		return types.NewError(fmt.Errorf("channel key is not eligible for recovery"), types.ErrorCodeChannelNoAvailableKey)
+	}
+	return setupContextForChannel(c, channel, modelName, index)
+}
+
+func setupContextForChannel(c *gin.Context, channel *model.Channel, modelName string, recoveryIndex int) *types.NewAPIError {
 	c.Set("original_model", modelName) // for retry
 	expectedPlugin := c.GetString("expected_task_plugin_key")
 	if channel == nil {
@@ -686,6 +704,9 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
 	otherSettings := channel.GetOtherSettings()
+	if otherSettings.UpstreamModelUpdateCheckEnabled && otherSettings.ModelDiscovery.Action == "pause" && slices.Contains(otherSettings.ModelDiscovery.Paused, modelName) && !common.GetContextKeyBool(c, constant.ContextKeyIsChannelTest) {
+		return types.NewError(errors.New("model paused on this channel"), types.ErrorCodeGetChannelFailed)
+	}
 	// An ordinary request on a task plugin channel runs on the relay routes of
 	// its plugin, pinned for the request like a task relay pins its plugin.
 	var providerPlugin any
@@ -723,9 +744,16 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
-	key, index, newAPIError := channel.GetNextEnabledKey()
-	if newAPIError != nil {
-		return newAPIError
+	var key string
+	index := recoveryIndex
+	if index >= 0 {
+		key = channel.GetKeys()[index]
+	} else {
+		var newAPIError *types.NewAPIError
+		key, index, newAPIError = channel.GetNextEnabledKey()
+		if newAPIError != nil {
+			return newAPIError
+		}
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)

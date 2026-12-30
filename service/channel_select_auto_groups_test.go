@@ -127,3 +127,95 @@ func TestCacheGetRandomSatisfiedChannelUsesTokenAutoGroupsWhenGlobalAutoIsEmpty(
 	assert.Equal(t, "default", selectedGroup)
 	assert.Equal(t, "default", common.GetContextKeyString(ctx, constant.ContextKeyAutoGroup))
 }
+
+func TestSchedulingDoesNotResetBudgetAcrossGroups(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const name = "scheduled-chat"
+	createChannelSelectAutoGroupsChannel(t, db, 8101, "vip", name)
+	createChannelSelectAutoGroupsChannel(t, db, 8102, "default", name)
+	model.InitChannelCache()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+	common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, true)
+	snapshot, err := model.BuildRequestPolicy(map[string]string{"SchedulingPolicies": `[{"name":"a","models":["scheduled-chat"],"attempts":3,"same_channel_retries":1,"switch_codes":"429"}]`})
+	require.NoError(t, err)
+	RequestPolicy(c).snapshot = snapshot
+	r := &RetryParam{Ctx: c, ModelName: name, TokenGroup: "auto"}
+	r.BindSchedule("auto")
+	for i, id := range []int{8101, 8101, 8102} {
+		require.True(t, r.CanAttempt())
+		ch, _, err := CacheGetRandomSatisfiedChannel(r)
+		require.NoError(t, err)
+		require.NotNil(t, ch)
+		assert.Equal(t, id, ch.Id)
+		r.Attempt++
+		decision := r.PlanRetry(ch.Id, []int{500, 429, 500}[i], PolicyDecision{Action: "retry"}, false, false)
+		assert.Equal(t, []string{"same_channel", "switch_channel", "attempt_budget_exhausted"}[i], decision.Reason)
+		r.IncreaseRetry()
+	}
+	assert.False(t, r.CanAttempt())
+	r = &RetryParam{Ctx: c, ModelName: name, TokenGroup: "default", Attempt: 1}
+	r.BindSchedule("default")
+	assert.Equal(t, "stop", r.PlanRetry(8102, 400, PolicyDecision{}, true, true).Action)
+	assert.Equal(t, "retry", r.PlanRetry(8102, 400, PolicyDecision{}, true, false).Action)
+	assert.Equal(t, "stop", r.PlanRetry(8102, 400, PolicyDecision{}, true, false).Action)
+}
+
+func TestScheduledAutoGroupRetryBindsActualGroup(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const name = "scheduled-group-retry"
+	createChannelSelectAutoGroupsChannel(t, db, 8201, "vip", name)
+	createChannelSelectAutoGroupsChannel(t, db, 8202, "default", name)
+	createChannelSelectAutoGroupsChannel(t, db, 8203, "default", name)
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 8203).Update("priority", 10).Error)
+	model.InitChannelCache()
+	snapshot, err := model.BuildRequestPolicy(map[string]string{"SchedulingPolicies": `[
+		{"name":"first","models":["scheduled-group-retry"],"attempts":4,"session_affinity":"prefer"},
+		{"name":"second","overrides":[{"model":"scheduled-group-retry","group":"default"}],"attempts":3,"session_affinity":"strict"}
+	]`})
+	require.NoError(t, err)
+	request := func() *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		c.Request.Header.Set("X-Session-Id", t.Name())
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+		common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, true)
+		RequestPolicy(c).snapshot = snapshot
+		t.Cleanup(func() { common.CleanupBodyStorage(c); ClearCurrentChannelAffinityCache(c) })
+		return c
+	}
+	seed := request()
+	_, found := GetPreferredChannelByAffinity(seed, name, "default")
+	require.False(t, found)
+	RecordChannelAffinity(seed, 8202)
+	c := request()
+	ch, g, selectErr := SelectChannelForRequest(c, name, &RetryParam{Ctx: c, ModelName: name, TokenGroup: "auto"})
+	require.Nil(t, selectErr)
+	require.NotNil(t, ch)
+	assert.Equal(t, 8201, ch.Id)
+	assert.Equal(t, "vip", g)
+	retry := &RetryParam{Ctx: c, ModelName: name, TokenGroup: "auto", Attempt: 1}
+	retry.BindSchedule(g)
+	require.Equal(t, "retry", retry.PlanRetry(ch.Id, 503, PolicyDecision{Action: "retry"}, false, false).Action)
+	retry.IncreaseRetry()
+	ch, g, err = CacheGetRandomSatisfiedChannel(retry)
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Equal(t, "default", g)
+	assert.Equal(t, 8202, ch.Id, "the binding beats the higher priority channel in the second group")
+	retry.BindSchedule(g)
+	retry.Attempt++
+	assert.Equal(t, 1, retry.Remaining())
+	assert.Equal(t, "strict_session", retry.PlanRetry(ch.Id, 503, PolicyDecision{Action: "retry"}, false, false).Reason)
+	c.Set("channel_id", ch.Id)
+	RequestPolicy(c).BeginAttempt(ch, g)
+	MarkRequestPolicySuccess(c, nil)
+	RecordChannelAffinity(c, 8201)
+	_, found = GetPreferredChannelByAffinity(request(), name, "vip")
+	assert.False(t, found)
+	id, found := GetPreferredChannelByAffinity(request(), name, "default")
+	require.True(t, found)
+	assert.Equal(t, 8202, id)
+}

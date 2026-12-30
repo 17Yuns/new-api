@@ -71,9 +71,13 @@ func promotionUsers() *gorm.DB {
 	return DB.Model(&User{}).Select("id, " + commonGroupCol + ", used_quota, request_count, aff_count, status")
 }
 
+// Promotion tracks purchased units before group discounts, including
+// purchases that cannot be represented by the legacy integer amount.
+const purchasedUnitsTotal = "COALESCE(SUM(COALESCE(fractional_units, amount)), 0)"
+
 func successfulTopupAmount(userId int) (float64, error) {
 	var amount float64
-	err := DB.Model(&TopUp{}).Select("COALESCE(SUM(amount), 0)").
+	err := DB.Model(&TopUp{}).Select(purchasedUnitsTotal).
 		Where("user_id = ? AND status = ?", userId, common.TopUpStatusSuccess).
 		Scan(&amount).Error
 	return amount, err
@@ -151,7 +155,7 @@ func EvaluateAllUsersAutoPromotion() (checked int, promoted int, err error) {
 					UserId int
 					Total  float64
 				}
-				if err := DB.Model(&TopUp{}).Select("user_id, COALESCE(SUM(amount), 0) AS total").
+				if err := DB.Model(&TopUp{}).Select("user_id, "+purchasedUnitsTotal+" AS total").
 					Where("user_id IN ? AND status = ?", ids, common.TopUpStatusSuccess).
 					Group("user_id").Scan(&totals).Error; err != nil {
 					return err

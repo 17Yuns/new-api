@@ -1,13 +1,15 @@
 package common
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
@@ -32,6 +34,25 @@ var reservedBillableToolNames = map[string]struct{}{
 // .agents/rules/billing.md).
 const MaxBillableToolCallCount = 10_000
 
+// CountBillableToolCallOnce 对有稳定调用 ID 的上游按本次尝试去重。
+// 无 ID 的同名调用可能有多次。供应商提供的累计次数仍由 SetBillableToolCount 覆盖。
+func (info *RelayInfo) CountBillableToolCallOnce(itemType, name, id string) {
+	if info == nil || name == "" && (itemType == dto.BuildInCallFunctionCall || itemType == dto.BuildInCallToolUse) {
+		return
+	}
+	if id != "" {
+		if info.Generation.toolCalls == nil {
+			info.Generation.toolCalls = make(map[string]struct{})
+		}
+		key := itemType + "\x00" + id
+		if _, seen := info.Generation.toolCalls[key]; seen {
+			return
+		}
+		info.Generation.toolCalls[key] = struct{}{}
+	}
+	info.CountBillableToolCall(itemType, name)
+}
+
 // CountBillableToolCall is the single entry point for per-call tool billing counts.
 // Built-in call types always count; custom function/tool_use names only count when priced.
 func (info *RelayInfo) CountBillableToolCall(itemType string, functionName string) {
@@ -42,7 +63,7 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 
 	switch itemType {
 	case dto.BuildInCallWebSearchCall:
-		info.incrementBillableToolCall(cmp.Or(info.WebSearchBillingKey, resolveWebSearchToolName(info.ResponsesUsageInfo.BuiltInTools)))
+		info.incrementBillableToolCall(info.WebSearchToolKey())
 	case dto.BuildInCallFileSearchCall:
 		info.incrementBillableToolCall(dto.BuildInToolFileSearch)
 	case dto.BuildInCallFunctionCall, dto.BuildInCallToolUse:
@@ -52,11 +73,52 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 		if _, reserved := reservedBillableToolNames[functionName]; reserved || operation_setting.IsBuiltInToolPriceKey(functionName) {
 			return
 		}
+		if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeXai {
+			// These operator-priced names belong to vendor-reported server
+			// tools on xAI only. Leave other channels' custom functions alone.
+			switch functionName {
+			case "x_search", "code_interpreter", "document_search":
+				return
+			}
+		}
 		if operation_setting.GetToolPriceForModel(functionName, info.GetBillingModelName()) <= 0 {
 			return
 		}
 		info.incrementBillableToolCall(functionName)
 	}
+}
+
+// ParseBillableToolCount reads a whole count after JSON syntax validation.
+// rounding a fractional value to zero would erase valid per-item charges.
+func ParseBillableToolCount(value ojson.Result) (int, bool) {
+	if value.Type != ojson.Number {
+		return 0, false
+	}
+	raw := value.Raw
+	number, negative := strings.CutPrefix(raw, "-")
+	var exponent int64
+	if i := strings.IndexAny(number, "eE"); i >= 0 {
+		// ParseInt saturates out-of-range exponents. Never expand them.
+		exponent, _ = strconv.ParseInt(number[i+1:], 10, 32)
+		number = number[:i]
+	}
+	whole, fraction, _ := strings.Cut(number, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return 0, true
+	}
+	significant := strings.TrimRight(digits, "0")
+	zeros := exponent + int64(len(digits)-len(significant)-len(fraction))
+	if negative || zeros < 0 {
+		return 0, false
+	}
+	// Let settlement apply its normal cap and warning.
+	const overflow = MaxBillableToolCallCount + 1
+	if int64(len(significant))+zeros > int64(len(strconv.Itoa(overflow))) {
+		return overflow, true
+	}
+	n, err := strconv.Atoi(significant + strings.Repeat("0", int(zeros)))
+	return min(n, overflow), err == nil
 }
 
 // SetBillableToolCount records an upstream-reported count for one tool-price
@@ -112,14 +174,41 @@ func (info *RelayInfo) ensureBuiltInTools() {
 	}
 }
 
-func resolveWebSearchToolName(tools map[string]*BuildInToolInfo) string {
-	if _, ok := tools[dto.BuildInToolWebSearchPreview]; ok {
+// WebSearchToolKey respects a vendor override and maps dated tool names to
+// their price keys. Preview remains the default for undeclared tools.
+func (info *RelayInfo) WebSearchToolKey() string {
+	if info.WebSearchBillingKey != "" {
+		return info.WebSearchBillingKey
+	}
+	if info.ResponsesUsageInfo == nil {
 		return dto.BuildInToolWebSearchPreview
 	}
-	if _, ok := tools[dto.BuildInToolWebSearch]; ok {
-		return dto.BuildInToolWebSearch
+	key := dto.BuildInToolWebSearchPreview
+	for name := range info.BuiltInTools {
+		if name == dto.BuildInToolWebSearchPreview || strings.HasPrefix(name, "web_search_preview_") {
+			return dto.BuildInToolWebSearchPreview
+		}
+		if name == dto.BuildInToolWebSearch || strings.HasPrefix(name, "web_search_2") {
+			key = dto.BuildInToolWebSearch
+		}
 	}
-	return dto.BuildInToolWebSearchPreview
+	return key
+}
+
+// ShouldCountResponsesWebSearch filters actions before JSON and stream items
+// are deduplicated. Only the OpenAI adaptor selects these two billing keys.
+func (info *RelayInfo) ShouldCountResponsesWebSearch(item *dto.ResponsesOutput) bool {
+	if info == nil || item == nil {
+		return false
+	}
+	switch info.WebSearchBillingKey {
+	case dto.BuildInToolWebSearch, dto.BuildInToolWebSearchPreview:
+		status := strings.TrimSpace(item.Status)
+		action := strings.TrimSpace(ojson.GetBytes(item.Action, "type").String())
+		return (status == "" || strings.EqualFold(status, "completed")) &&
+			(action == "" || strings.EqualFold(action, "search"))
+	}
+	return true
 }
 
 func (info *RelayInfo) incrementBillableToolCall(name string) {

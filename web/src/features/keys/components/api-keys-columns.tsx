@@ -31,7 +31,11 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { API_KEY_STATUS, API_KEY_STATUSES } from '../constants'
+import {
+  API_KEY_STATUS,
+  API_KEY_STATUSES,
+  INLINE_KEY_QUERY_OPTIONS,
+} from '../constants'
 import type { ApiKey } from '../types'
 import { ApiKeyGroupCell } from './api-key-group-cell'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
@@ -70,8 +74,27 @@ const STATUS_PILL_STYLES: Record<number, { pill: string; dot: string }> = {
   },
 }
 
+export function getApiKeyStatuses(key: ApiKey, now: number) {
+  const statuses = new Set([key.status])
+  if (key.expired_time !== -1 && key.expired_time * 1000 <= now) {
+    statuses.add(API_KEY_STATUS.EXPIRED)
+  }
+  if (!key.unlimited_quota && key.remain_quota <= 0) {
+    statuses.add(API_KEY_STATUS.EXHAUSTED)
+  }
+  return [...statuses]
+}
+
+export function getApiKeyDisplayStatus(key: ApiKey, now: number) {
+  const statuses = getApiKeyStatuses(key, now)
+  return (
+    statuses.find((status) => status !== API_KEY_STATUS.ENABLED) ?? key.status
+  )
+}
+
 function useGroupMeta() {
   const { data } = useQuery({
+    ...INLINE_KEY_QUERY_OPTIONS,
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     staleTime: 0,
@@ -80,6 +103,7 @@ function useGroupMeta() {
       const ratios: Record<string, number | string> = {}
       const icons: Record<string, string> = {}
       for (const [group, info] of Object.entries(res.data)) {
+        if (!info) continue
         if (typeof info.ratio === 'number' || typeof info.ratio === 'string') {
           ratios[group] = info.ratio
         }
@@ -135,7 +159,8 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         accessorKey: 'name',
         header: t('Name'),
         cell: ({ row }) => {
-          const isActive = row.original.status === API_KEY_STATUS.ENABLED
+          const isActive =
+            getApiKeyDisplayStatus(row.original, now) === API_KEY_STATUS.ENABLED
           return (
             <div className='flex min-w-0 items-center gap-2.5'>
               <span
@@ -162,7 +187,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
         accessorKey: 'status',
         header: t('Status'),
         cell: ({ row }) => {
-          const statusValue = row.getValue('status') as number
+          const statusValue = getApiKeyDisplayStatus(row.original, now)
           const statusConfig = API_KEY_STATUSES[statusValue]
           if (!statusConfig) return null
           const style =
@@ -183,7 +208,11 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
             </span>
           )
         },
-        filterFn: (row, id, value) => value.includes(String(row.getValue(id))),
+        getUniqueValues: (key) => getApiKeyStatuses(key, now),
+        filterFn: (row, _id, value) =>
+          getApiKeyStatuses(row.original, now).some((status) =>
+            value.includes(String(status))
+          ),
         size: 105,
         meta: { mobileBadge: true },
       },

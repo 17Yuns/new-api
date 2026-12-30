@@ -3,17 +3,18 @@ package service
 import (
 	"hash/fnv"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -38,11 +39,11 @@ var (
 
 	channelAffinityUsageCacheStatsOnce  sync.Once
 	channelAffinityUsageCacheStatsCache *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
-
-	channelAffinityRegexCache sync.Map // map[string]*regexp.Regexp
 )
 
 type channelAffinityMeta struct {
+	SecondaryKey   string
+	SecondaryTTL   int
 	CacheKey       string
 	TTLSeconds     int
 	RuleName       string
@@ -246,30 +247,6 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 		return 0, common.NewMessage("Network connection failed or server not responding")
 	}
 	return deleted, nil
-}
-
-func matchAnyRegexCached(patterns []string, s string) bool {
-	if len(patterns) == 0 || s == "" {
-		return false
-	}
-	for _, pattern := range patterns {
-		if pattern == "" {
-			continue
-		}
-		re, ok := channelAffinityRegexCache.Load(pattern)
-		if !ok {
-			compiled, err := regexp.Compile(pattern)
-			if err != nil {
-				continue
-			}
-			re = compiled
-			channelAffinityRegexCache.Store(pattern, re)
-		}
-		if re.(*regexp.Regexp).MatchString(s) {
-			return true
-		}
-	}
-	return false
 }
 
 func matchAnyIncludeFold(patterns []string, s string) bool {
@@ -548,87 +525,169 @@ func ApplyChannelAffinityOverrideTemplate(c *gin.Context, paramOverride map[stri
 	return mergedParam, true
 }
 
+type affinityMatch struct {
+	meta         channelAffinityMeta
+	mode, source string
+}
+
+// A policy can select a session and a cache key independently. Keep the
+// first matching selector of each kind and the original request template.
+// Without overrides the legacy first matching rule remains authoritative.
 func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup string) (int, bool) {
 	setting := operation_setting.GetChannelAffinitySetting()
 	state := RequestPolicy(c)
-	if setting == nil || !setting.Enabled {
+	schedule := state.Schedule(modelName, usingGroup)
+	if state.RuleName != "" {
+		state.SessionMode, state.SessionModeSource, state.RuleName = "", "", ""
+		c.Set(ginKeyChannelAffinityMeta, nil)
+		c.Set(ginKeyChannelAffinityCacheKey, "")
+		c.Set(ginKeyChannelAffinitySkipRetry, nil)
+		c.Set(ginKeyChannelAffinityLogInfo, nil)
+	}
+	var rules []operation_setting.ChannelAffinityRule
+	if setting.Enabled {
+		rules = setting.Rules
+	}
+	independent := schedule != nil && (schedule.SessionAffinity != "" && schedule.SessionAffinity != "inherit" ||
+		schedule.CacheAffinity != "" && schedule.CacheAffinity != "inherit")
+	globalRules := len(rules)
+	if independent {
+		rules = slices.Clone(rules)
+		if schedule.SessionAffinity == "prefer" || schedule.SessionAffinity == "strict" {
+			rules = append(rules, operation_setting.ChannelAffinityRule{
+				Name: "session", KeySources: []operation_setting.ChannelAffinityKeySource{
+					{Type: "request_header", Key: "Session_id"}, {Type: "request_header", Key: "Session-Id"},
+					{Type: "request_header", Key: "X-Session-Id"}, {Type: "request_header", Key: "Thread_id"},
+					{Type: "request_header", Key: "Thread-Id"}, {Type: "gjson", Path: "metadata.user_id"},
+					{Type: "gjson", Path: "conversation.id"},
+				},
+			})
+		}
+		if schedule.CacheAffinity == "prefer" || schedule.CacheAffinity == "strict" {
+			rules = append(rules, operation_setting.ChannelAffinityRule{
+				Name: "cache", KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "gjson", Path: "prompt_cache_key"}},
+			})
+		}
+	}
+	if len(rules) == 0 || c == nil || c.Request == nil {
 		return 0, false
 	}
-	path := ""
-	if c != nil && c.Request != nil && c.Request.URL != nil {
-		path = c.Request.URL.Path
-	}
-	userAgent := ""
-	if c != nil && c.Request != nil {
-		userAgent = c.Request.UserAgent()
-	}
-
-	for _, rule := range setting.Rules {
-		if !matchAnyRegexCached(rule.ModelRegex, modelName) {
+	path, userAgent := c.Request.URL.Path, c.Request.UserAgent()
+	var session, cacheKey *affinityMatch
+	var template map[string]any
+	for i, rule := range rules {
+		if session != nil && cacheKey != nil {
+			break
+		}
+		if i < globalRules && !match.Regex.Any(modelName, rule.ModelRegex) {
 			continue
 		}
-		if len(rule.PathRegex) > 0 && !matchAnyRegexCached(rule.PathRegex, path) {
+		if len(rule.PathRegex) > 0 && !match.Regex.Any(path, rule.PathRegex) {
 			continue
 		}
 		if len(rule.UserAgentInclude) > 0 && !matchAnyIncludeFold(rule.UserAgentInclude, userAgent) {
 			continue
 		}
-		var affinityValue string
-		var usedSource operation_setting.ChannelAffinityKeySource
 		for _, src := range rule.KeySources {
-			affinityValue = extractChannelAffinityValue(c, src)
-			if affinityValue != "" {
-				usedSource = src
+			target, kind := &session, "session"
+			if src.Type == "gjson" && src.Path == "prompt_cache_key" {
+				target, kind = &cacheKey, "cache"
+			}
+			if *target != nil {
+				continue
+			}
+			value := extractChannelAffinityValue(c, src)
+			if value == "" {
+				continue
+			}
+			if rule.ValueRegex != "" && !match.Regex.Match(value, rule.ValueRegex) {
+				break
+			}
+			if session == nil && cacheKey == nil {
+				template = cloneStringAnyMap(rule.ParamOverrideTemplate)
+			}
+			mode, source := EffectiveSessionMode(setting, rule)
+			keyRule := rule
+			if schedule != nil {
+				override := schedule.SessionAffinity
+				if kind == "cache" {
+					override = schedule.CacheAffinity
+				}
+				if override != "" && override != "inherit" {
+					mode, source = override, "scheduling_policy"
+					keyRule.IncludeUsingGroup, keyRule.IncludeRuleName, keyRule.IncludeModelName = true, true, true
+					keyRule.Name = schedule.Name + "/" + rule.Name
+					// Isolate accounts and distinguish equal cache and session values.
+					value = common.Sha1([]byte(strconv.Itoa(c.GetInt("id")) + "\x00" + kind + "\x00" + value))
+				}
+				if schedule.TTLSeconds > 0 {
+					keyRule.TTLSeconds = schedule.TTLSeconds
+				}
+			}
+			if keyRule.TTLSeconds <= 0 {
+				keyRule.TTLSeconds = setting.DefaultTTLSeconds
+			}
+			*target = &affinityMatch{mode: mode, source: source, meta: channelAffinityMeta{
+				CacheKey:   channelAffinityCacheNamespace + ":" + buildChannelAffinityCacheKeySuffix(keyRule, modelName, usingGroup, value),
+				TTLSeconds: keyRule.TTLSeconds, RuleName: keyRule.Name, SkipRetry: mode == "strict",
+				ParamTemplate: template, KeySourceType: strings.TrimSpace(src.Type), KeySourceKey: strings.TrimSpace(src.Key),
+				KeySourcePath: strings.TrimSpace(src.Path), KeyHint: buildChannelAffinityKeyHint(value),
+				KeyFingerprint: affinityFingerprint(value), UsingGroup: usingGroup, ModelName: modelName, RequestPath: path,
+			}}
+			if !independent {
 				break
 			}
 		}
-		if affinityValue == "" {
-			continue
+		if !independent && (session != nil || cacheKey != nil) {
+			break
 		}
-		if rule.ValueRegex != "" && !matchAnyRegexCached([]string{rule.ValueRegex}, affinityValue) {
-			continue
-		}
-
-		ttlSeconds := rule.TTLSeconds
-		if ttlSeconds <= 0 {
-			ttlSeconds = setting.DefaultTTLSeconds
-		}
-		cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, usingGroup, affinityValue)
-		cacheKeyFull := channelAffinityCacheNamespace + ":" + cacheKeySuffix
-		state.SessionMode, state.SessionModeSource = EffectiveSessionMode(setting, rule)
-		state.RuleName = rule.Name
-		setChannelAffinityContext(c, channelAffinityMeta{
-			CacheKey:       cacheKeyFull,
-			TTLSeconds:     ttlSeconds,
-			RuleName:       rule.Name,
-			SkipRetry:      state.SessionMode == "strict",
-			ParamTemplate:  cloneStringAnyMap(rule.ParamOverrideTemplate),
-			KeySourceType:  strings.TrimSpace(usedSource.Type),
-			KeySourceKey:   strings.TrimSpace(usedSource.Key),
-			KeySourcePath:  strings.TrimSpace(usedSource.Path),
-			KeyHint:        buildChannelAffinityKeyHint(affinityValue),
-			KeyFingerprint: affinityFingerprint(affinityValue),
-			UsingGroup:     usingGroup,
-			ModelName:      modelName,
-			RequestPath:    path,
-		})
-
-		state.AddEvent(PolicyEvent{Decision: PolicyDecision{Action: "match", Reason: "session_rule_matched", Source: "session_rule"}})
-		if state.SessionMode == "off" {
-			return 0, false
-		}
-		cache := getChannelAffinityCache()
-		channelID, found, err := cache.Get(cacheKeySuffix)
-		if err != nil {
-			common.SysError(common.LogText("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
-			return 0, false
-		}
-		if found {
-			return channelID, true
-		}
+	}
+	primary, secondary := session, cacheKey
+	if primary == nil || secondary != nil && (primary.mode == "off" || primary.mode != "strict" && secondary.mode == "strict") {
+		primary, secondary = secondary, primary
+	}
+	if primary == nil {
 		return 0, false
 	}
-	return 0, false
+	if secondary != nil && secondary.mode == "off" {
+		secondary = nil
+	}
+	var channelID int
+	var found bool
+	if primary.mode != "off" {
+		cache := getChannelAffinityCache()
+		var err error
+		channelID, found, err = cache.Get(primary.meta.CacheKey)
+		if err != nil {
+			common.SysError(common.LogText("channel affinity cache get failed: err=%v", err))
+		}
+		if secondary != nil {
+			// Never overwrite another strict binding merely because both keys
+			// were sent on one request. A missing key can learn on success.
+			if !found || secondary.mode == "strict" {
+				other, hit, err := cache.Get(secondary.meta.CacheKey)
+				if err != nil {
+					common.SysError(common.LogText("channel affinity cache get failed: err=%v", err))
+				} else if hit && !found {
+					channelID, found = other, true
+					primary, secondary = secondary, primary
+				} else if hit && other != channelID {
+					secondary = nil
+				}
+			}
+			if secondary != nil {
+				primary.meta.SecondaryKey = secondary.meta.CacheKey
+				primary.meta.SecondaryTTL = secondary.meta.TTLSeconds
+				if secondary.mode == "strict" {
+					primary.mode, primary.source, primary.meta.SkipRetry = secondary.mode, secondary.source, true
+				}
+			}
+		}
+	}
+	state.SessionMode, state.SessionModeSource, state.RuleName = primary.mode, primary.source, primary.meta.RuleName
+	setChannelAffinityContext(c, primary.meta)
+	state.AddEvent(PolicyEvent{Group: usingGroup, Decision: PolicyDecision{Action: "match", Reason: "session_rule_matched", Source: "session_rule"}})
+	return channelID, found
 }
 
 func ShouldSkipRetryAfterChannelAffinityFailure(c *gin.Context) bool {
@@ -728,34 +787,42 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, other *model.LogOther) {
 }
 
 func RecordChannelAffinity(c *gin.Context, channelID int) {
-	if channelID <= 0 {
+	if channelID <= 0 || c == nil {
+		return
+	}
+	meta, ok := getChannelAffinityMeta(c)
+	if !ok || meta.CacheKey == "" {
+		return
+	}
+	// A heartbeat may have committed HTTP 200 before an upstream failure.
+	// Handlers without a relay attempt keep their existing HTTP semantics.
+	state := RequestPolicy(c)
+	if state.SessionMode == "off" || state.FinalLogged || (state.Attempts > 0 || state.OutcomeRecorded) && !state.Successful {
 		return
 	}
 	setting := operation_setting.GetChannelAffinitySetting()
-	if RequestPolicy(c).SessionMode == "off" {
+	if setting == nil || (!setting.Enabled && state.SessionModeSource != "scheduling_policy") {
 		return
 	}
-	if setting == nil || !setting.Enabled {
-		return
-	}
-	if setting.SwitchOnSuccess && c != nil {
+	if setting.SwitchOnSuccess || state.SessionModeSource == "scheduling_policy" || meta.SecondaryKey != "" {
 		if successChannelID := c.GetInt("channel_id"); successChannelID > 0 {
 			channelID = successChannelID
 		}
 	}
-	cacheKey, ttlSeconds, ok := getChannelAffinityContext(c)
-	if !ok {
-		return
-	}
-	if ttlSeconds <= 0 {
-		ttlSeconds = setting.DefaultTTLSeconds
-	}
-	if ttlSeconds <= 0 {
-		ttlSeconds = 3600
-	}
 	cache := getChannelAffinityCache()
-	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
-		common.SysError(common.LogText("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
+	for key, ttl := range map[string]int{meta.CacheKey: meta.TTLSeconds, meta.SecondaryKey: meta.SecondaryTTL} {
+		if key == "" {
+			continue
+		}
+		if ttl <= 0 {
+			ttl = setting.DefaultTTLSeconds
+		}
+		if ttl <= 0 {
+			ttl = 3600
+		}
+		if err := cache.SetWithTTL(key, channelID, time.Duration(ttl)*time.Second); err != nil {
+			common.SysError(common.LogText("channel affinity cache set failed: err=%v", err))
+		}
 	}
 }
 

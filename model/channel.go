@@ -26,6 +26,9 @@ import (
 )
 
 type Channel struct {
+	// Only the dedicated balance settings endpoint writes this encrypted column.
+	MiniMaxMonitor string `json:"-" gorm:"->;column:minimax_monitor;type:text"`
+
 	Id                 int     `json:"id"`
 	Type               int     `json:"type" gorm:"default:0"`
 	Key                string  `json:"key" gorm:"not null"`
@@ -42,7 +45,7 @@ type Channel struct {
 	Balance            float64 `json:"balance"` // in USD
 	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
 	Models             string  `json:"models"`
-	Group              string  `json:"group" gorm:"type:varchar(64);default:'default'"`
+	Group              string  `json:"group" gorm:"type:varchar(2048);default:'default'"`
 	UsedQuota          int64   `json:"used_quota" gorm:"bigint;default:0"`
 	ModelMapping       *string `json:"model_mapping" gorm:"type:text"`
 	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
@@ -313,6 +316,55 @@ func (channel *Channel) GetModels() []string {
 	return strings.Split(strings.Trim(channel.Models, ","), ",")
 }
 
+// RoutableModels leaves the configured list intact for discovery, so a
+// successful later poll can restore only the models paused by this channel.
+func (channel *Channel) RoutableModels() []string {
+	models := channel.GetModels()
+	if !strings.Contains(channel.OtherSettings, `"paused"`) {
+		return models
+	}
+	var settings dto.ChannelOtherSettings
+	if common.UnmarshalJsonStr(channel.OtherSettings, &settings) != nil {
+		return models
+	}
+	policy := settings.ModelDiscovery
+	if !settings.UpstreamModelUpdateCheckEnabled || policy.Action != "pause" || len(policy.Paused) == 0 {
+		return models
+	}
+	paused := make(map[string]bool, len(policy.Paused))
+	for _, name := range policy.Paused {
+		paused[name] = true
+	}
+	return slices.DeleteFunc(models, func(name string) bool { return paused[name] })
+}
+
+// PersistModelDiscovery rejects stale results after an operator edit. Apply
+// the channel and route changes together, without locking during the fetch.
+func (channel *Channel) PersistModelDiscovery(previousModels, previousSettings string, routesChanged bool) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, channel.Id).Error; err != nil {
+			return err
+		}
+		if current.Models != previousModels || current.OtherSettings != previousSettings || current.Status != channel.Status ||
+			current.GetModelMapping() != channel.GetModelMapping() || current.GetBaseURL() != channel.GetBaseURL() || current.Type != channel.Type || current.Key != channel.Key {
+			return errors.New("Channel changed during model discovery. Check again.")
+		}
+		updates := map[string]any{"settings": channel.OtherSettings}
+		if routesChanged {
+			updates["models"] = channel.Models
+		}
+		if err := tx.Model(&current).Updates(updates).Error; err != nil {
+			return err
+		}
+		if !routesChanged {
+			return nil
+		}
+		current.OtherSettings, current.Models = channel.OtherSettings, channel.Models
+		return current.UpdateAbilities(tx)
+	})
+}
+
 func (channel *Channel) GetGroups() []string {
 	if channel.Group == "" {
 		return []string{}
@@ -446,37 +498,15 @@ func GetChannelsByTag(tag string, idSort bool, selectAll bool, sortOptions ...Ch
 	return channels, err
 }
 
-func SearchChannels(keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
-	var channels []*Channel
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
+func ApplyChannelSearchFilter(query *gorm.DB, keyword, model string, tagMode bool) *gorm.DB {
+	condition := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR base_url LIKE ?) AND models LIKE ?"
+	pattern := "%" + keyword + "%"
+	matches := query.Session(&gorm.Session{}).Where(condition, common.String2Int(keyword), pattern, keyword, pattern, "%"+model+"%")
+	if !tagMode {
+		return matches
 	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
-	order := resolveChannelSortOptions(idSort, sortOptions)
-
-	// 构造基础查询
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	// 执行查询
-	err := order.Apply(baseQuery).Find(&channels).Error
-	if err != nil {
-		return nil, err
-	}
-	return channels, nil
+	// A keyword or model match selects the tag, including its other channels in this group.
+	return query.Where("tag IN (?)", matches.Select("tag").Where("tag != ''"))
 }
 
 // GetChannelById loads a channel directly from the database, bypassing the
@@ -866,6 +896,66 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 	return false
 }
 
+// RecoverAutoDisabledKeys applies successful health probes to the current row.
+// A probe may finish after an administrator has changed the keys or status.
+func RecoverAutoDisabledKeys(snapshot *Channel, passed []int) (bool, error) {
+	if len(passed) == 0 || !snapshot.ChannelInfo.IsMultiKey || snapshot.Status == common.ChannelStatusManuallyDisabled {
+		return false, nil
+	}
+	lock := GetChannelPollingLock(snapshot.Id)
+	lock.Lock()
+	defer lock.Unlock()
+	changed := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var stored Channel
+		if err := lockForUpdate(tx).First(&stored, snapshot.Id).Error; err != nil {
+			return err
+		}
+		if !stored.ChannelInfo.IsMultiKey || stored.Status == common.ChannelStatusManuallyDisabled ||
+			stored.Key != snapshot.Key || stored.Type != snapshot.Type || stored.GetBaseURL() != snapshot.GetBaseURL() {
+			return nil
+		}
+		keys := stored.GetKeys()
+		for _, index := range passed {
+			if index < 0 || index >= len(keys) ||
+				snapshot.ChannelInfo.MultiKeyStatusList[index] != common.ChannelStatusAutoDisabled ||
+				stored.ChannelInfo.MultiKeyStatusList[index] != common.ChannelStatusAutoDisabled ||
+				stored.ChannelInfo.MultiKeyDisabledTime[index] != snapshot.ChannelInfo.MultiKeyDisabledTime[index] ||
+				stored.ChannelInfo.MultiKeyDisabledReason[index] != snapshot.ChannelInfo.MultiKeyDisabledReason[index] {
+				continue
+			}
+			delete(stored.ChannelInfo.MultiKeyStatusList, index)
+			delete(stored.ChannelInfo.MultiKeyDisabledTime, index)
+			delete(stored.ChannelInfo.MultiKeyDisabledReason, index)
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		updates := map[string]any{"channel_info": stored.ChannelInfo}
+		info := stored.GetOtherInfo()
+		if stored.Status == common.ChannelStatusAutoDisabled && info["status_reason"] == ChannelStatusReasonAllKeysDisabled {
+			info["status_reason"] = ""
+			info["status_time"] = common.GetTimestamp()
+			stored.SetOtherInfo(info)
+			updates["status"] = common.ChannelStatusEnabled
+			updates["other_info"] = stored.OtherInfo
+			if err := tx.Model(&Ability{}).Where("channel_id = ?", stored.Id).Update("enabled", true).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Model(&stored).Updates(updates).Error
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	// Rebuild the route index too. A fully disabled channel had been removed.
+	if common.MemoryCacheEnabled {
+		InitChannelCache()
+	}
+	return true, nil
+}
+
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) (changed bool) {
 	// A status set by hand names no key and is never an automatic disable; it
 	// reaches every node within seconds. An automatic change, a disable after a
@@ -1082,14 +1172,13 @@ func UpdateChannelUsedQuota(id int, quota int) {
 		addNewRecord(BatchUpdateTypeChannelUsedQuota, id, quota)
 		return
 	}
-	updateChannelUsedQuota(id, quota)
-}
-
-func updateChannelUsedQuota(id int, quota int) {
-	err := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
-	if err != nil {
+	if err := updateChannelUsedQuota(DB, id, quota); err != nil {
 		common.SysLog(common.LogText("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
 	}
+}
+
+func updateChannelUsedQuota(db *gorm.DB, id, quota int) error {
+	return db.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
@@ -1121,50 +1210,6 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 	return tags, err
 }
 
-func SearchTags(keyword string, group string, model string, idSort bool) ([]*string, error) {
-	var tags []*string
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
-	order := "priority desc"
-	if idSort {
-		order = "id desc"
-	}
-
-	// 构造基础查询
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	subQuery := baseQuery.
-		Select("tag").
-		Where("tag != ''").
-		Order(order)
-
-	err := DB.Table("(?) as sub", subQuery).
-		Select("DISTINCT tag").
-		Find(&tags).Error
-
-	if err != nil {
-		return nil, err
-	}
-
-	return tags, nil
-}
-
 func (channel *Channel) ValidateSettings() error {
 	channelParams := &dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
@@ -1176,6 +1221,17 @@ func (channel *Channel) ValidateSettings() error {
 	if _, err := common.ParseProxyURLStrict(channelParams.Proxy); err != nil {
 		return fmt.Errorf("invalid channel proxy: %w", err)
 	}
+	switch channelParams.ClaudeRefusalBilling {
+	case "", "normal", "official", "platform":
+	default:
+		return fmt.Errorf("invalid claude_refusal_billing")
+	}
+	if channelParams.ConcurrencyLimit < 0 {
+		return fmt.Errorf("invalid concurrency_limit")
+	}
+	if err := channelParams.VideoDelivery.Validate(); err != nil {
+		return err
+	}
 	if err := channelParams.ValidateHTTPTransport(); err != nil {
 		return err
 	}
@@ -1185,6 +1241,20 @@ func (channel *Channel) ValidateSettings() error {
 		if err != nil {
 			return err
 		}
+	}
+	policy := channelOtherSettings.ModelDiscovery
+	if policy.IntervalMinutes < 0 || policy.IntervalMinutes > int64((1<<63-1)/time.Minute) ||
+		policy.Consecutive < 0 || policy.MaxMissingPercent < 0 || policy.MaxMissingPercent > 100 {
+		return errors.New("invalid model discovery limits")
+	}
+	switch policy.Action {
+	case "", "manual":
+	case "remove", "pause":
+		if policy.Consecutive == 0 || policy.MaxMissingPercent == 0 {
+			return errors.New("automatic model discovery requires confirmation count and missing percentage")
+		}
+	default:
+		return errors.New("invalid model discovery action")
 	}
 	if err := channelOtherSettings.ValidateToolLossPolicy(); err != nil {
 		return err

@@ -27,7 +27,7 @@ import { quotaUnitsToDollars } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 
 import { DEFAULT_GROUP } from '../constants'
-import { type UserFormData, type User } from '../types'
+import type { UserFormData, User } from '../types'
 
 // ============================================================================
 // Form Schema
@@ -80,6 +80,7 @@ export function transformFormDataToPayload(
     username: data.username,
     display_name: data.display_name || data.username,
     password: data.password || undefined,
+    group: data.group,
   }
 
   const role = userId === undefined ? data.role || 1 : (data.role ?? 0)
@@ -94,12 +95,10 @@ export function transformFormDataToPayload(
     )
   }
 
-  // For create: only send required fields
   if (userId === undefined) {
     payload.role = role
   } else {
     // For update: quota is adjusted atomically via /api/user/manage, not sent here
-    payload.group = data.group
     payload.remark = data.remark || undefined
     payload.id = userId
   }

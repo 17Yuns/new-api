@@ -16,6 +16,7 @@ type ClaudeMetadata struct {
 }
 
 type ClaudeMediaMessage struct {
+	Title        string               `json:"title,omitempty"`
 	Type         string               `json:"type,omitempty"`
 	Text         *string              `json:"text,omitempty"`
 	Model        string               `json:"model,omitempty"`
@@ -55,6 +56,23 @@ func (c *ClaudeMediaMessage) SetText(s string) {
 }
 
 func (c *ClaudeMediaMessage) GetText() string {
+	if c.Type == "search_result" {
+		// Chat and Responses have no native Claude search result block.
+		// Keep its attribution with the retrieved text, never as a file URL.
+		lines := []string{}
+		if c.Title != "" {
+			lines = append(lines, c.Title)
+		}
+		if c.Source != nil && c.Source.Label != nil {
+			lines = append(lines, *c.Source.Label)
+		}
+		for _, part := range c.ParseMediaContent() {
+			if part.Type == "text" && part.Text != nil {
+				lines = append(lines, *part.Text)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
 	if c.Text == nil {
 		return ""
 	}
@@ -126,11 +144,40 @@ func (m *ClaudeMediaMessage) ToFileSource() types.FileSource {
 	return types.NewFileSourceFromData(data, m.Source.MediaType)
 }
 
+// Search results identify a source with a string. Images and documents
+// carry structured sources. Preserve that distinction on a round trip.
+func (s *ClaudeMessageSource) UnmarshalJSON(data []byte) error {
+	if kitutil.GetJsonType(data) == "string" {
+		var label string
+		if err := kitutil.Unmarshal(data, &label); err != nil {
+			return err
+		}
+		*s = ClaudeMessageSource{Label: &label}
+		return nil
+	}
+	type source ClaudeMessageSource
+	var value source
+	if err := kitutil.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*s = ClaudeMessageSource(value)
+	return nil
+}
+
+func (s ClaudeMessageSource) MarshalJSON() ([]byte, error) {
+	if s.Label != nil {
+		return kitutil.Marshal(*s.Label)
+	}
+	type source ClaudeMessageSource
+	return kitutil.Marshal(source(s))
+}
+
 type ClaudeMessageSource struct {
-	Type      string `json:"type"`
-	MediaType string `json:"media_type,omitempty"`
-	Data      any    `json:"data,omitempty"`
-	Url       string `json:"url,omitempty"`
+	Label     *string `json:"-"`
+	Type      string  `json:"type"`
+	MediaType string  `json:"media_type,omitempty"`
+	Data      any     `json:"data,omitempty"`
+	Url       string  `json:"url,omitempty"`
 }
 
 type ClaudeMessage struct {
@@ -188,10 +235,11 @@ func (c *ClaudeMessage) ParseContent() ([]ClaudeMediaMessage, error) {
 }
 
 type Tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema"`
-	Strict      *bool           `json:"strict,omitempty"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"input_schema"`
+	Strict       *bool           `json:"strict,omitempty"`
+	CacheControl json.RawMessage `json:"cache_control,omitempty"`
 }
 
 type InputSchema struct {
@@ -251,6 +299,9 @@ type ClaudeRequest struct {
 	Thinking          *Thinking       `json:"thinking,omitempty"`
 	McpServers        json.RawMessage `json:"mcp_servers,omitempty"`
 	Metadata          json.RawMessage `json:"metadata,omitempty"`
+	// Input-only hint for an opt-in OpenAI conversion. Native Messages
+	// requests must never acquire this extension on re-encoding.
+	PromptCacheKey *string `json:"-"`
 	// vLLM Messages extension; forwarded verbatim when present.
 	ChatTemplateKwargs json.RawMessage `json:"chat_template_kwargs,omitempty"`
 	// Speed specifies the Claude inference speed mode.
@@ -268,12 +319,19 @@ func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 	type requestFields ClaudeRequest
 	var fields struct {
 		requestFields
-		Tools json.RawMessage `json:"tools,omitempty"`
+		Tools          json.RawMessage `json:"tools,omitempty"`
+		PromptCacheKey json.RawMessage `json:"prompt_cache_key,omitempty"`
 	}
 	if err := kitutil.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 	*c = ClaudeRequest(fields.requestFields)
+	if kitutil.GetJsonType(fields.PromptCacheKey) == "string" {
+		var key string
+		if err := kitutil.Unmarshal(fields.PromptCacheKey, &key); err == nil {
+			c.PromptCacheKey = &key
+		}
+	}
 	if len(fields.Tools) > 0 && kitutil.GetJsonType(fields.Tools) != "null" {
 		c.Tools = fields.Tools
 	}
@@ -338,7 +396,7 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		content, _ := message.ParseContent()
 		for _, media := range content {
 			switch media.Type {
-			case "text":
+			case "text", "search_result":
 				texts = append(texts, media.GetText())
 			case "image":
 				if source := media.ToFileSource(); source != nil {
@@ -369,7 +427,7 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 							fileType = types.FileTypeImage
 						}
 						fileMeta = append(fileMeta, &types.FileMeta{FileType: fileType, Source: source})
-					} else if part.Type == "text" {
+					} else if part.Type == "text" || part.Type == "search_result" {
 						texts = append(texts, part.GetText())
 					} else {
 						b, _ := kitutil.Marshal(part)

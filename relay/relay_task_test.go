@@ -2,11 +2,13 @@ package relay
 
 import (
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -777,6 +779,7 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 				assert.Equal(t, tc.wantCode, taskErr.Code)
 				assert.Equal(t, tc.status, taskErr.StatusCode)
 				assert.Contains(t, taskErr.Message, "upstream body")
+				assert.Nil(t, taskErr.Upstream)
 				assert.Nil(t, result)
 				return
 			}
@@ -786,6 +789,47 @@ export function parseTaskResult() { return {status:"SUCCESS"}; }
 			assert.JSONEq(t, `{"status":`+strconv.Itoa(tc.status)+`}`, string(result.TaskData))
 		})
 	}
+}
+
+func TestStructuredTaskUpstreamError(t *testing.T) {
+	const date = "Sun, 06 Nov 1994 08:49:37 GMT"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		header []string
+		code   any
+		retry  string
+	}{
+		{"integer", 400, `{"code": 2101 ,"message":"private"}`, []string{"005"}, int32(2101), "5"},
+		{"negative integer", 422, `{"code":-1}`, nil, int32(-1), ""},
+		{"zero", 422, `{"error":{"code":0}}`, []string{date}, int32(0), date},
+		{"public name", 400, `{"error":{"code":"invalid_value"}}`, []string{"0"}, "invalid_value", "0"},
+		{"private name", 400, `{"code":"credential123"}`, []string{"-1"}, nil, ""},
+		{"fraction", 400, `{"code":1.00000000000000001}`, []string{"+3"}, nil, ""},
+		{"overflow", 422, `{"code":2147483648}`, []string{"4294967296"}, nil, ""},
+		{"exact key", 400, `{"Code":7}`, []string{"1", "2"}, nil, ""},
+		{"invalid", 400, `{"code":1} trailing`, []string{"secret"}, nil, ""},
+		{"object", 400, `{"code":{"secret":"private"}}`, nil, nil, ""},
+		{"null", 400, `{"code":null}`, nil, nil, ""},
+		{"auth", 401, `{"code":1}`, nil, nil, ""},
+		{"forbidden", 403, `{"code":2}`, nil, nil, ""},
+		{"server", 503, `{"code":3}`, []string{"5"}, nil, "5"},
+		{"oversize", 400, `{"code":7}` + strings.Repeat(" ", pluginruntime.MaxRejectedBodyBytes), []string{"2"}, nil, "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReader(tc.body)
+			resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": tc.header}, Body: io.NopCloser(body)}
+			got := structuredTaskUpstreamError(resp)
+			assert.Equal(t, &dto.TaskUpstreamError{Status: tc.status, Code: tc.code, RetryAfter: tc.retry}, got)
+			assert.LessOrEqual(t, len(tc.body)-body.Len(), pluginruntime.MaxRejectedBodyBytes+1)
+		})
+	}
+	broken := io.MultiReader(strings.NewReader(`{"code":7}`), iotest.ErrReader(io.ErrUnexpectedEOF))
+	got := structuredTaskUpstreamError(&http.Response{StatusCode: 400, Body: io.NopCloser(broken)})
+	assert.Equal(t, &dto.TaskUpstreamError{Status: 400}, got)
+	assert.Equal(t, &dto.TaskUpstreamError{Status: 400}, structuredTaskUpstreamError(&http.Response{StatusCode: 400}))
+	assert.Nil(t, structuredTaskUpstreamError(nil))
 }
 
 // A retry prices the plugin it lands on from scratch and holds that price
@@ -883,6 +927,77 @@ export function extractUsage() { return {seconds:2}; }
 			}
 			require.NotNil(t, info.TieredBillingSnapshot)
 			assert.Equal(t, tc.expressions["retry-b::declared-model"], info.TieredBillingSnapshot.ExprString)
+		})
+	}
+}
+
+func TestLegacyVideoSubmissionResolvesDoubaoUsageExpression(t *testing.T) {
+	service.InitHttpClient()
+	saveBillingConfig(t)
+	const name = "doubao-seedance-2-0-260128"
+	expressions, err := common.Marshal(map[string]string{name: `tier("video", u("tokens") * 0.00007)`})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"doubao-seedance-2-0-260128":"tiered_expr"}`,
+		"billing_setting.billing_expr": string(expressions),
+	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"video-1"}`))
+	}))
+	defer server.Close()
+	c, info := newTaskSubmitContext(t, name, "")
+	c.Request.URL.Path = "/v1/video/generations"
+	c.Set("channel_type", constant.ChannelTypeDoubaoVideo)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+	c.Set("group", "default")
+	c.Set("task_request", map[string]any{"model": name, "prompt": "a pond", "seconds": "5", "size": "480p"})
+	info.UserGroup, info.UsingGroup, info.OriginModelName = "default", "default", name
+	info.Billing = &imageReservation{limit: 1 << 30}
+	result, taskErr := RelayTaskSubmit(c, info)
+	require.Nil(t, taskErr)
+	require.NotNil(t, result)
+	require.NotNil(t, info.TieredBillingSnapshot)
+	assert.True(t, info.TieredBillingSnapshot.TaskUsageBilling)
+	assert.NotZero(t, info.TieredBillingSnapshot.UsageFacts["tokens"])
+	settlement, _, err := service.EvaluateTaskCompletionUsage(info.TieredBillingSnapshot, map[string]any{"tokens": float64(48437)})
+	require.NoError(t, err)
+	assert.Equal(t, 1695295, settlement.ActualQuotaAfterGroup)
+}
+
+func TestRemixResolvesOwnerAndUpstreamIDBeforeChannelSelection(t *testing.T) {
+	db := setupRelayChannelDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	channel := &model.Channel{Name: "remix", Type: constant.ChannelTypeSora, Key: "test-only", Status: common.ChannelStatusEnabled, Models: "sora-2", Group: "default"}
+	require.NoError(t, db.Create(channel).Error)
+	for _, tc := range []struct {
+		name, id, upstream, want string
+		user                     int
+	}{
+		{"mapped", "task_mapped", "video_up", "video_up", 7},
+		{"legacy", "video_legacy", "", "video_legacy", 7},
+		{"another owner", "task_foreign", "video_other", "", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := model.Task{TaskID: tc.id, UserId: 7, ChannelId: channel.Id, Properties: model.Properties{OriginModelName: "sora-2"}, PrivateData: model.TaskPrivateData{UpstreamTaskID: tc.upstream}}
+			require.NoError(t, db.Create(&task).Error)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/"+tc.id+"/remix", nil)
+			c.Params = gin.Params{{Key: "video_id", Value: tc.id}}
+			info := &relaycommon.RelayInfo{UserId: tc.user, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+			apiErr := ResolveOriginTask(c, info)
+			if tc.want == "" {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, "task_not_exist", apiErr.Code)
+				assert.Nil(t, info.LockedChannel)
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, info.ChannelMeta)
+			assert.Equal(t, channel.Id, info.ChannelId)
+			assert.Equal(t, "sora-2", info.OriginModelName)
+			assert.Equal(t, tc.want, info.OriginTaskID)
+			assert.Equal(t, tc.id, c.Param("video_id"))
 		})
 	}
 }

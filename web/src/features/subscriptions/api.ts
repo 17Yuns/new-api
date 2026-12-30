@@ -27,6 +27,8 @@ import type {
   ResetUserSubscriptionsRequest,
   ResetPlanSubscriptionsRequest,
   SubscriptionResetResult,
+  SubscriptionQuoteRequest,
+  SubscriptionQuote,
   SubscriptionPayResponse,
   SubscriptionPayRequest,
   SelfSubscriptionData,
@@ -56,11 +58,11 @@ export async function updatePlan(
   return res.data
 }
 
-export async function patchPlanStatus(
+export async function updatePlanStatus(
   id: number,
   enabled: boolean
 ): Promise<ApiResponse> {
-  const res = await api.patch(`/api/subscription/admin/plans/${id}`, {
+  const res = await api.post(`/api/subscription/admin/plans/${id}/status`, {
     enabled,
   })
   return res.data
@@ -102,8 +104,8 @@ export async function invalidateUserSubscription(
 export async function deleteUserSubscription(
   subId: number
 ): Promise<ApiResponse> {
-  const res = await api.delete(
-    `/api/subscription/admin/user_subscriptions/${subId}`
+  const res = await api.post(
+    `/api/subscription/admin/user_subscriptions/${subId}/delete`
   )
   return res.data
 }
@@ -133,6 +135,13 @@ export async function resetPlanSubscriptions(
 // ============================================================================
 // User-facing Subscription Payment
 // ============================================================================
+
+export async function getSubscriptionQuotes(
+  data: SubscriptionQuoteRequest
+): Promise<ApiResponse<SubscriptionQuote[]>> {
+  const res = await api.post('/api/subscription/quote', data)
+  return res.data
+}
 
 export async function paySubscriptionStripe(
   data: SubscriptionPayRequest
@@ -167,6 +176,7 @@ export async function paySubscriptionBalance(
 export async function createWaffoPancakeSubscriptionProduct(data: {
   name: string
   amount: string
+  currency: string
 }): Promise<
   ApiResponse<{ product_id: string; product_name: string; store_id: string }>
 > {

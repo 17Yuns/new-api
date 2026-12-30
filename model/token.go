@@ -160,7 +160,7 @@ func validateLikePattern(input string) error {
 
 const searchHardLimit = 100
 
-func SearchUserTokens(userId int, keyword string, token string, offset int, limit int) (tokens []*Token, total int64, err error) {
+func SearchUserTokens(userId int, keyword string, token string, status, offset, limit int) (tokens []*Token, total int64, err error) {
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -188,6 +188,19 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	}
 
 	baseQuery := DB.Model(&Token{}).Where("user_id = ?", userId)
+	// Expiration and depletion can overlap the owner's enable/disable setting.
+	// Keep the legacy stored flags searchable after an upgrade.
+	switch status {
+	case common.TokenStatusEnabled, common.TokenStatusDisabled:
+		baseQuery = baseQuery.Where("status = ?", status)
+	case common.TokenStatusExpired:
+		baseQuery = baseQuery.Where("(status = ? OR (expired_time <> ? AND expired_time <= ?))", status, -1, common.GetTimestamp())
+	case common.TokenStatusExhausted:
+		baseQuery = baseQuery.Where("(status = ? OR (unlimited_quota = ? AND remain_quota <= ?))", status, false, 0)
+	case 0:
+	default:
+		return nil, 0, common.NewMessage("Invalid parameters")
+	}
 
 	// 非空才加 LIKE 条件，空则跳过（不过滤该字段）
 	if keyword != "" {
@@ -227,29 +240,11 @@ func ValidateUserToken(key string) (token *Token, err error) {
 	}
 	token, err = GetTokenByKey(key, false)
 	if err == nil {
-		if token.Status == common.TokenStatusExhausted ||
-			token.Status == common.TokenStatusExpired ||
-			token.Status != common.TokenStatusEnabled {
-			return token, ErrTokenInvalid
-		}
-		if token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp() {
-			if !common.RedisEnabled {
-				token.Status = common.TokenStatusExpired
-				err := token.SelectUpdate()
-				if err != nil {
-					common.SysLog(common.LogText("failed to update token status%s", err.Error()))
-				}
-			}
-			return token, ErrTokenInvalid
-		}
-		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
-			if !common.RedisEnabled {
-				token.Status = common.TokenStatusExhausted
-				err := token.SelectUpdate()
-				if err != nil {
-					common.SysLog(common.LogText("failed to update token status%s", err.Error()))
-				}
-			}
+		// A request must never change the owner's enable/disable setting.
+		// Evaluate live expiration and quota on both cache and database reads.
+		if token.Status != common.TokenStatusEnabled ||
+			(token.ExpiredTime != -1 && token.ExpiredTime <= common.GetTimestamp()) ||
+			(!token.UnlimitedQuota && token.RemainQuota <= 0) {
 			return token, ErrTokenInvalid
 		}
 		return token, nil
@@ -396,18 +391,17 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
 		return nil
 	}
-	return increaseTokenQuota(tokenId, quota)
+	return increaseTokenQuota(DB, tokenId, quota)
 }
 
-func increaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
+func increaseTokenQuota(db *gorm.DB, id, quota int) error {
+	return db.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota - ?", quota),
 			"accessed_time": common.GetTimestamp(),
 		},
 	).Error
-	return err
 }
 
 func DecreaseTokenQuota(id int, key string, quota int) (err error) {

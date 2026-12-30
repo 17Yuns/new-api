@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Mail, Shield, Send, Link2, Unlink } from 'lucide-react'
+import { Mail, Shield, Send, Unlink } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -28,6 +28,7 @@ import {
   IconDiscord,
 } from '@/assets/brand-icons'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CustomOAuthIcon } from '@/components/custom-oauth-icon'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { createOAuthAuthorization } from '@/features/auth/api'
@@ -78,7 +79,20 @@ type PreparedOAuthBinding = AccountSecurityResult & {
   url: string
 }
 
-export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
+export function AccountBindings(props: AccountBindingsProps) {
+  const security = useAccountSecurity()
+  return (
+    <SessionBindings key={security.sessionKey} {...props} security={security} />
+  )
+}
+
+function SessionBindings({
+  profile,
+  onUpdate,
+  security,
+}: AccountBindingsProps & {
+  security: ReturnType<typeof useAccountSecurity>
+}) {
   const { t } = useTranslation()
   const dialogs = useDialogs<DialogKey>()
   const { status, loading } = useStatus()
@@ -86,7 +100,6 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
   const [unbindTarget, setUnbindTarget] = useState<CustomOAuthBinding | null>(
     null
   )
-  const security = useAccountSecurity()
   const unbinding = security.pending
   const [preparedBinding, setPreparedBinding] =
     useState<PreparedOAuthBinding | null>(null)
@@ -101,21 +114,27 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     [customBindings]
   )
 
-  const fetchCustomBindings = useCallback(async () => {
-    if (!customProviders || customProviders.length === 0) return
-    try {
-      const res = await getSelfOAuthBindings()
-      if (res.success && res.data) {
-        setCustomBindings(res.data)
-      }
-    } catch {
-      // ignore
-    }
-  }, [customProviders])
-
+  const hasCustomProviders = Boolean(customProviders?.length)
+  const refreshCustomBindings = useCallback(
+    (signal?: AbortSignal) => {
+      if (!hasCustomProviders) return
+      return getSelfOAuthBindings()
+        .then((res) => {
+          if (!signal?.aborted && res.success && res.data) {
+            setCustomBindings(res.data)
+          }
+        })
+        .catch(() => {
+          // Built-in bindings remain available if the optional list cannot load.
+        })
+    },
+    [hasCustomProviders]
+  )
   useEffect(() => {
-    fetchCustomBindings()
-  }, [fetchCustomBindings])
+    const controller = new AbortController()
+    void refreshCustomBindings(controller.signal)
+    return () => controller.abort()
+  }, [refreshCustomBindings])
 
   const handleUnbindCustom = async () => {
     if (!unbindTarget) return
@@ -135,7 +154,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       toast.success(
         t('Unbound {{provider}}', { provider: target.provider_name })
       )
-      await fetchCustomBindings()
+      await refreshCustomBindings()
       onUpdate()
     }
   }
@@ -213,19 +232,12 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     if (result) {
       toast.success(t('Binding successful!'))
       onUpdate()
-      await fetchCustomBindings()
+      await refreshCustomBindings()
     }
   }
 
   const handleBindCustomOAuth = (provider: CustomOAuthProviderInfo) =>
     startOAuthBinding(provider.slug)
-
-  const closeDialogs = dialogs.closeAll
-  useEffect(() => {
-    setPreparedBinding(null)
-    setUnbindTarget(null)
-    closeDialogs()
-  }, [security.sessionKey, closeDialogs])
 
   if (!profile || !status || loading) return null
 
@@ -383,7 +395,9 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
             >
               <div className='flex min-w-0 items-center gap-2'>
                 <div className='bg-muted shrink-0 rounded-md p-1.5'>
-                  <Link2 className='h-4 w-4' />
+                  <CustomOAuthIcon
+                    icon={provider.icon ?? binding?.provider_icon}
+                  />
                 </div>
                 <div className='min-w-0'>
                   <div className='flex items-center gap-1.5'>

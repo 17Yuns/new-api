@@ -20,6 +20,7 @@ import { Code2, Eye, HelpCircle } from 'lucide-react'
 import { memo, useCallback, useState, type ReactNode } from 'react'
 import { useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   sideDrawerContentClassName,
@@ -93,8 +94,13 @@ export const GroupRatioForm = memo(function GroupRatioForm({
 }: GroupRatioFormProps) {
   const { t } = useTranslation()
   const values = useWatch({ control: form.control })
-  const invalidRules = !validGroupAccessRules(values.GroupAccessRules ?? '{}', values.GroupRatio ?? '{}')
-  const [mode, setEditMode] = useState<'visual' | 'json'>(invalidRules ? 'json' : 'visual')
+  const invalidRules = !validGroupAccessRules(
+    values.GroupAccessRules ?? '{}',
+    values.GroupRatio ?? '{}'
+  )
+  const [mode, setEditMode] = useState<'visual' | 'json'>(
+    invalidRules ? 'json' : 'visual'
+  )
   const editMode = invalidRules ? 'json' : mode
   const [guideOpen, setGuideOpen] = useState(false)
   const [invalidUserRows, setInvalidUserRows] = useState(false)
@@ -111,6 +117,19 @@ export const GroupRatioForm = memo(function GroupRatioForm({
     },
     [form]
   )
+
+  const submit = form.handleSubmit(onSave, (errors) => {
+    const field = Object.keys(errors)[0] as keyof GroupFormValues | undefined
+    if (!field) return
+    if (field === 'MaxTokenAutoGroups') {
+      setEditMode('visual')
+      setSection('auto')
+    } else {
+      setEditMode('json')
+      toast.error(errors[field]?.message || t('Invalid parameters'))
+    }
+    requestAnimationFrame(() => form.setFocus(field))
+  })
 
   const toggleEditMode = useCallback(() => {
     setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
@@ -165,13 +184,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           <Button
             type='button'
             size='sm'
-            onClick={form.handleSubmit(onSave, (errors) => {
-              if (errors.MaxTokenAutoGroups) {
-                setEditMode('visual')
-                setSection('auto')
-                requestAnimationFrame(() => form.setFocus('MaxTokenAutoGroups'))
-              }
-            })}
+            onClick={submit}
             disabled={isSaving || invalidRows}
           >
             {isSaving ? t('Saving...') : t('Save group settings')}
@@ -249,7 +262,9 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             }
           />
         ) : (
-          <SettingsForm onSubmit={invalidRows ? (event) => event.preventDefault() : form.handleSubmit(onSave)}>
+          <SettingsForm
+            onSubmit={invalidRows ? (event) => event.preventDefault() : submit}
+          >
             <FormField
               control={form.control}
               name='UserGroups'

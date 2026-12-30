@@ -74,6 +74,28 @@ afterEach(() => {
 })
 
 describe('flow sankey tooltip', () => {
+  test('separates model tests, Playground and historical tokenless traffic', () => {
+    const entries = ['channel_test', 'playground', undefined].map(
+      (token_source) => ({
+        ...row,
+        token_id: 0,
+        token_name: undefined,
+        token_source,
+      })
+    )
+    const result = buildDashboardFlowData(
+      [...entries, { ...row, token_name: undefined }],
+      'quota',
+      { role: 'root', deletedTokenLabel: (id) => `deleted-${id}` }
+    )
+    expect(
+      result.flow.nodes
+        .filter((node) => node.kind === 'token')
+        .map((node) => node.label)
+        .sort()
+    ).toEqual(['Model test', 'No API token', 'Playground', 'deleted-11'])
+  })
+
   test('renders an HTML token name in the node tooltip title as text', () => {
     const result = buildDashboardFlowData([row], 'quota', { role: 'root' })
     const spec = buildFlowSankeySpec(result.flow, 'Flow')

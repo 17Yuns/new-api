@@ -28,7 +28,11 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // Form Schema
 // ============================================================================
 
-export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
+export function getApiKeyFormSchema(
+  t: TFunction,
+  maxAutoGroups = 5,
+  remainingTokens = 1000
+) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
 
@@ -36,7 +40,13 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
     .object({
       name: z.string().min(1, t('Please enter a name')),
       remain_quota_dollars: z.number().optional(),
-      expired_time: z.date().nullable(),
+      expired_time: z
+        .date()
+        .min(
+          new Date(0),
+          t('Invalid expiration time. Choose a date or select Never.')
+        )
+        .nullable(),
       unlimited_quota: z.boolean(),
       model_limits: z.array(z.string()),
       allow_ips: z.string().optional(),
@@ -45,7 +55,16 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
-      tokenCount: z.number().min(1).optional(),
+      tokenCount: z
+        .number({ error: t('Enter a positive integer') })
+        .int(t('Enter a positive integer'))
+        .positive(t('Enter a positive integer'))
+        .max(
+          remainingTokens,
+          t('You can create up to {{max}} more API keys.', {
+            max: remainingTokens,
+          })
+        ),
     })
     .superRefine((data, ctx) => {
       if (data.group === 'auto') {
@@ -184,7 +203,7 @@ export function transformApiKeyToFormDefaults(
       ? 0
       : quotaUnitsToDollars(apiKey.remain_quota),
     expired_time:
-      apiKey.expired_time > 0 ? new Date(apiKey.expired_time * 1000) : null,
+      apiKey.expired_time === -1 ? null : new Date(apiKey.expired_time * 1000),
     unlimited_quota: apiKey.unlimited_quota,
     model_limits: apiKey.model_limits
       ? apiKey.model_limits.split(',').filter(Boolean)

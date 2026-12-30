@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
@@ -118,7 +119,7 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 	if dashboard && task.Status == model.TaskStatusSuccess && task.Platform == constant.TaskPlatformSuno {
 		response["legacy_audio_clips"] = legacySunoAudioClips(task.Data)
 	}
-	if legacyVideoAvailable(task) {
+	if service.LegacyVideoURL(task) != "" {
 		legacyContentURL, buildErr := service.BuildTaskArtifactContentURL(task.TaskID, "video")
 		if buildErr != nil {
 			writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
@@ -167,7 +168,16 @@ func legacySunoAudioClips(data json.RawMessage) []map[string]any {
 }
 
 func projectTaskArtifacts(task *model.Task) ([]relaychannel.TaskArtifact, error) {
-	if task == nil || task.Status != model.TaskStatusSuccess || !taskHasPluginExecution(task) || !task.ResultRetrievable() {
+	if task == nil || task.Status != model.TaskStatusSuccess || !task.ResultRetrievable() {
+		return []relaychannel.TaskArtifact{}, nil
+	}
+	if video := task.PrivateData.Video; video != nil {
+		if video.ExpiresAt <= time.Now().Unix() {
+			return []relaychannel.TaskArtifact{}, nil
+		}
+		return []relaychannel.TaskArtifact{{Key: "video", Type: "video", MimeType: video.MIME}}, nil
+	}
+	if !service.TaskHasPluginExecution(task) {
 		return []relaychannel.TaskArtifact{}, nil
 	}
 	adaptor := relay.GetTaskAdaptor(task.Platform)
@@ -215,7 +225,7 @@ func validateProjectedTaskArtifacts(artifacts []relaychannel.TaskArtifact) ([]re
 }
 
 func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error) {
-	if task == nil || !taskHasPluginExecution(task) {
+	if task == nil || !service.TaskHasPluginExecution(task) {
 		return nil, errTaskArtifactPluginUnavailable
 	}
 	channelModel, err := model.CacheGetChannel(task.ChannelId)
@@ -245,31 +255,6 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 		},
 	})
 	return adaptor, nil
-}
-
-func taskHasPluginExecution(task *model.Task) bool {
-	return task != nil &&
-		task.PrivateData.Execution != nil &&
-		task.PrivateData.Execution.TaskPlugin != nil &&
-		strings.TrimSpace(task.PrivateData.Execution.TaskPlugin.Key) != ""
-}
-
-func legacyVideoAvailable(task *model.Task) bool {
-	if task == nil || task.Status != model.TaskStatusSuccess ||
-		taskHasPluginExecution(task) || task.Platform == constant.TaskPlatformSuno ||
-		strings.TrimSpace(task.GetResultURL()) == "" {
-		return false
-	}
-	switch constant.NormalizeTaskAction(task.Action) {
-	case constant.TaskActionImageToVideo,
-		constant.TaskActionTextToVideo,
-		constant.TaskActionFirstTailToVideo,
-		constant.TaskActionReferenceToVideo,
-		constant.TaskActionRemix:
-		return true
-	default:
-		return false
-	}
 }
 
 func getTaskForArtifactRequest(c *gin.Context, taskID string) (*model.Task, bool, error) {
@@ -337,13 +322,22 @@ func TaskArtifactContent(c *gin.Context) {
 		writeTaskArtifactError(c, http.StatusConflict, "artifact_not_ready", "Task artifacts are not ready")
 		return
 	}
-	if !taskHasPluginExecution(task) {
-		if artifactKey != "video" || !legacyVideoAvailable(task) {
+	if task.PrivateData.Video != nil {
+		if artifactKey != "video" {
+			writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
+		} else if err := service.ServeGatewayVideo(c, task); err != nil {
+			writeTaskArtifactError(c, http.StatusGone, "artifact_gone", "Video is no longer available")
+		}
+		return
+	}
+	if !service.TaskHasPluginExecution(task) {
+		link := service.LegacyVideoURL(task)
+		if artifactKey != "video" || link == "" {
 			writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 			return
 		}
 		descriptor := &relaychannel.TaskContentRequest{
-			URL:            task.GetResultURL(),
+			URL:            link,
 			Method:         c.Request.Method,
 			Credentialless: true,
 		}
@@ -493,7 +487,7 @@ func taskRecordToDto(task *model.Task, userIDMap map[int]*model.UserBase, fillUs
 		}
 	}
 	item := relay.TaskModel2Dto(task)
-	item.LegacyVideoAvailable = legacyVideoAvailable(task)
+	item.LegacyVideoAvailable = service.LegacyVideoURL(task) != ""
 	item.ResultDiscarded = task.PrivateData.ResultDiscarded
 	if task.Status == model.TaskStatusSuccess {
 		item.ResultURL = ""

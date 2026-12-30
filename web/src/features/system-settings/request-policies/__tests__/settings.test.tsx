@@ -142,7 +142,7 @@ beforeEach(() => {
       },
     ]),
   }
-  vi.spyOn(api, 'patch').mockResolvedValue({
+  vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
       data: { options: {} },
@@ -150,6 +150,12 @@ beforeEach(() => {
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/option/') return { data: optionsResponse() }
+    if (url === '/api/channel/models') {
+      return { data: { success: true, data: [{ id: 'm1' }, { id: 'm2' }] } }
+    }
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['fast', 'default'] } }
+    }
     if (url === '/api/option/request_policy') {
       return {
         data: {
@@ -223,7 +229,7 @@ describe('request policy settings', () => {
         screen.getByRole('button', { name: 'Save Changes' })
       )
       await waitFor(() =>
-        expect(api.patch).toHaveBeenCalledExactlyOnceWith(
+        expect(api.post).toHaveBeenCalledExactlyOnceWith(
           '/api/option/request_policy',
           { options: { [key]: String(value) } }
         )
@@ -247,7 +253,7 @@ describe('request policy settings', () => {
   })
 
   it('a rejected save keeps the edited retry value and allows another save', async () => {
-    vi.mocked(api.patch).mockResolvedValue({
+    vi.mocked(api.post).mockResolvedValue({
       data: { success: false, message: 'Save rejected' },
     })
     await renderPolicies('/system-settings/request-policies/retry')
@@ -261,7 +267,7 @@ describe('request policy settings', () => {
     )
     expect(retries).toHaveValue(4)
     await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
-    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2))
   })
 
   it('failed initial loading shows a retry action instead of editable fallback values', async () => {
@@ -342,4 +348,65 @@ describe('request policy settings', () => {
     )
     expect(api.put).not.toHaveBeenCalled()
   })
+})
+
+it('edits scheduling limits and stream behavior without replacing model overrides', async () => {
+  settings.SchedulingPolicies = JSON.stringify([
+    {
+      name: 'Primary',
+      models: ['m1'],
+      overrides: [{ model: 'm2', group: 'fast' }],
+      attempts: 3,
+    },
+  ])
+  await renderPolicies('/system-settings/request-policies/scheduling')
+  const input = await screen.findByRole('spinbutton', {
+    name: 'Total attempts',
+  })
+  fireEvent.change(input, { target: { value: '5' } })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Channel affinity' }), {
+    target: { value: 'strict' },
+  })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Cache affinity' }), {
+    target: { value: 'prefer' },
+  })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Stream usage' }), {
+    target: { value: 'upstream' },
+  })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Stream heartbeat' }), {
+    target: { value: 'delayed' },
+  })
+  fireEvent.change(
+    screen.getByRole('spinbutton', {
+      name: 'First heartbeat delay in seconds',
+    }),
+    { target: { value: '7' } }
+  )
+  fireEvent.change(
+    screen.getByRole('spinbutton', { name: 'Heartbeat interval in seconds' }),
+    { target: { value: '9' } }
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1))
+  const [path, body] = vi.mocked(api.post).mock.calls[0]
+  expect(path).toBe('/api/option/request_policy')
+  expect(
+    JSON.parse(
+      (body as { options: { SchedulingPolicies: string } }).options
+        .SchedulingPolicies
+    )
+  ).toMatchObject([
+    {
+      name: 'Primary',
+      models: ['m1'],
+      overrides: [{ model: 'm2', group: 'fast' }],
+      attempts: 5,
+      usage: 'upstream',
+      session_affinity: 'strict',
+      cache_affinity: 'prefer',
+      heartbeat: 'delayed',
+      delay_seconds: 7,
+      interval_seconds: 9,
+    },
+  ])
 })

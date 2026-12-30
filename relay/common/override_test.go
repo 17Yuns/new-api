@@ -2814,3 +2814,16 @@ func TestApplyPluginParamOverrideReturnsOnlyItsHeaderChanges(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "Blocked", returned.Code)
 }
+
+func TestSGLangReasoningOverrides(t *testing.T) {
+	var override map[string]any
+	require.NoError(t, common2.UnmarshalJsonStr(`{"operations":[{"path":"chat_template_kwargs.thinking","mode":"set","value":true,"keep_origin":true},{"path":"separate_reasoning","mode":"set","value":true,"keep_origin":true}]}`, &override))
+	for _, tc := range []struct{ body, want string }{
+		{`{"model":"deepseek"}`, `{"model":"deepseek","chat_template_kwargs":{"thinking":true},"separate_reasoning":true}`},
+		{`{"chat_template_kwargs":{"thinking":false},"separate_reasoning":false}`, `{"chat_template_kwargs":{"thinking":false},"separate_reasoning":false}`},
+	} {
+		got, err := ApplyParamOverride([]byte(tc.body), override, nil)
+		require.NoError(t, err)
+		assert.JSONEq(t, tc.want, string(got))
+	}
+}

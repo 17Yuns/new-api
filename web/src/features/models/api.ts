@@ -116,7 +116,7 @@ export async function deleteModel(
   removeFromChannels = false,
   removePricing = false
 ): Promise<{ success: boolean; message?: string; data: ModelDeleteResult }> {
-  const res = await api.delete(`/api/models/${id}`, {
+  const res = await api.post(`/api/models/${id}/delete`, undefined, {
     params: {
       remove_from_channels: removeFromChannels,
       remove_pricing: removePricing,
@@ -189,7 +189,7 @@ export async function updateVendor(
 export async function deleteVendor(
   id: number
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(`/api/vendors/${id}`)
+  const res = await api.post(`/api/vendors/${id}/delete`)
   return res.data
 }
 
@@ -297,7 +297,7 @@ export async function updatePrefillGroup(data: {
 export async function deletePrefillGroup(
   id: number
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(`/api/prefill_group/${id}`)
+  const res = await api.post(`/api/prefill_group/${id}/delete`)
   return res.data
 }
 
@@ -435,7 +435,7 @@ export async function getDeploymentContainerDetails(
 export async function deleteDeployment(
   id: string | number
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await api.delete(`/api/deployments/${id}`)
+  const res = await api.post(`/api/deployments/${id}/delete`)
   return res.data
 }
 
@@ -464,7 +464,18 @@ export async function getDeploymentLogs(
  */
 export async function getHardwareTypes(): Promise<{
   success: boolean
-  data?: { hardware_types?: Array<Record<string, unknown>> }
+  data?: {
+    hardware_types?: Array<{
+      id: number | string
+      name: string
+      brand_name?: string
+      min_gpus?: number
+      max_gpus: number
+      location?: number | string
+      available_count: number
+      available: boolean
+    }>
+  }
 }> {
   const res = await api.get('/api/deployments/hardware-types')
   return res.data
@@ -490,7 +501,13 @@ export async function getAvailableReplicas(params: {
   gpu_count: number
 }): Promise<{
   success: boolean
-  data?: { replicas?: Array<Record<string, unknown>> }
+  data?: {
+    replicas?: Array<{
+      location_id: number
+      location_name: string
+      available_count: number
+    }>
+  }
 }> {
   const res = await api.get('/api/deployments/available-replicas', { params })
   return res.data
@@ -511,10 +528,6 @@ export async function estimatePrice(params: {
   message?: string
   data?: Record<string, unknown>
 }> {
-  const locationIds = (params.location_ids || [])
-    .map((x) => Number(x))
-    .filter((n) => Number.isInteger(n) && n > 0)
-  const hardwareId = Number(params.hardware_id)
   const duration = Number(params.duration_hours)
   const gpus = Number(params.gpus_per_container)
   const replicaCount = Number(params.replica_count)
@@ -524,8 +537,8 @@ export async function estimatePrice(params: {
       : 'usdc'
 
   const payload = {
-    location_ids: locationIds,
-    hardware_id: hardwareId,
+    location_ids: params.location_ids,
+    hardware_id: params.hardware_id,
     gpus_per_container: gpus,
     duration_hours: duration,
     replica_count: replicaCount,
@@ -546,8 +559,8 @@ export async function createDeployment(data: {
   resource_private_name: string
   duration_hours: number
   gpus_per_container: number
-  hardware_id: number
-  location_ids: number[]
+  hardware_id: number | string
+  location_ids: Array<string | number>
   container_config: {
     replica_count: number
     env_variables?: Record<string, string>

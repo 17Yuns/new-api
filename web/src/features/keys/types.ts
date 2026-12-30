@@ -78,6 +78,7 @@ export interface GetApiKeysResponse {
 }
 
 export interface SearchApiKeysParams {
+  status?: string
   keyword?: string
   token?: string
   p?: number
@@ -101,6 +102,7 @@ export interface ApiKeyFormData {
 export interface TokenAutoGroupsConfig {
   groups: string[]
   max_count: number
+  remaining_tokens?: number
 }
 
 // ============================================================================

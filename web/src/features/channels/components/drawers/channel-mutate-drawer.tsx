@@ -72,6 +72,7 @@ import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import {
   Form,
   FormControl,
@@ -83,6 +84,7 @@ import {
 } from '@/components/ui/form'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { PopoverDescription, PopoverTitle } from '@/components/ui/popover'
 import {
   Select,
@@ -170,8 +172,10 @@ import {
 } from '../../hooks/use-redirect-panel-placement'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  VIDEO_LIMITS,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   channelFormSchema,
+  routingFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
@@ -342,6 +346,14 @@ const SENSITIVE_FORM_FIELDS = [
   'http2_connection_shards',
   'tls_insecure_skip_verify',
   'no_charge_empty_failure',
+  'claude_refusal_billing',
+  'video_mode',
+  'video_timeout',
+  'video_retention',
+  'video_response_mb',
+  'video_sync_endpoint',
+  'concurrency_limit',
+  'responses_reasoning_summary',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
   'system_prompt',
@@ -358,6 +370,7 @@ const SENSITIVE_FORM_FIELDS = [
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
+  'model_discovery',
   'plugin_config',
   'plugin_routes',
   'plugin_config_draft',
@@ -632,7 +645,9 @@ export function ChannelMutateDrawer({
 
   // Form setup
   const form = useForm<ChannelFormValues>({
-    resolver: zodResolver(channelFormSchema),
+    resolver: zodResolver(
+      sensitiveLocked ? routingFormSchema : channelFormSchema
+    ),
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
 
@@ -654,6 +669,22 @@ export function ChannelMutateDrawer({
   const currentStatus = formValues.status
   const currentBaseUrl = formValues.base_url
   const currentTaskPluginKey = formValues.task_plugin_key
+  const isAlibabaChannel =
+    currentType === 17 ||
+    (currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+      currentTaskPluginKey === 'alibaba')
+  const bailianBaseUrl =
+    defaultBaseURLs?.[17] || 'https://dashscope.aliyuncs.com'
+  const alibabaEndpoints = useMemo(() => {
+    const singapore = 'https://ap-southeast-1.maas.qwencloudapi.com'
+    return [
+      { value: bailianBaseUrl, label: `${t('Ali')} · ${bailianBaseUrl}` },
+      {
+        value: singapore,
+        label: `${t('QwenCloud (Singapore)')} · ${singapore}`,
+      },
+    ]
+  }, [bailianBaseUrl, t])
   const currentTaskExtendPluginKeys = formValues.task_extend_plugin_keys
   const currentKey = formValues.key
   const currentModels = formValues.models
@@ -1721,6 +1752,7 @@ export function ChannelMutateDrawer({
     onSuccess: handleSuccess,
   })
 
+  const submitting = useRef(false)
   const isSubmitting = channelMutation.isPending || form.formState.isSubmitting
 
   // Submit handler
@@ -2402,6 +2434,176 @@ export function ChannelMutateDrawer({
         />
       </div>
 
+      <fieldset
+        className='grid gap-4 disabled:opacity-60 sm:grid-cols-2'
+        disabled={sensitiveLocked}
+      >
+        <FormField
+          control={form.control}
+          name='concurrency_limit'
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t('Channel concurrency limit')}</FormLabel>
+              <FormControl>
+                <Input
+                  type='number'
+                  min={0}
+                  {...field}
+                  onChange={(e) => field.onChange(Number(e.target.value))}
+                />
+              </FormControl>
+              <FormDescription>
+                {t(
+                  'Shared by wallet and subscription requests. Zero means unlimited.'
+                )}
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name='claude_refusal_billing'
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t('Claude refusal before output')}</FormLabel>
+              <FormControl>
+                <NativeSelect {...field} className='w-full'>
+                  <NativeSelectOption value='normal'>
+                    {t('Bill reported usage')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='platform'>
+                    {t('Platform covers the cost')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='official'>
+                    {t('Follow Anthropic pricing')}
+                  </NativeSelectOption>
+                </NativeSelect>
+              </FormControl>
+              <FormDescription>
+                {t('Partial responses are always billed.')}
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name='video_mode'
+          render={({ field }) => (
+            <FormItem className='sm:col-span-2'>
+              <FormLabel>{t('Video delivery')}</FormLabel>
+              <FormControl>
+                <NativeSelect {...field} className='w-full'>
+                  <NativeSelectOption value='native'>
+                    {t('Upstream task ID')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='direct'>
+                    {t('Return video immediately without storage')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value='gateway'>
+                    {t('Create a gateway task and store the video temporarily')}
+                  </NativeSelectOption>
+                </NativeSelect>
+              </FormControl>
+              <FormDescription>
+                {t(
+                  'Use direct or gateway delivery only for upstreams that return an MP4, WebM or a single data[].b64_json video.'
+                )}
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        {formValues.video_mode && formValues.video_mode !== 'native' && (
+          <>
+            {VIDEO_LIMITS.map(([name, label, max]) =>
+              name === 'video_retention' &&
+              formValues.video_mode !== 'gateway' ? null : (
+                <FormField
+                  key={name}
+                  control={form.control}
+                  name={name}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t(label)}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={1}
+                          max={max}
+                          {...field}
+                          onChange={(e) =>
+                            field.onChange(Number(e.target.value))
+                          }
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )
+            )}
+            <FormField
+              control={form.control}
+              name='video_sync_endpoint'
+              render={({ field }) => (
+                <FormItem className='flex items-center justify-between gap-3 sm:col-span-2'>
+                  <div>
+                    <FormLabel>
+                      {t('Use /v1/videos/sync for Sora-compatible upstreams')}
+                    </FormLabel>
+                    <FormDescription>
+                      {t(
+                        'Enable this for vLLM-Omni servers with a separate synchronous endpoint.'
+                      )}
+                    </FormDescription>
+                  </div>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      disabled={sensitiveLocked}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+            {formValues.video_mode === 'gateway' && (
+              <FormDescription className='sm:col-span-2'>
+                {t(
+                  'Multiple gateway nodes must share the TASK_VIDEO_STORAGE_DIR directory. Downloads stop at expiry.'
+                )}
+              </FormDescription>
+            )}
+          </>
+        )}
+        <FormField
+          control={form.control}
+          name='responses_reasoning_summary'
+          render={({ field }) => (
+            <FormItem className='flex items-center justify-between gap-3 sm:col-span-2'>
+              <div>
+                <FormLabel>
+                  {t('Convert Responses reasoning summaries before sending')}
+                </FormLabel>
+                <FormDescription>
+                  {t(
+                    'When off, retry only after an explicit summary format error.'
+                  )}
+                </FormDescription>
+              </div>
+              <FormControl>
+                <Switch
+                  checked={field.value}
+                  disabled={sensitiveLocked}
+                  onCheckedChange={field.onChange}
+                />
+              </FormControl>
+            </FormItem>
+          )}
+        />
+      </fieldset>
       <FormField
         control={form.control}
         name='test_model'
@@ -2513,6 +2715,160 @@ export function ChannelMutateDrawer({
             )}
           />
         </div>
+        {upstreamModelUpdateCheckEnabled && (
+          <>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <FormField
+                control={form.control}
+                name='model_discovery.action'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Missing upstream models')}</FormLabel>
+                    <FormControl>
+                      <NativeSelect {...field} className='w-full'>
+                        <NativeSelectOption value='manual'>
+                          {t('Review manually')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value='pause'>
+                          {t('Pause and resume automatically')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value='remove'>
+                          {t('Remove automatically')}
+                        </NativeSelectOption>
+                      </NativeSelect>
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name='model_discovery.interval_minutes'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Check interval in minutes')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={0}
+                        {...field}
+                        onChange={(event) =>
+                          field.onChange(Number(event.target.value))
+                        }
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t('Zero uses the system interval.')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              {formValues.model_discovery?.action !== 'manual' && (
+                <>
+                  <FormField
+                    control={form.control}
+                    name='model_discovery.consecutive'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Consecutive valid checks')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={1}
+                            {...field}
+                            onChange={(event) =>
+                              field.onChange(Number(event.target.value))
+                            }
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='model_discovery.max_missing_percent'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Maximum missing percentage')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={1}
+                            max={100}
+                            {...field}
+                            onChange={(event) =>
+                              field.onChange(Number(event.target.value))
+                            }
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t('Above this percentage, require manual review.')}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='model_discovery.managed'
+                    render={({ field }) => (
+                      <FormItem className='sm:col-span-2'>
+                        <FormLabel>
+                          {t('Automatically managed models')}
+                        </FormLabel>
+                        <FormControl>
+                          <MultiSelect
+                            options={currentModelsArray.map((name) => ({
+                              label: name,
+                              value: name,
+                            }))}
+                            selected={field.value ?? []}
+                            onChange={field.onChange}
+                            disabled={sensitiveLocked}
+                            maxVisibleChips={6}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Synced models are added here. Other models and mapped aliases are protected.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  {!!formValues.model_discovery?.paused?.length && (
+                    <p className='text-muted-foreground text-sm sm:col-span-2'>
+                      {t('Automatically paused models')}
+                      {' · '}
+                      {formValues.model_discovery.paused.join(', ')}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+            <FormField
+              control={form.control}
+              name='model_discovery.notify'
+              render={({ field }) => (
+                <FormItem className='flex items-center justify-between gap-3'>
+                  <FormLabel>
+                    {t('Notify administrators of model changes')}
+                  </FormLabel>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      disabled={sensitiveLocked}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          </>
+        )}
         <FormField
           control={form.control}
           name='upstream_model_update_ignored_models'
@@ -4419,16 +4775,41 @@ export function ChannelMutateDrawer({
                       {t('Base URL')}
                     </FormLabel>
                     <FormControl>
-                      <Input placeholder={baseUrlPlaceholder} {...field} />
+                      {isAlibabaChannel ? (
+                        <ComboboxInput
+                          options={alibabaEndpoints}
+                          value={field.value}
+                          onValueChange={field.onChange}
+                          placeholder={
+                            currentType === 17
+                              ? bailianBaseUrl
+                              : t('Select or enter a Base URL')
+                          }
+                          emptyText='No matching items'
+                          allowCustomValue
+                          disabled={sensitiveLocked}
+                        />
+                      ) : (
+                        <Input placeholder={baseUrlPlaceholder} {...field} />
+                      )}
                     </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                    {isAlibabaChannel && (
                       <FormDescription>
                         {t(
-                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          'Select an endpoint or enter a custom Base URL. Use an API key for the selected region.'
                         )}
                       </FormDescription>
                     )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
+                    {!isAlibabaChannel &&
+                      currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                        <FormDescription>
+                          {t(
+                            'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          )}
+                        </FormDescription>
+                      )}
+                    {!isAlibabaChannel &&
+                      currentType === CHANNEL_TYPE_TASK_PLUGIN &&
                       !boundTaskPlugin?.baseUrl && (
                         <FormDescription>
                           {t(
@@ -5285,8 +5666,18 @@ export function ChannelMutateDrawer({
           <Form {...form}>
             <form
               id='channel-form'
+              noValidate
               ref={channelFormRef}
-              onSubmit={form.handleSubmit(onSubmit, onInvalid)}
+              onSubmit={async (event) => {
+                event.preventDefault()
+                if (submitting.current) return
+                submitting.current = true
+                try {
+                  await form.handleSubmit(onSubmit, onInvalid)(event)
+                } finally {
+                  submitting.current = false
+                }
+              }}
               className={sideDrawerFormClassName(
                 cn(
                   'gap-5',

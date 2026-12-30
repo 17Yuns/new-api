@@ -148,6 +148,7 @@ export type SiteSettings = {
   Footer: string
   About: string
   HomePageContent: string
+  TrustedHomeOrigin?: string
   ServerAddress: string
   TaskPublicAddress: string
   'general_setting.docs_link': string
@@ -180,6 +181,9 @@ export type AuthSettings = {
   'oidc.authorization_endpoint': string
   'oidc.token_endpoint': string
   'oidc.user_info_endpoint': string
+  'oidc.select_account': boolean
+  'oidc.end_session_endpoint': string
+  'oidc.provider_logout': boolean
   TelegramOAuthEnabled: boolean
   'telegram.client_id': string
   'telegram.client_secret': string
@@ -387,6 +391,7 @@ export type OperationsSettings = {
   SMTPInsecureSkipVerify: boolean
   SMTPForceAuthLogin: boolean
   WorkerUrl: string
+  WorkerRequiredEnabled: boolean
   WorkerValidKey: string
   WorkerAllowHttpImageRequestEnabled: boolean
   LogConsumeEnabled: boolean

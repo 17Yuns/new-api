@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -156,7 +158,8 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			}
 		}
 	}
-	if apiErr := requestplugin.Egress(c, info, jsonData); apiErr != nil {
+	jsonData, apiErr := finalizeTextRequest(c, info, adaptor, jsonData)
+	if apiErr != nil {
 		return nil, apiErr
 	}
 
@@ -181,14 +184,14 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 
 	httpResp = resp.(*http.Response)
 	clientStream := info.IsStream
-	upstreamStream := isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type"))
-	info.IsStream = clientStream || upstreamStream
 	if httpResp.StatusCode != http.StatusOK {
 		newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return nil, newApiErr
 	}
 
+	upstreamStream := isResponsesEventStream(httpResp)
+	info.IsStream = clientStream || upstreamStream
 	if upstreamStream && clientStream {
 		usage, newApiErr := openaichannel.OaiResponsesToChatStreamHandler(c, info, httpResp)
 		if newApiErr != nil {
@@ -217,4 +220,40 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 
 func isResponsesEventStreamContentType(contentType string) bool {
 	return strings.Contains(strings.ToLower(contentType), "text/event-stream")
+}
+
+// Some Responses gateways omit Content-Type or default to text/plain.
+// Peek only far enough to recognize an SSE field. Keep the original closer
+// and replay the whole prefix to the selected decoder.
+func isResponsesEventStream(resp *http.Response) bool {
+	contentType := resp.Header.Get("Content-Type")
+	if isResponsesEventStreamContentType(contentType) {
+		return true
+	}
+	if resp.Body == nil || strings.Contains(strings.ToLower(contentType), "application/json") {
+		return false
+	}
+	reader := bufio.NewReader(resp.Body)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{reader, resp.Body}
+	for n := 1; n <= 512; n++ {
+		prefix, err := reader.Peek(n)
+		if err != nil {
+			return false
+		}
+		if bytes.IndexByte([]byte(" \t\r\n"), prefix[n-1]) >= 0 {
+			continue
+		}
+		for _, field := range []string{":", "data:", "event:", "id:", "retry:"} {
+			if prefix[n-1] != field[0] {
+				continue
+			}
+			prefix, err = reader.Peek(n - 1 + len(field))
+			return err == nil && string(prefix[n-1:]) == field
+		}
+		return false
+	}
+	return false
 }

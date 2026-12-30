@@ -58,10 +58,10 @@ func GetUserGroupAccessMetrics(
 	}
 
 	if needsTopup {
-		// Sum credited quota across payment providers. Subscription
-		// receipts have zero amount and do not credit the wallet.
-		rows, err := DB.Model(&TopUp{}).Select("payment_provider, amount, money").
-			Where("user_id = ? AND status = ? AND amount > 0", userId, common.TopUpStatusSuccess).Rows()
+		// A fractional purchase has a credit snapshot but no whole units.
+		// Subscription receipts have neither and do not fund the wallet.
+		rows, err := DB.Model(&TopUp{}).Select("payment_provider, amount, money, credit_quota").
+			Where("user_id = ? AND status = ? AND (amount > 0 OR credit_quota IS NOT NULL)", userId, common.TopUpStatusSuccess).Rows()
 		if err != nil {
 			return metrics.Normalized(), err
 		}
@@ -72,6 +72,14 @@ func GetUserGroupAccessMetrics(
 			var order TopUp
 			if err := DB.ScanRows(rows, &order); err != nil {
 				return metrics.Normalized(), err
+			}
+			if order.CreditQuota != nil {
+				quota, err := order.creditedQuota()
+				if err != nil {
+					return metrics.Normalized(), err
+				}
+				total = total.Add(decimal.NewFromInt(int64(quota)))
+				continue
 			}
 			credit := decimal.NewFromInt(order.Amount)
 			switch order.PaymentProvider {

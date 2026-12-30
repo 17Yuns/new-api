@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -20,10 +22,6 @@ type SubscriptionPlanDTO struct {
 
 type BillingPreferenceRequest struct {
 	BillingPreference string `json:"billing_preference"`
-}
-
-type SubscriptionBalancePayRequest struct {
-	PlanId int `json:"plan_id"`
 }
 
 // ---- User APIs ----
@@ -97,18 +95,15 @@ func UpdateSubscriptionPreference(c *gin.Context) {
 }
 
 func SubscriptionRequestBalancePay(c *gin.Context) {
-	if !requirePaymentCompliance(c) {
+	quote, ok := confirmedSubscriptionQuote(c, model.PaymentProviderBalance)
+	if !ok {
 		return
 	}
-
-	userId := c.GetInt("id")
-	var req SubscriptionBalancePayRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.PlanId <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-
-	if err := model.PurchaseSubscriptionWithBalance(userId, req.PlanId); err != nil {
+	if err := quote.PurchaseWithBalance(); err != nil {
+		if errors.Is(err, model.ErrSettlementCommitUnknown) {
+			common.ApiErrorStatus(c, http.StatusServiceUnavailable, common.NewMessage("Payment request failed"))
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -160,10 +155,10 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 		common.ApiErrorT(c, "Price cannot exceed 9999")
 		return
 	}
-	if req.Plan.Currency == "" {
-		req.Plan.Currency = "USD"
+	if err := req.Plan.ValidatePricing(); err != nil {
+		common.ApiError(c, err)
+		return
 	}
-	req.Plan.Currency = "USD"
 	if req.Plan.AllowBalancePay == nil {
 		req.Plan.AllowBalancePay = common.GetPointer(true)
 	}
@@ -175,6 +170,10 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 	}
 	if req.Plan.DurationValue <= 0 && req.Plan.DurationUnit != model.SubscriptionDurationCustom {
 		req.Plan.DurationValue = 1
+	}
+	if req.Plan.ConcurrencyLimit < 0 {
+		common.ApiErrorT(c, "Concurrency limit cannot be negative")
+		return
 	}
 	if req.Plan.MaxPurchasePerUser < 0 {
 		common.ApiErrorT(c, "Purchase limit cannot be negative")
@@ -240,15 +239,19 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		return
 	}
 	req.Plan.Id = id
-	if req.Plan.Currency == "" {
-		req.Plan.Currency = "USD"
+	if err := req.Plan.ValidatePricing(); err != nil {
+		common.ApiError(c, err)
+		return
 	}
-	req.Plan.Currency = "USD"
 	if req.Plan.DurationUnit == "" {
 		req.Plan.DurationUnit = model.SubscriptionDurationMonth
 	}
 	if req.Plan.DurationValue <= 0 && req.Plan.DurationUnit != model.SubscriptionDurationCustom {
 		req.Plan.DurationValue = 1
+	}
+	if req.Plan.ConcurrencyLimit < 0 {
+		common.ApiErrorT(c, "Concurrency limit cannot be negative")
+		return
 	}
 	if req.Plan.MaxPurchasePerUser < 0 {
 		common.ApiErrorT(c, "Purchase limit cannot be negative")
@@ -285,6 +288,7 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 			"subtitle":                   req.Plan.Subtitle,
 			"price_amount":               req.Plan.PriceAmount,
 			"currency":                   req.Plan.Currency,
+			"activation_mode":            req.Plan.ActivationMode,
 			"duration_unit":              req.Plan.DurationUnit,
 			"duration_value":             req.Plan.DurationValue,
 			"custom_seconds":             req.Plan.CustomSeconds,
@@ -294,6 +298,7 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 			"creem_product_id":           req.Plan.CreemProductId,
 			"waffo_pancake_product_id":   req.Plan.WaffoPancakeProductId,
 			"max_purchase_per_user":      req.Plan.MaxPurchasePerUser,
+			"concurrency_limit":          req.Plan.ConcurrencyLimit,
 			"total_amount":               req.Plan.TotalAmount,
 			"upgrade_group":              req.Plan.UpgradeGroup,
 			"downgrade_group":            req.Plan.DowngradeGroup,

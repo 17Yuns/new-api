@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +12,7 @@ import (
 
 const DefaultMaxTokenAutoGroups = 5
 
+var autoGroupsMu sync.RWMutex
 var autoGroups = []string{
 	"default",
 }
@@ -24,16 +26,40 @@ func init() {
 }
 
 func ContainsAutoGroup(group string) bool {
+	autoGroupsMu.RLock()
+	defer autoGroupsMu.RUnlock()
 	return slices.Contains(autoGroups, group)
 }
 
+func ParseAutoGroups(jsonString string) ([]string, error) {
+	var items []any
+	if common.UnmarshalJsonStr(jsonString, &items) != nil || items == nil {
+		return nil, common.NewMessage("Expected a JSON array of group identifiers")
+	}
+	groups := make([]string, len(items))
+	for i, item := range items {
+		group, ok := item.(string)
+		if !ok {
+			return nil, common.NewMessage("Expected a JSON array of group identifiers")
+		}
+		groups[i] = group
+	}
+	return groups, nil
+}
+
 func UpdateAutoGroupsByJsonString(jsonString string) error {
-	autoGroups = make([]string, 0)
-	return common.Unmarshal([]byte(jsonString), &autoGroups)
+	groups, err := ParseAutoGroups(jsonString)
+	if err != nil {
+		return err
+	}
+	autoGroupsMu.Lock()
+	autoGroups = groups
+	autoGroupsMu.Unlock()
+	return nil
 }
 
 func AutoGroups2JsonString() string {
-	jsonBytes, err := common.Marshal(autoGroups)
+	jsonBytes, err := common.Marshal(GetAutoGroups())
 	if err != nil {
 		return "[]"
 	}
@@ -41,7 +67,9 @@ func AutoGroups2JsonString() string {
 }
 
 func GetAutoGroups() []string {
-	return autoGroups
+	autoGroupsMu.RLock()
+	defer autoGroupsMu.RUnlock()
+	return slices.Clone(autoGroups)
 }
 
 func GetMaxTokenAutoGroups() int {

@@ -105,7 +105,10 @@ func TestAutoPromoteUserGroupDatabaseMatrix(t *testing.T) {
 			changed, _, _, err := CheckAndPromoteUserGroup(user.Id)
 			require.NoError(t, err)
 			assert.False(t, changed)
-			require.NoError(t, DB.Create(&TopUp{TradeNo: "two", UserId: user.Id, Amount: 3, Status: common.TopUpStatusSuccess}).Error)
+			require.NoError(t, DB.Create(&[]TopUp{
+				{TradeNo: "two", UserId: user.Id, FractionalUnits: new(2.75), CreditQuota: new(1375000), Status: common.TopUpStatusSuccess},
+				{TradeNo: "three", UserId: user.Id, FractionalUnits: new(0.25), CreditQuota: new(125000), Status: common.TopUpStatusSuccess},
+			}).Error)
 			changed, from, to, err := CheckAndPromoteUserGroup(user.Id)
 			require.NoError(t, err)
 			require.True(t, changed)
@@ -152,7 +155,11 @@ func TestAutoPromoteUserGroupDatabaseMatrix(t *testing.T) {
 				if i == 3 {
 					state = common.TopUpStatusPending
 				}
-				require.NoError(t, DB.Create(&TopUp{TradeNo: users[i].Username, UserId: users[i].Id, Amount: 10, Status: state}).Error)
+				order := TopUp{TradeNo: users[i].Username, UserId: users[i].Id, Amount: 10, Status: state}
+				if i == 200 {
+					order.Amount, order.FractionalUnits, order.CreditQuota = 0, new(10.25), new(5125000)
+				}
+				require.NoError(t, DB.Create(&order).Error)
 			}
 			// A manual assignment arriving after a batch read must win even when
 			// the previous group and successful top-ups qualified for silver.
@@ -220,7 +227,10 @@ func TestAutoPromoteUserGroupHooks(t *testing.T) {
 			case "request":
 				UpdateUserUsedQuotaAndRequestCount(user.Id, 0)
 			case "batch":
-				updateUserQuotaUsedQuotaAndRequestCount(user.Id, -5000, 5000, 0)
+				resetBatchUpdateTestState(t)
+				common.BatchUpdateEnabled = true
+				UpdateUserUsedQuota(user.Id, 5000)
+				require.NoError(t, batchUpdate())
 			case "invite":
 				require.NoError(t, inviteUser(user.Id))
 			default:

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { CalendarClock, CreditCard, RefreshCw, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { useForm, type Resolver } from 'react-hook-form'
+import { useForm, useWatch, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -153,11 +153,10 @@ export function SubscriptionsMutateDrawer({
     }
   }, [open, currentRow, form])
 
-  const durationUnit = form.watch('duration_unit')
-  const resetPeriod = form.watch('quota_reset_period')
-  // Gate "+ Create on Pancake" on the same checks the mint handler runs.
-  const watchedTitle = form.watch('title')
-  const watchedPrice = form.watch('price_amount')
+  const [durationUnit, resetPeriod, watchedTitle, watchedPrice] = useWatch({
+    control: form.control,
+    name: ['duration_unit', 'quota_reset_period', 'title', 'price_amount'],
+  })
   const pancakeCreateReady =
     typeof watchedTitle === 'string' &&
     watchedTitle.trim().length > 0 &&
@@ -211,7 +210,8 @@ export function SubscriptionsMutateDrawer({
     try {
       const res = await createWaffoPancakeSubscriptionProduct({
         name: title,
-        amount: priceAmount.toFixed(2),
+        amount: String(priceAmount),
+        currency: form.getValues('currency'),
       })
       if (
         res.message === 'success' &&
@@ -356,7 +356,7 @@ export function SubscriptionsMutateDrawer({
                       </FormControl>
                       <FormDescription>
                         {t(
-                          'Amount the user pays to purchase this plan; the actual currency depends on the payment gateway.'
+                          'The list uses the site currency. Checkout converts the original price to the selected payment currency.'
                         )}
                       </FormDescription>
                       <FormMessage />
@@ -364,6 +364,65 @@ export function SubscriptionsMutateDrawer({
                   )}
                 />
 
+                <FormField
+                  control={form.control}
+                  name='currency'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Plan currency')}</FormLabel>
+                      <FormControl>
+                        <Combobox
+                          options={[
+                            { value: 'USD', label: t('US dollar (USD)') },
+                            { value: 'CNY', label: t('Chinese yuan (CNY)') },
+                          ]}
+                          value={field.value}
+                          onValueChange={(value) =>
+                            value && field.onChange(value)
+                          }
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='activation_mode'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Repeat purchases')}</FormLabel>
+                      <FormControl>
+                        <Combobox
+                          options={[
+                            {
+                              value: 'immediate',
+                              label: t('Start immediately'),
+                            },
+                            {
+                              value: 'extend',
+                              label: t('Start after the current term'),
+                            },
+                            {
+                              value: 'choice',
+                              label: t('Let the buyer choose'),
+                            },
+                          ]}
+                          value={field.value}
+                          onValueChange={(value) =>
+                            value && field.onChange(value)
+                          }
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Only purchases of the same plan share a renewal schedule.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
                 <FormField
                   control={form.control}
                   name='total_amount'
@@ -503,6 +562,31 @@ export function SubscriptionsMutateDrawer({
                 />
               </div>
 
+              <FormField
+                control={form.control}
+                name='concurrency_limit'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Plan concurrency per account')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        {...field}
+                        min={0}
+                        type='number'
+                        onChange={(event) =>
+                          field.onChange(Number(event.target.value))
+                        }
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Shared by purchases of this plan only. Zero means unlimited.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <FormField
                 control={form.control}
                 name='sort_order'
@@ -755,6 +839,12 @@ export function SubscriptionsMutateDrawer({
                 {t('Third-party Payment Config')}
               </h3>
 
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'The provider may charge you again. Later charges do not automatically extend this plan.'
+                )}
+              </p>
+
               <FormField
                 control={form.control}
                 name='stripe_price_id'
@@ -764,6 +854,11 @@ export function SubscriptionsMutateDrawer({
                     <FormControl>
                       <Input {...field} placeholder='price_...' />
                     </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Prefer a fixed one-time price. Each payment currency must match the converted plan price.'
+                      )}
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -778,6 +873,11 @@ export function SubscriptionsMutateDrawer({
                     <FormControl>
                       <Input {...field} placeholder='prod_...' />
                     </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Use a fixed, tax-inclusive product without trials or metered charges.'
+                      )}
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}

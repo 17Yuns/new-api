@@ -82,9 +82,13 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   const { t } = useTranslation()
   const isSubscription = props.other?.billing_source === 'subscription'
   const showToolSurcharge = hasToolSurcharge(props.other)
-  const quota = isSubscription
-    ? (props.other?.subscription_consumed ?? props.quota)
-    : props.quota
+  const walletCharge = isSubscription
+    ? (props.other?.wallet_quota_deducted ?? 0)
+    : 0
+  const quota =
+    isSubscription && props.other?.subscription_consumed != null
+      ? props.other.subscription_consumed + walletCharge
+      : props.quota
   let source: string | undefined
 
   // A log billed to a subscription always names its funding source: that
@@ -92,7 +96,10 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   // plan today. Only the wallet marker is contextual and follows
   // showBillingSource.
   if (isSubscription) {
-    source = t('Subscription')
+    source =
+      walletCharge > 0
+        ? [t('Subscription'), t('Wallet')].join(' + ')
+        : t('Subscription')
   } else if (
     props.showBillingSource &&
     props.other?.billing_source === 'wallet'

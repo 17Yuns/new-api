@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -142,7 +143,7 @@ func TestUsageAccountingSupportsSignedDirectAndBatchDeltas(t *testing.T) {
 	require.NoError(t, DB.Select("used_quota").First(&gotChannel, channel.Id).Error)
 	assert.Equal(t, int64(850), gotChannel.UsedQuota, "batch deltas must remain queued until flush")
 
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	require.NoError(t, DB.Select("used_quota", "request_count").First(&got, user.Id).Error)
 	assert.Equal(t, 1150, got.UsedQuota)
 	assert.Equal(t, 3, got.RequestCount)
@@ -679,6 +680,76 @@ func TestValidateAuthSessionWithTxChecksAccessTokenIdentity(t *testing.T) {
 			}
 			assert.ErrorIs(t, txErr, ErrUserSessionInactive)
 			assert.ErrorIs(t, plainErr, ErrUserSessionInactive)
+		})
+	}
+}
+
+func TestCountInvitesWithoutPayingBonus(t *testing.T) {
+	setupUserUpdateTestState(t)
+	payment := operation_setting.GetPaymentSetting()
+	confirmed, terms, bonus, invitee := payment.ComplianceConfirmed, payment.ComplianceTermsVersion, common.QuotaForInviter, common.QuotaForInvitee
+	t.Cleanup(func() {
+		payment.ComplianceConfirmed, payment.ComplianceTermsVersion, common.QuotaForInviter, common.QuotaForInvitee = confirmed, terms, bonus, invitee
+	})
+	payment.ComplianceConfirmed, payment.ComplianceTermsVersion = true, operation_setting.CurrentComplianceTermsVersion
+	common.QuotaForInviter, common.QuotaForInvitee = 0, 0
+	inviter := User{Username: "referrer", AffCode: "old1", AffCount: 1, AffQuota: 10, AffHistoryQuota: 25}
+	require.NoError(t, DB.Create(&inviter).Error)
+	first := User{Username: "invited", InviterId: inviter.Id}
+	require.NoError(t, first.Insert(inviter.Id))
+	second := User{Username: "oauth-invited", InviterId: inviter.Id}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error { return second.InsertWithTx(tx, inviter.Id) }))
+	second.FinalizeOAuthUserCreation(inviter.Id)
+	var got User
+	require.NoError(t, DB.First(&got, inviter.Id).Error)
+	assert.Equal(t, "old1", got.AffCode)
+	assert.Equal(t, 3, got.AffCount)
+	assert.Equal(t, 10, got.AffQuota)
+	assert.Equal(t, 25, got.AffHistoryQuota)
+}
+
+func TestAffiliateCodeConflictAndLegacyLinks(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			usePromotionDB(t, dialect)
+			old := User{Username: "old", AffCode: "old1"}
+			require.NoError(t, DB.Create(&old).Error)
+			code, err := EnsureAffiliateCode(old.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "old1", code)
+			require.NoError(t, DB.Delete(&old).Error)
+			missing := User{Username: "missing", Quota: 765}
+			require.NoError(t, DB.Create(&missing).Error)
+			code, err = EnsureAffiliateCode(missing.Id)
+			require.NoError(t, err)
+			assert.NotEmpty(t, code)
+			again, err := EnsureAffiliateCode(missing.Id)
+			require.NoError(t, err)
+			assert.Equal(t, code, again)
+			var saved User
+			require.NoError(t, DB.First(&saved, missing.Id).Error)
+			assert.Equal(t, 765, saved.Quota)
+			const callback = "test:first_invite_code_already_taken"
+			injectCollision := true
+			require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+				if row, ok := tx.Statement.Dest.(*User); ok && row.Username == "new" && injectCollision {
+					row.AffCode = old.AffCode
+					injectCollision = false
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, DB.Callback().Create().Remove(callback)) })
+			u := User{Username: "new"}
+			require.NoError(t, DB.Transaction(func(tx *gorm.DB) error { return u.InsertWithTx(tx, 0) }))
+			assert.False(t, injectCollision)
+			assert.NotEqual(t, old.AffCode, u.AffCode)
+			got, err := GetUserIdByAffCode(u.AffCode)
+			require.NoError(t, err)
+			assert.Equal(t, u.Id, got)
+			other := User{Username: "new"}
+			assert.Error(t, other.Insert(0))
+			var total int64
+			require.NoError(t, DB.Model(&User{}).Where("username = ?", u.Username).Count(&total).Error)
+			assert.Equal(t, int64(1), total)
 		})
 	}
 }

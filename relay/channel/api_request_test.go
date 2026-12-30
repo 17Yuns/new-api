@@ -2,9 +2,12 @@ package channel
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
@@ -201,7 +204,7 @@ func TestProcessHeaderOverride_PassHeadersTemplateSetsRuntimeHeaders(t *testing.
 	require.False(t, exists)
 
 	upstreamReq := httptest.NewRequest(http.MethodPost, "https://example.com/v1/responses", nil)
-	applyHeaderOverrideToRequest(upstreamReq, headers)
+	applyHeaderOverrideToRequest(info, upstreamReq, headers)
 	require.Equal(t, "Codex CLI", upstreamReq.Header.Get("Originator"))
 	require.Equal(t, "sess-123", upstreamReq.Header.Get("Session_id"))
 	require.Empty(t, upstreamReq.Header.Get("X-Codex-Beta-Features"))
@@ -215,5 +218,70 @@ func TestToWebSocketURL(t *testing.T) {
 		"ws://127.0.0.1:3000/backend-api/codex/responses": "ws://127.0.0.1:3000/backend-api/codex/responses",
 	} {
 		assert.Equal(t, want, toWebSocketURL(input), input)
+	}
+}
+
+func TestTimedRelayBodyClosesStalledRead(t *testing.T) {
+	r, w := io.Pipe()
+	t.Cleanup(func() { _ = w.Close() })
+	body := &timedRelayBody{Reader: r, closeBody: sync.OnceValue(r.Close), timeout: time.Millisecond}
+	_, err := body.Read(make([]byte, 1))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, body.Close())
+	_, err = w.Write([]byte("late"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+type cancellationTestAdaptor struct {
+	Adaptor
+	url string
+}
+
+func (a cancellationTestAdaptor) GetRequestURL(*relaycommon.RelayInfo) (string, error) {
+	return a.url, nil
+}
+func (a cancellationTestAdaptor) SetupRequestHeader(*gin.Context, *http.Header, *relaycommon.RelayInfo) error {
+	return nil
+}
+
+func TestRelayRequestsCancelBlockedUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		send func(Adaptor, *gin.Context, *relaycommon.RelayInfo, io.Reader) (*http.Response, error)
+	}{
+		{"JSON", DoApiRequest}, {"form", DoFormRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			closed := make(chan struct{})
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+					close(closed)
+				case <-release:
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/test", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+			resp, err := tc.send(cancellationTestAdaptor{url: server.URL}, c, info, nil)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			cancel()
+			select {
+			case <-closed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream still active after cancellation")
+			}
+			_, err = io.ReadAll(resp.Body)
+			assert.ErrorIs(t, err, context.Canceled)
+		})
 	}
 }

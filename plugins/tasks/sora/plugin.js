@@ -169,6 +169,19 @@ export function listArtifacts(task) {
 
 export function buildContentRequest(ctx) {
   if (ctx.artifactKey !== "video") throw new Error("artifact_not_found");
+  // Some compatible providers publish a CDN URL instead of implementing
+  // /content. Never send channel credentials to a URL from the result.
+  const data = ctx.data || {};
+  const metadata = data.metadata || {};
+  if (!ctx.upstream || ctx.upstream.kind !== "new_api") {
+    for (const candidate of [data.video_url, (data.content || {}).video_url, metadata.video_url, metadata.url, metadata.URL, data.url]) {
+      if (typeof candidate !== "string") continue;
+      const url = candidate.trim();
+      if (/^https?:\/\//i.test(url) && !/\/v1\/videos\/[^/]+\/content(?:[?#]|$)/i.test(url)) {
+        return { url, method: ctx.clientRequest.method, credentialless: true };
+      }
+    }
+  }
   return {
     url: ctx.baseUrl + "/v1/videos/" + encodeURIComponent(ctx.upstreamTaskId) + "/content",
     method: ctx.clientRequest.method,

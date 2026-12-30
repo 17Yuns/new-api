@@ -46,7 +46,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage,
       })
-    ).toBe('bind')
+    ).toEqual({ mode: 'bind' })
   })
 
   test('verification markers cannot be confused with account binding', () => {
@@ -59,13 +59,13 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage,
       })
-    ).toBe('verify')
+    ).toEqual({ mode: 'verify' })
     expect(
       resolveOAuthCallbackMode('oidc', bindState, {
         opener: openOpener,
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 
   // Regression: a tab opened from an external link (Slack, e-mail, another
@@ -80,7 +80,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 
   test('bind marker for another provider does not hijack this callback', () => {
@@ -92,7 +92,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 
   test('stale bind marker does not hijack a later callback', () => {
@@ -104,7 +104,32 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
+  })
+
+  test('uses the exact marked channel only after opener isolation', () => {
+    const storage = fakeStorage()
+    const channel = `oauth-popup:${'a'.repeat(32)}`
+    markOAuthPopup(storage, 'oidc', bindState, 'verify', channel)
+    expect(
+      resolveOAuthCallbackMode('oidc', bindState, { opener: null, storage })
+    ).toEqual({ mode: 'verify', channel })
+    expect(
+      resolveOAuthCallbackMode('oidc', bindState, {
+        opener: openOpener,
+        storage,
+      })
+    ).toEqual({ mode: 'verify' })
+    expect(
+      resolveOAuthCallbackMode('oidc', 'other', { opener: null, storage })
+    ).toEqual({ mode: 'login' })
+    expect(
+      resolveOAuthCallbackMode('github', bindState, { opener: null, storage })
+    ).toEqual({ mode: 'login' })
+    markOAuthPopup(storage, 'oidc', bindState, 'verify', 'unrelated')
+    expect(
+      resolveOAuthCallbackMode('oidc', bindState, { opener: null, storage })
+    ).toEqual({ mode: 'login' })
   })
 
   test('bind marker without an opener falls back to login', () => {
@@ -116,7 +141,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: null,
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 
   test('closed opener falls back to login', () => {
@@ -128,7 +153,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: { closed: true },
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 
   test('missing storage degrades to login instead of throwing', () => {
@@ -137,7 +162,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage: null,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 
   test('storage read failure degrades to login instead of throwing', () => {
@@ -153,7 +178,7 @@ describe('resolveOAuthCallbackMode', () => {
         opener: openOpener,
         storage,
       })
-    ).toBe('login')
+    ).toEqual({ mode: 'login' })
   })
 })
 

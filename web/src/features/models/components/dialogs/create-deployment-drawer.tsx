@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -31,13 +31,14 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { ErrorState } from '@/components/error-state'
 import { JsonCodeEditor } from '@/components/json-code-editor'
-import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -61,6 +62,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -82,7 +85,7 @@ const schema = z.object({
   traffic_port: z.coerce.number().int().min(1).max(65535),
   hardware_id: z.string().min(1),
   gpus_per_container: z.coerce.number().int().min(1),
-  location_ids: z.array(z.string()).min(1),
+  location_ids: z.array(z.string()).length(1),
   replica_count: z.coerce.number().int().min(1),
   duration_hours: z.coerce.number().int().min(1),
   // Advanced
@@ -134,77 +137,127 @@ export function CreateDeploymentDrawer({
     },
   })
 
-  const hardwareId = form.watch('hardware_id')
-  const gpuCount = toNumber(form.watch('gpus_per_container'), 1)
-  const locationIds = form.watch('location_ids')
-  const durationHours = toNumber(form.watch('duration_hours'), 1)
-  const replicaCount = toNumber(form.watch('replica_count'), 1)
-  const trafficPort = toNumber(form.watch('traffic_port'), DEFAULT_TRAFFIC_PORT)
-  const currency = form.watch('currency')
-  const resourceName = form.watch('resource_private_name')
+  const hardwareId = useWatch({ control: form.control, name: 'hardware_id' })
+  const gpuCount = toNumber(
+    useWatch({ control: form.control, name: 'gpus_per_container' }),
+    1
+  )
+  const locationIds = useWatch({ control: form.control, name: 'location_ids' })
+  const durationHours = toNumber(
+    useWatch({ control: form.control, name: 'duration_hours' }),
+    1
+  )
+  const replicaCount = toNumber(
+    useWatch({ control: form.control, name: 'replica_count' }),
+    1
+  )
+  const trafficPort = toNumber(
+    useWatch({ control: form.control, name: 'traffic_port' }),
+    DEFAULT_TRAFFIC_PORT
+  )
+  const currency = useWatch({ control: form.control, name: 'currency' })
+  const resourceName = useWatch({
+    control: form.control,
+    name: 'resource_private_name',
+  })
 
-  const { data: hardwareTypesData, isLoading: isLoadingHardware } = useQuery({
+  const hardware = useQuery({
     queryKey: ['deployment-hardware-types'],
     queryFn: async () => requireServerSuccess(await getHardwareTypes()),
     enabled: open,
+    refetchOnMount: 'always',
   })
 
   const hardwareOptions = useMemo(() => {
-    const items = hardwareTypesData?.data?.hardware_types || []
-    if (!Array.isArray(items)) return []
-    return items.map((h: Record<string, unknown>) => ({
-      label:
-        (h?.brand_name ? `${h.brand_name} ` : '') + String(h?.name ?? h?.id),
-      value: String(h?.id),
-      max_gpus: Number(h?.max_gpus || 1),
-    }))
-  }, [hardwareTypesData])
+    const items = hardware.data?.data?.hardware_types ?? []
+    return items.map((item) => {
+      const name = [item.brand_name, item.name, item.location]
+        .filter(Boolean)
+        .join(' ')
+      return {
+        value: JSON.stringify([item.id, item.location]),
+        label: `${name} · ${t('Available')} ${formatNumber(
+          item.available_count
+        )}`,
+        disabled:
+          !item.available ||
+          item.available_count <= 0 ||
+          (typeof item.id === 'string' && item.location == null),
+        item,
+      }
+    })
+  }, [hardware.data, t])
 
-  // Keep gpus_per_container <= max_gpus
-  useEffect(() => {
-    if (!hardwareId) return
-    const hw = hardwareOptions.find((x) => x.value === hardwareId)
-    if (!hw) return
-    const max =
-      Number.isFinite(hw.max_gpus) && hw.max_gpus > 0 ? hw.max_gpus : 1
-    if (gpuCount > max) {
-      form.setValue('gpus_per_container', max)
-    }
-  }, [hardwareId, hardwareOptions, gpuCount, form])
-
-  const { data: replicasData, isLoading: isLoadingReplicas } = useQuery({
-    queryKey: ['deployment-available-replicas', hardwareId, gpuCount],
+  const selected = hardwareOptions.find(
+    (option) => option.value === hardwareId && !option.disabled
+  )?.item
+  const validGPUCount =
+    selected &&
+    Number.isInteger(gpuCount) &&
+    gpuCount >= (selected.min_gpus ?? 1) &&
+    gpuCount <= selected.max_gpus
+  const useNetworkInventory = Boolean(
+    validGPUCount && selected?.location == null && !hardware.isError
+  )
+  const replicas = useQuery({
+    queryKey: ['deployment-available-replicas', selected?.id, gpuCount],
     queryFn: async () =>
       requireServerSuccess(
         await getAvailableReplicas({
-          hardware_id: hardwareId,
+          hardware_id: String(selected?.id),
           gpu_count: gpuCount,
         })
       ),
-    enabled: open && Boolean(hardwareId) && gpuCount > 0,
+    enabled: open && useNetworkInventory,
+    refetchOnMount: 'always',
   })
 
   const locationOptions = useMemo(() => {
-    const replicas = replicasData?.data?.replicas || []
-    if (!Array.isArray(replicas)) return []
-    const map = new Map<string, { label: string; value: string }>()
-    replicas.forEach((r: Record<string, unknown>) => {
-      const id = (r?.location_id ??
-        (r?.location as Record<string, unknown>)?.id) as string | undefined
-      if (id === null || id === undefined) return
-      const name = (r?.location_name ??
-        (r?.location as Record<string, unknown>)?.name ??
-        r?.name ??
-        String(id)) as string
-      const key = String(id)
-      if (!map.has(key)) {
-        map.set(key, { label: String(name), value: key })
-      }
-    })
-    return [...map.values()]
-  }, [replicasData])
+    if (!selected || !validGPUCount) return []
+    // Regional offers already identify their location. Their available GPU
+    // count is not a per-location replica count.
+    if (selected.location != null) {
+      return [
+        {
+          id: selected.location,
+          value: String(selected.location),
+          label: String(selected.location),
+          available: undefined,
+          disabled: false,
+        },
+      ]
+    }
+    return (replicas.data?.data?.replicas ?? []).map((item) => ({
+      id: item.location_id,
+      value: String(item.location_id),
+      label: `${item.location_name} · ${t('Available')} ${formatNumber(
+        item.available_count
+      )}`,
+      available: item.available_count,
+      disabled: item.available_count < 1,
+    }))
+  }, [replicas.data, selected, validGPUCount, t])
 
-  const { data: priceData, isLoading: _isLoadingPrice } = useQuery({
+  const location = locationOptions.find(
+    (option) => option.value === locationIds[0] && !option.disabled
+  )
+  const insufficientReplicas =
+    location?.available != null && replicaCount > location.available
+  const inventoryReady = Boolean(
+    selected &&
+    location &&
+    validGPUCount &&
+    !insufficientReplicas &&
+    !hardware.isError &&
+    !hardware.isFetching &&
+    (!useNetworkInventory || (!replicas.isError && !replicas.isFetching))
+  )
+
+  const {
+    data: priceData,
+    isFetching: isLoadingPrice,
+    isError: priceError,
+  } = useQuery({
     queryKey: [
       'deployment-price',
       hardwareId,
@@ -217,8 +270,8 @@ export function CreateDeploymentDrawer({
     queryFn: async () =>
       requireServerSuccess(
         await estimatePrice({
-          location_ids: locationIds,
-          hardware_id: hardwareId,
+          location_ids: location ? [location.id] : [],
+          hardware_id: selected?.id ?? '',
           gpus_per_container: gpuCount,
           duration_hours: durationHours,
           replica_count: replicaCount,
@@ -227,8 +280,7 @@ export function CreateDeploymentDrawer({
       ),
     enabled:
       open &&
-      Boolean(hardwareId) &&
-      gpuCount > 0 &&
+      inventoryReady &&
       durationHours > 0 &&
       replicaCount > 0 &&
       locationIds.length > 0,
@@ -250,6 +302,17 @@ export function CreateDeploymentDrawer({
 
   const createMutation = useMutation({
     mutationFn: async (values: FormValues) => {
+      if (
+        !inventoryReady ||
+        !selected ||
+        !location ||
+        values.hardware_id !== hardwareId ||
+        values.location_ids[0] !== location.value ||
+        Number(values.gpus_per_container) !== gpuCount ||
+        Number(values.replica_count) !== replicaCount
+      ) {
+        throw new Error(t('Check the selected hardware and location.'))
+      }
       const env =
         values.env_json && values.env_json.trim()
           ? (JSON.parse(values.env_json) as Record<string, unknown>)
@@ -291,10 +354,6 @@ export function CreateDeploymentDrawer({
             .filter(Boolean)
         : undefined
 
-      const location_ids = (values.location_ids || [])
-        .map((x) => Number(x))
-        .filter((n) => Number.isInteger(n) && n > 0)
-
       const payload = {
         resource_private_name: values.resource_private_name.trim(),
         duration_hours: Number.isFinite(durationHoursVal)
@@ -303,8 +362,8 @@ export function CreateDeploymentDrawer({
         gpus_per_container: Number.isFinite(gpusPerContainer)
           ? gpusPerContainer
           : 1,
-        hardware_id: Number(values.hardware_id),
-        location_ids,
+        hardware_id: selected.id,
+        location_ids: [location.id],
         container_config: {
           replica_count: Number.isFinite(replicaCountVal) ? replicaCountVal : 1,
           traffic_port: Number.isFinite(trafficPort)
@@ -335,6 +394,12 @@ export function CreateDeploymentDrawer({
         toast.success(t('Deployment created successfully'))
         queryClient.invalidateQueries({
           queryKey: deploymentsQueryKeys.lists(),
+        })
+        queryClient.invalidateQueries({
+          queryKey: ['deployment-hardware-types'],
+        })
+        queryClient.invalidateQueries({
+          queryKey: ['deployment-available-replicas'],
         })
         onOpenChange(false)
         return
@@ -368,18 +433,18 @@ export function CreateDeploymentDrawer({
     })
   }, [open, form])
 
-  const priceSummary = useMemo<string>(() => {
-    const est = priceData?.data
-    if (!est || typeof est !== 'object') return ''
-    const total =
-      (est as Record<string, unknown>)?.total_cost ??
-      (est as Record<string, unknown>)?.total ??
-      ''
-    const currency = (est as Record<string, unknown>)?.currency ?? ''
-    if (total === '' && currency === '') return ''
-    return `${total} ${currency}`.trim()
-  }, [priceData])
-  void priceSummary
+  const estimatedCost = priceData?.data?.estimated_cost
+  let priceLabel = t('Not available')
+  if (isLoadingPrice) {
+    priceLabel = t('Loading...')
+  } else if (!priceError && typeof estimatedCost === 'number') {
+    priceLabel = `${formatLocalCurrencyAmount(estimatedCost, {
+      showSymbol: false,
+      abbreviate: false,
+      digitsLarge: 6,
+      digitsSmall: 6,
+    })} USDC`
+  }
 
   return (
     <Sheet
@@ -402,9 +467,11 @@ export function CreateDeploymentDrawer({
         <Form {...form}>
           <form
             id='deployment-form'
-            onSubmit={form.handleSubmit((values) =>
-              createMutation.mutate(values)
-            )}
+            onSubmit={form.handleSubmit((values) => {
+              if (!createMutation.isPending && inventoryReady) {
+                createMutation.mutate(values)
+              }
+            })}
             className={sideDrawerFormClassName()}
           >
             {/* Basic Configuration */}
@@ -473,17 +540,50 @@ export function CreateDeploymentDrawer({
                       <FormLabel>{t('Hardware type')}</FormLabel>
                       <FormControl>
                         <Combobox
-                          options={hardwareOptions.map((opt) => ({
-                            value: opt.value,
-                            label: opt.label,
-                          }))}
-                          value={field.value}
-                          onValueChange={(v) => field.onChange(v)}
-                          disabled={isLoadingHardware}
+                          options={hardwareOptions}
+                          value={selected ? field.value : ''}
+                          onValueChange={(value) => {
+                            if (value === field.value) return
+                            const item = hardwareOptions.find(
+                              (x) => x.value === value
+                            )?.item
+                            field.onChange(value ?? '')
+                            form.setValue(
+                              'location_ids',
+                              item?.location != null
+                                ? [String(item.location)]
+                                : []
+                            )
+                            if (item) {
+                              form.setValue(
+                                'gpus_per_container',
+                                Math.max(
+                                  item.min_gpus ?? 1,
+                                  Math.min(gpuCount, item.max_gpus)
+                                )
+                              )
+                            }
+                          }}
+                          disabled={hardware.isLoading || hardware.isError}
                           className='w-full'
-                          placeholder={t('Select')}
+                          placeholder={
+                            hardware.isLoading ? t('Loading...') : t('Select')
+                          }
                         />
                       </FormControl>
+                      {hardware.isError && (
+                        <ErrorState
+                          className='min-h-0 p-2'
+                          title={t('Failed to load hardware inventory.')}
+                          onRetry={() => void hardware.refetch()}
+                        />
+                      )}
+                      {hardware.isSuccess &&
+                        !hardwareOptions.some((item) => !item.disabled) && (
+                          <FormDescription>
+                            {t('No hardware is currently available.')}
+                          </FormDescription>
+                        )}
                       <FormMessage />
                     </FormItem>
                   )}
@@ -497,25 +597,38 @@ export function CreateDeploymentDrawer({
                   <FormItem>
                     <FormLabel>{t('Deployment location')}</FormLabel>
                     <FormControl>
-                      <MultiSelect
+                      <Combobox
                         options={locationOptions}
-                        selected={(field.value || []) as string[]}
-                        onChange={(vals) => {
-                          if (isLoadingReplicas || !hardwareId) return
-                          field.onChange(vals)
-                        }}
+                        value={location?.value ?? ''}
+                        onValueChange={(id) => field.onChange(id ? [id] : [])}
                         placeholder={
-                          isLoadingReplicas
+                          useNetworkInventory && replicas.isLoading
                             ? t('Loading...')
-                            : t('Select locations')
+                            : t('Select')
                         }
-                        className={
-                          isLoadingReplicas || !hardwareId
-                            ? 'pointer-events-none opacity-60'
-                            : ''
+                        className='w-full'
+                        disabled={
+                          !validGPUCount ||
+                          hardware.isError ||
+                          (useNetworkInventory &&
+                            (replicas.isLoading || replicas.isError))
                         }
                       />
                     </FormControl>
+                    {useNetworkInventory && replicas.isError && (
+                      <ErrorState
+                        className='min-h-0 p-2'
+                        title={t('Failed to load available replicas.')}
+                        onRetry={() => void replicas.refetch()}
+                      />
+                    )}
+                    {useNetworkInventory &&
+                      replicas.isSuccess &&
+                      !locationOptions.some((item) => !item.disabled) && (
+                        <FormDescription>
+                          {t('No replicas are available for this GPU count.')}
+                        </FormDescription>
+                      )}
                     <FormMessage />
                   </FormItem>
                 )}
@@ -532,11 +645,16 @@ export function CreateDeploymentDrawer({
                         <Input
                           type='number'
                           value={toNumber(field.value, gpuCount)}
-                          onChange={(e) =>
+                          min={selected?.min_gpus ?? 1}
+                          max={selected?.max_gpus}
+                          onChange={(e) => {
                             field.onChange(
                               e.target.value === '' ? 0 : Number(e.target.value)
                             )
-                          }
+                            if (selected?.location == null) {
+                              form.setValue('location_ids', [])
+                            }
+                          }}
                         />
                       </FormControl>
                       <FormMessage />
@@ -553,6 +671,8 @@ export function CreateDeploymentDrawer({
                       <FormControl>
                         <Input
                           type='number'
+                          min={1}
+                          max={location?.available}
                           value={toNumber(field.value, replicaCount)}
                           onChange={(e) =>
                             field.onChange(
@@ -561,7 +681,10 @@ export function CreateDeploymentDrawer({
                           }
                         />
                       </FormControl>
-                      <FormMessage />
+                      <FormMessage>
+                        {insufficientReplicas &&
+                          t('Not enough replicas at this location.')}
+                      </FormMessage>
                     </FormItem>
                   )}
                 />
@@ -620,6 +743,11 @@ export function CreateDeploymentDrawer({
               <p className='text-muted-foreground text-xs'>
                 {t('Price estimation description')}
               </p>
+              {inventoryReady && (
+                <p className='text-sm' role='status'>
+                  {t('Estimated cost')} {priceLabel}
+                </p>
+              )}
 
               <FormField
                 control={form.control}
@@ -785,7 +913,7 @@ export function CreateDeploymentDrawer({
           <Button
             form='deployment-form'
             type='submit'
-            disabled={createMutation.isPending}
+            disabled={createMutation.isPending || !inventoryReady}
           >
             {createMutation.isPending ? t('Submitting...') : t('Create')}
           </Button>

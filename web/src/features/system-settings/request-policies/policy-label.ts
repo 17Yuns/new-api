@@ -11,6 +11,16 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Request failed')
     case 'task_failed':
       return t('Task failed')
+    case 'scheduling_policy':
+      return t('Scheduling policies')
+    case 'response_started':
+      return t('Response already started')
+    case 'switch_channel':
+      return t('Switch channel')
+    case 'same_channel':
+      return t('Retry on the same channel')
+    case 'reasoning_summary_format':
+      return t('Retry with a compatible reasoning summary')
     case 'strict_session':
       return t('Session behavior prevents switching channels')
     case 'attempt_budget_exhausted':

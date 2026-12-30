@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -22,6 +24,72 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChannelTagPagination(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			channels := []model.Channel{
+				{Id: 1, Tag: new("b"), Name: "hit-b", Models: "target", Group: "vip", Type: 1},
+				{Id: 2, Tag: new("a"), Name: "hit-a", Models: "target", Group: "default,vip", Type: 1},
+				{Id: 3, Tag: new("a"), Name: "sibling", Models: "other", Group: "vip", Type: 1},
+				{Id: 4, Tag: new("a"), Name: "another type", Group: "vip", Type: 2},
+				{Id: 5, Tag: new("a"), Name: "another group", Group: "default", Type: 1},
+				{Id: 6, Tag: new("0-disabled"), Name: "hit-disabled", Models: "target", Group: "vip", Type: 1, Status: common.ChannelStatusAutoDisabled},
+				{Id: 7, Tag: new("0-other"), Name: "hit-other", Models: "target", Group: "vip", Type: 2},
+				{Id: 8, Tag: new("c"), Name: "hit-c", Models: "other", Group: "vip", Type: 1},
+				{Id: 9, Tag: new(""), Name: "hit-empty", Models: "target", Group: "vip", Type: 1},
+				{Id: 10, Name: "hit-untagged", Models: "target", Group: "vip", Type: 1},
+			}
+			require.NoError(t, db.Create(&channels).Error)
+
+			const filters = "group=vip&status=enabled&type=1&sort_by=id"
+			const search = "/api/channel/search?keyword=hit&model=target&" + filters
+			const tags = search + "&tag_mode=true&page_size=1"
+			tagCounts := map[int]int{1: 3, 2: 2}
+			for _, tc := range []struct {
+				name    string
+				handler gin.HandlerFunc
+				path    string
+				total   int
+				ids     []int
+				counts  map[int]int
+			}{
+				{"list", GetAllChannels, "/api/channel/?" + filters + "&tag_mode=true&page_size=1", 3, []int{3, 2}, map[int]int{1: 6, 2: 2}},
+				{"first tag", SearchChannels, tags + "&p=1", 2, []int{3, 2}, tagCounts},
+				{"second tag", SearchChannels, tags + "&p=2", 2, []int{1}, tagCounts},
+				{"past last tag", SearchChannels, tags + "&p=3", 2, []int{}, tagCounts},
+				{"overflowing offset", SearchChannels, fmt.Sprintf("%s&tag_mode=true&page_size=2&p=%d", search, math.MaxInt), 2, []int{}, tagCounts},
+				{"no matches", SearchChannels, "/api/channel/search?tag_mode=true&keyword=missing", 0, []int{}, map[int]int{}},
+				{"sort within tags", SearchChannels, search + "&tag_mode=true&page_size=2&sort_order=asc", 2, []int{2, 3, 1}, tagCounts},
+				{"individual channels", SearchChannels, search + "&page_size=1&p=2", 4, []int{9}, map[int]int{1: 4, 2: 1}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var result struct {
+						Success bool
+						Data    struct {
+							Total      int
+							Items      []model.Channel
+							TypeCounts map[int]int `json:"type_counts"`
+						}
+					}
+					recorder := modelManagementRequest(t, tc.handler, http.MethodGet, tc.path, nil, &result)
+					require.True(t, result.Success, recorder.Body.String())
+					assert.Equal(t, tc.total, result.Data.Total)
+					ids := make([]int, len(result.Data.Items))
+					for i, item := range result.Data.Items {
+						ids[i] = item.Id
+					}
+					assert.Equal(t, tc.ids, ids)
+					assert.Equal(t, tc.counts, result.Data.TypeCounts)
+				})
+			}
+		})
+	}
+}
 
 func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	originalBaseURLs := constant.ChannelBaseURLs
@@ -48,6 +116,7 @@ func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	assert.NotContains(t, response.Data, constant.ChannelTypeAzure)
 	assert.NotContains(t, response.Data, constant.ChannelTypeNewAPI)
 	assert.NotContains(t, response.Data, constant.ChannelTypeTaskPlugin)
+	assert.Equal(t, "https://opencode.ai/inference/openai", response.Data[constant.ChannelTypeOpenCode])
 }
 
 func TestValidateChannelProxy(t *testing.T) {
@@ -124,6 +193,28 @@ func TestNewAPIChannelRegistration(t *testing.T) {
 	assert.Empty(t, constant.ChannelBaseURLs[constant.ChannelTypeNewAPI])
 }
 
+func TestOpenCodeChannelRegistration(t *testing.T) {
+	apiType, ok := common.ChannelType2APIType(constant.ChannelTypeOpenCode)
+
+	require.True(t, ok)
+	assert.Equal(t, constant.APITypeOpenCode, apiType)
+	assert.Equal(t, "OpenCode", constant.GetChannelTypeName(constant.ChannelTypeOpenCode))
+	assert.Equal(t, "https://opencode.ai/inference/openai", constant.GetChannelBaseURL(constant.ChannelTypeOpenCode))
+	assert.Equal(t, "opencode", channelOwnerName(constant.ChannelTypeOpenCode))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "deepseek-v4.1-flash"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "o3-pro"))
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeImageGeneration,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeOpenAIResponse,
+	}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenCode, "gpt-image-2.5-sunburst"))
+}
+
 func TestResponsesCompactChannelSupport(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -137,6 +228,7 @@ func TestResponsesCompactChannelSupport(t *testing.T) {
 		{name: "Advanced Custom", channelType: constant.ChannelTypeAdvancedCustom, apiType: constant.APITypeAdvancedCustom, want: true},
 		{name: "Sub2API", channelType: constant.ChannelTypeSub2API, apiType: constant.APITypeSub2API, want: true},
 		{name: "New API", channelType: constant.ChannelTypeNewAPI, apiType: constant.APITypeNewAPI, want: true},
+		{name: "OpenCode", channelType: constant.ChannelTypeOpenCode, apiType: constant.APITypeOpenCode, want: false},
 		{name: "Anthropic", channelType: constant.ChannelTypeAnthropic, apiType: constant.APITypeAnthropic, want: false},
 	}
 
@@ -266,10 +358,9 @@ func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
 		},
 	}
 
-	quota, result := settleTestQuota(info, types.PriceData{
-		ModelRatio:      1,
-		CompletionRatio: 2,
-	}, &dto.Usage{
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info.PriceData = types.PriceData{ModelRatio: 1, CompletionRatio: 2, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+	quota, result, _ := service.ChannelTestQuota(ctx, info, &dto.Usage{
 		PromptTokens: 1000,
 	})
 
@@ -492,4 +583,32 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	require.Equal(t, http.StatusConflict, recorder.Code)
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A channel test task is already running or queued")
+}
+
+func TestChannelTestQuotaAndInputTotals(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	for _, tc := range []struct {
+		name, semantic                 string
+		input, cached, created, output int
+		perCall                        bool
+		wantQuota, wantInput           int
+	}{
+		{"OpenAI inclusive cache", "openai", 100, 40, 0, 10, false, 153, 100},
+		{"Claude additional cache", "anthropic", 60, 40, 20, 10, false, 204, 120},
+		{"Claude cache only", "anthropic", 0, 40, 0, 0, false, 17, 40},
+		{"fixed price", "openai", 100, 40, 0, 0, true, common.QuotaFromFloat(0.1 * 1.7 * common.QuotaPerUnit), 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{PriceData: types.PriceData{
+				ModelRatio: 1, CompletionRatio: 2, CacheRatio: 0.25, CacheCreationRatio: 1.5,
+				UsePrice: tc.perCall, ModelPrice: 0.1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1.7},
+			}}
+			usage := &dto.Usage{UsageSemantic: tc.semantic, PromptTokens: tc.input, CompletionTokens: tc.output, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: tc.cached, CachedCreationTokens: tc.created}}
+			quota, tier, input := service.ChannelTestQuota(ctx, info, usage)
+			assert.Nil(t, tier)
+			assert.Equal(t, tc.wantQuota, quota)
+			assert.Equal(t, tc.wantInput, input)
+			assert.Equal(t, tc.input, usage.PromptTokens)
+		})
+	}
 }

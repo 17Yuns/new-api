@@ -18,9 +18,43 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import {
+  formatLocalCurrencyAmount,
+  formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 
 import type { SubscriptionPlan } from '../types'
+
+const planMoneyOptions = { digitsLarge: 2, digitsSmall: 2, abbreviate: false }
+
+export function planPriceUSD(
+  plan: Pick<SubscriptionPlan, 'price_amount' | 'currency'>
+) {
+  if (plan.currency !== 'CNY') return plan.price_amount
+  return plan.price_amount / getCurrencyDisplay().config.usdExchangeRate
+}
+
+export function formatPlanPrice(
+  plan: Pick<SubscriptionPlan, 'price_amount' | 'currency'>
+) {
+  if (
+    plan.currency === 'CNY' &&
+    getCurrencyDisplay().config.quotaDisplayType === 'CNY'
+  ) {
+    return formatLocalCurrencyAmount(plan.price_amount, planMoneyOptions)
+  }
+  return formatBillingCurrencyFromUSD(planPriceUSD(plan), planMoneyOptions)
+}
+
+export function formatSettlementPrice(amount: number, currency: string) {
+  const formatted = formatLocalCurrencyAmount(amount, {
+    ...planMoneyOptions,
+    showSymbol: false,
+  })
+  return `${formatted} ${currency}`
+}
 
 export function formatDuration(
   plan: Partial<SubscriptionPlan>,
@@ -51,7 +85,10 @@ export function formatResetPeriod(
   const period = plan?.quota_reset_period || 'never'
   if (period === 'daily') return t('Daily')
   if (period === 'weekly') return t('Weekly')
-  if (period === 'monthly') return t('Monthly')
+  if (period === 'monthly') return t('First day of each month')
+  if (period === 'billing_month') {
+    return t('Monthly on the subscription start date')
+  }
   if (period === 'custom') {
     const seconds = Number(plan?.quota_reset_custom_seconds || 0)
     if (seconds >= 86400) return `${Math.floor(seconds / 86400)} ${t('days')}`

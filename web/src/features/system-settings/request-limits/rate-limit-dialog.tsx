@@ -35,19 +35,28 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 
-const rateLimitDialogSchema = z.object({
-  groupName: z.string().min(1, 'Group name is required'),
-  maxRequests: z
-    .number()
-    .min(0, 'Must be ≥ 0')
-    .max(2147483647, 'Must be ≤ 2,147,483,647'),
-  maxSuccess: z
-    .number()
-    .min(1, 'Must be ≥ 1')
-    .max(2147483647, 'Must be ≤ 2,147,483,647'),
-})
+import {
+  positiveIntegerSchema,
+  safeNumberFieldProps,
+} from '../utils/numeric-field'
 
-type RateLimitDialogFormValues = z.infer<typeof rateLimitDialogSchema>
+const rateLimitDialogSchema = (t: (key: string) => string) =>
+  z.object({
+    groupName: z.string().trim().min(1, t('Required')),
+    maxRequests: z
+      .number()
+      .int(t('Enter a non-negative integer'))
+      .min(0, t('Enter a non-negative integer'))
+      .max(2147483647, t('Invalid parameters')),
+    maxSuccess: positiveIntegerSchema(t('Enter a positive integer')).max(
+      2147483647,
+      t('Invalid parameters')
+    ),
+  })
+
+type RateLimitDialogFormValues = z.infer<
+  ReturnType<typeof rateLimitDialogSchema>
+>
 
 const RATE_LIMIT_FORM_ID = 'rate-limit-form'
 
@@ -61,6 +70,7 @@ type RateLimitDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSave: (data: RateLimitEntryData) => void
+  existingGroups: string[]
   editData?: RateLimitEntryData | null
 }
 
@@ -68,13 +78,14 @@ export function RateLimitDialog({
   open,
   onOpenChange,
   onSave,
+  existingGroups,
   editData,
 }: RateLimitDialogProps) {
   const { t } = useTranslation()
   const isEditMode = !!editData
 
   const form = useForm<RateLimitDialogFormValues>({
-    resolver: zodResolver(rateLimitDialogSchema),
+    resolver: zodResolver(rateLimitDialogSchema(t)),
     defaultValues: {
       groupName: '',
       maxRequests: 0,
@@ -95,6 +106,14 @@ export function RateLimitDialog({
   }, [editData, form, open])
 
   const handleSubmit = (values: RateLimitDialogFormValues) => {
+    if (!isEditMode && existingGroups.includes(values.groupName)) {
+      form.setError(
+        'groupName',
+        { message: t('Group name already exists') },
+        { shouldFocus: true }
+      )
+      return
+    }
     onSave(values)
     form.reset()
     onOpenChange(false)
@@ -107,9 +126,7 @@ export function RateLimitDialog({
       title={
         isEditMode ? t('Edit group rate limit') : t('Add group rate limit')
       }
-      description={t(
-        'Configure rate limiting rules for a specific user group.'
-      )}
+      description={t('Set limits for each account using this pricing group.')}
       contentClassName='sm:max-w-[500px]'
       contentHeight='auto'
       bodyClassName='space-y-4'
@@ -131,7 +148,10 @@ export function RateLimitDialog({
       <Form {...form}>
         <form
           id={RATE_LIMIT_FORM_ID}
-          onSubmit={form.handleSubmit(handleSubmit)}
+          onSubmit={(event) => {
+            event.stopPropagation()
+            void form.handleSubmit(handleSubmit)(event)
+          }}
           className='space-y-4'
         >
           <FormField
@@ -139,7 +159,7 @@ export function RateLimitDialog({
             name='groupName'
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('Group Name')}</FormLabel>
+                <FormLabel>{t('Pricing group')}</FormLabel>
                 <FormControl>
                   <Input
                     placeholder={t('e.g., default, vip, premium')}
@@ -170,10 +190,7 @@ export function RateLimitDialog({
                       min={0}
                       max={2147483647}
                       step={1}
-                      {...field}
-                      onChange={(e) =>
-                        field.onChange(parseInt(e.target.value) || 0)
-                      }
+                      {...safeNumberFieldProps(field)}
                     />
                     <span className='text-muted-foreground text-sm'>
                       {t('times')}
@@ -201,10 +218,7 @@ export function RateLimitDialog({
                       min={1}
                       max={2147483647}
                       step={1}
-                      {...field}
-                      onChange={(e) =>
-                        field.onChange(parseInt(e.target.value) || 1)
-                      }
+                      {...safeNumberFieldProps(field)}
                     />
                     <span className='text-muted-foreground text-sm'>
                       {t('times')}
@@ -212,7 +226,9 @@ export function RateLimitDialog({
                   </div>
                 </FormControl>
                 <FormDescription>
-                  {t('Only successful requests count toward this limit.')}
+                  {t(
+                    'In-flight requests reserve a slot. Failed requests release it.'
+                  )}
                 </FormDescription>
                 <FormMessage />
               </FormItem>

@@ -37,8 +37,11 @@ if tokens >= requested then
     allowed = true
 end
 
----- 更新桶状态并设置过期时间
+-- An idle bucket is full after one refill interval. Forgetting it then
+-- preserves admission semantics without retaining every user/group forever.
 redis.call('HMSET', key, 'tokens', tokens, 'last_time', last_time)
---redis.call('EXPIRE', key, math.ceil(capacity / rate) + 60) -- 适当延长过期时间
+if rate > 0 and capacity > 0 then
+    redis.call('EXPIRE', key, math.ceil(capacity / rate))
+end
 
 return allowed and 1 or 0

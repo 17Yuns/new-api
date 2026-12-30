@@ -21,8 +21,18 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+
 import { CCSwitchDialog } from '../cc-switch-dialog'
 
+const apiKey = {
+  id: 11,
+  group: 'vip',
+  auto_groups: null,
+  model_limits_enabled: false,
+  model_limits: '',
+}
+const modelsQuery = ['user-models-ccswitch', 11, 'vip', null]
 let queryClient: QueryClient
 
 beforeEach(() => {
@@ -36,18 +46,55 @@ afterEach(() => {
 })
 
 function renderDialog(models = ['gpt-5.4', 'claude-sonnet-4-6']) {
-  queryClient.setQueryData(['user-models-ccswitch'], {
-    success: true,
-    data: models,
-  })
+  queryClient.setQueryData(modelsQuery, models)
   render(
     <QueryClientProvider client={queryClient}>
-      <CCSwitchDialog open onOpenChange={vi.fn()} tokenKey='test-only' />
+      <CCSwitchDialog
+        open
+        onOpenChange={vi.fn()}
+        tokenKey='test-only'
+        apiKey={apiKey}
+      />
     </QueryClientProvider>
   )
 }
 
 describe('CC Switch model selection', () => {
+  it('limits the imported models by token group and explicit allowlist', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: ['allowed', 'unlisted'] },
+    })
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CCSwitchDialog
+            open
+            onOpenChange={vi.fn()}
+            tokenKey='test-only'
+            apiKey={{
+              ...apiKey,
+              model_limits_enabled: true,
+              model_limits: 'allowed,other-group',
+            }}
+          />
+        </QueryClientProvider>
+      )
+      await userEvent
+        .setup()
+        .click(screen.getByRole('combobox', { name: 'Primary Model' }))
+      expect(
+        await screen.findByRole('option', { name: 'allowed' })
+      ).toBeVisible()
+      expect(get).toHaveBeenCalledWith('/api/user/models', {
+        params: { group: 'vip' },
+      })
+      expect(screen.queryByRole('option', { name: 'unlisted' })).toBeNull()
+      expect(screen.queryByRole('option', { name: 'other-group' })).toBeNull()
+    } finally {
+      get.mockRestore()
+    }
+  })
+
   it.each(['Claude', 'Codex', 'Gemini'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {
@@ -60,7 +107,9 @@ describe('CC Switch model selection', () => {
 
       expect(input).toHaveAttribute('aria-expanded', 'true')
       const list = await screen.findByRole('listbox')
-      const dialog = screen.getByRole('dialog', { name: 'Import to CC Switch' })
+      const dialog = screen.getByRole('dialog', {
+        name: 'Import to CC Switch',
+      })
       // The dialog is translated and clips overflow. Its popup must escape
       // that containing block to remain aligned and fully visible.
       expect(dialog).not.toContainElement(list)
@@ -104,10 +153,7 @@ describe('CC Switch model selection', () => {
 
     expect(await screen.findByText('No models found')).toBeVisible()
     await act(async () => {
-      queryClient.setQueryData(['user-models-ccswitch'], {
-        success: true,
-        data: ['gpt-5.4'],
-      })
+      queryClient.setQueryData(modelsQuery, ['gpt-5.4'])
     })
     await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
     await waitFor(() => expect(input).toHaveValue('gpt-5.4'))

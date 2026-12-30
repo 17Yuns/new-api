@@ -29,7 +29,11 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import {
+  formatNumber,
+  formatLogQuota,
+  formatTimestampToDate,
+} from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import {
@@ -37,6 +41,8 @@ import {
   formatModelName,
   formatReasoningDisplay,
   logTokenName,
+  logDurationSeconds,
+  cacheWriteTokenCount,
   parseLogOther,
   resolveReasoningInfo,
 } from '../lib/format'
@@ -79,6 +85,7 @@ export function CommonLogMobileCard<TData>(props: {
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
   const other = parseLogOther(log.other)
+  const useTime = logDurationSeconds(log.use_time, other)
   const displayable = isDisplayableLogType(log.type)
   const timing = isTimingLogType(log.type)
   const model = formatModelName(log)
@@ -169,11 +176,7 @@ export function CommonLogMobileCard<TData>(props: {
   const contentCell = props.cells.get('content')
   const channelCell = props.cells.get('channel')
   const cacheRead = other?.cache_tokens || 0
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m || 0) +
-      (other?.cache_creation_tokens_1h || 0) ||
-    other?.cache_creation_tokens ||
-    0
+  const cacheWrite = cacheWriteTokenCount(other)
   const showTokens =
     displayable &&
     props.cells.has('prompt_tokens') &&
@@ -238,8 +241,8 @@ export function CommonLogMobileCard<TData>(props: {
                   isTask={other?.is_task === true}
                   isSyncTask={other?.task_sync === true}
                   tokensPerSecond={
-                    log.use_time > 0 && log.completion_tokens > 0
-                      ? log.completion_tokens / log.use_time
+                    useTime > 0 && log.completion_tokens > 0
+                      ? log.completion_tokens / useTime
                       : null
                   }
                   streamStatus={other?.stream_status}
@@ -247,7 +250,7 @@ export function CommonLogMobileCard<TData>(props: {
               )}
               {props.cells.has('use_time') && (
                 <TimingMetricsCell
-                  useTimeSec={log.use_time}
+                  useTimeSec={useTime}
                   completionTokens={log.completion_tokens}
                   frtMs={other?.frt}
                   isStream={log.is_stream}
@@ -358,23 +361,23 @@ export function CommonLogMobileCard<TData>(props: {
           <span>
             {t('Input')}{' '}
             <span className='text-foreground tabular-nums'>
-              {log.prompt_tokens.toLocaleString()}
+              {formatNumber(log.prompt_tokens)}
             </span>
           </span>
           <span>
             {t('Output')}{' '}
             <span className='text-foreground tabular-nums'>
-              {log.completion_tokens.toLocaleString()}
+              {formatNumber(log.completion_tokens)}
             </span>
           </span>
           {cacheRead > 0 && (
             <span>
-              {t('Cache')} ↓ {cacheRead.toLocaleString()}
+              {t('Cache')} ↓ {formatNumber(cacheRead)}
             </span>
           )}
           {cacheWrite > 0 && (
             <span>
-              {t('Cache')} ↑ {cacheWrite.toLocaleString()}
+              {t('Cache')} ↑ {formatNumber(cacheWrite)}
             </span>
           )}
         </div>

@@ -55,6 +55,19 @@ const baseApiKey: ApiKey = {
 }
 
 describe('API key Auto group form mapping', () => {
+  test('keeps an elapsed Unix epoch expiry distinct from Never and rejects other negative values', () => {
+    const atEpoch = transformApiKeyToFormDefaults({
+      ...baseApiKey,
+      expired_time: 0,
+    })
+    expect(transformFormDataToPayload(atEpoch).expired_time).toBe(0)
+    const invalid = transformApiKeyToFormDefaults({
+      ...baseApiKey,
+      expired_time: -2,
+    })
+    expect(getApiKeyFormSchema(t).safeParse(invalid).success).toBe(false)
+  })
+
   test('treats legacy token responses without auto_groups as inheritance', () => {
     const legacyApiKey: Record<string, unknown> = { ...baseApiKey }
     delete legacyApiKey.auto_groups

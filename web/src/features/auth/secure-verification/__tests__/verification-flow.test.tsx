@@ -427,6 +427,30 @@ it('does not reopen after a cancelled method query finishes', async () => {
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
 
+it('selects 2FA when the server marks Passkey unavailable', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...passwordRequirements,
+        methods: [
+          {
+            method: 'passkey',
+            available: false,
+            reason: 'Passkey authentication is disabled.',
+          },
+          { method: '2fa', available: true },
+        ],
+      },
+    },
+  })
+  render(<Harness onResult={vi.fn()} />)
+  await userEvent.setup().click(screen.getByText('Protected action'))
+  expect(
+    await screen.findByLabelText('Authenticator code or backup code')
+  ).toBeVisible()
+})
+
 it('keeps an enrolled Passkey unavailable when this browser cannot use it', async () => {
   vi.stubGlobal('PublicKeyCredential', undefined)
   vi.spyOn(api, 'get').mockResolvedValue({

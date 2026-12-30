@@ -51,12 +51,18 @@ import {
   updateBillingPreference,
 } from '@/features/subscriptions/api'
 import { SubscriptionPurchaseDialog } from '@/features/subscriptions/components/dialogs/subscription-purchase-dialog'
-import { formatDuration, formatResetPeriod } from '@/features/subscriptions/lib'
+import {
+  formatPlanPrice,
+  formatTimestamp,
+  formatDuration,
+  formatResetPeriod,
+} from '@/features/subscriptions/lib'
 import type {
   PlanRecord,
   UserSubscriptionRecord,
 } from '@/features/subscriptions/types'
-import { formatQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -72,7 +78,9 @@ interface SubscriptionPlansCardProps {
 
 function getEpayMethods(payMethods: PaymentMethod[] = []): PaymentMethod[] {
   return payMethods.filter(
-    (m) => m?.type && m.type !== 'stripe' && m.type !== 'creem'
+    (m) =>
+      m?.type &&
+      !['stripe', 'creem', 'waffo', 'waffo_pancake', 'balance'].includes(m.type)
   )
 }
 
@@ -100,8 +108,10 @@ export function SubscriptionPlansCard({
   userQuota,
   onPurchaseSuccess,
 }: SubscriptionPlansCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
+  const [now, setNow] = useState(() => Date.now() / 1000)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [activeSubscriptions, setActiveSubscriptions] = useState<
     UserSubscriptionRecord[]
@@ -117,9 +127,13 @@ export function SubscriptionPlansCard({
   const [purchaseOpen, setPurchaseOpen] = useState(false)
   const [selectedPlan, setSelectedPlan] = useState<PlanRecord | null>(null)
 
-  const enableStripe = !!topupInfo?.enable_stripe_topup
-  const enableCreem = !!topupInfo?.enable_creem_topup
-  const enableWaffoPancake = !!topupInfo?.enable_waffo_pancake_topup
+  const enableStripe =
+    topupInfo?.enable_stripe_subscription ?? !!topupInfo?.enable_stripe_topup
+  const enableCreem =
+    topupInfo?.enable_creem_subscription ?? !!topupInfo?.enable_creem_topup
+  const enableWaffoPancake =
+    topupInfo?.enable_waffo_pancake_subscription ??
+    !!topupInfo?.enable_waffo_pancake_topup
   const enableOnlineTopUp = !!topupInfo?.enable_online_topup
   const epayMethods = useMemo(
     () => getEpayMethods(topupInfo?.pay_methods),
@@ -165,7 +179,7 @@ export function SubscriptionPlansCard({
   const handleRefresh = async () => {
     setRefreshing(true)
     try {
-      await fetchSelfSubscription()
+      await Promise.all([fetchPlans(), fetchSelfSubscription()])
     } finally {
       setRefreshing(false)
     }
@@ -190,6 +204,11 @@ export function SubscriptionPlansCard({
     }
   }
 
+  const scheduledCount = allSubscriptions.filter(
+    ({ subscription }) => subscription.status === 'scheduled'
+  ).length
+  const inactiveCount =
+    allSubscriptions.length - activeSubscriptions.length - scheduledCount
   const hasActive = activeSubscriptions.length > 0
   const hasAny = allSubscriptions.length > 0
   const isAvailable = loading || plans.length > 0 || hasAny
@@ -222,10 +241,15 @@ export function SubscriptionPlansCard({
     return map
   }, [plans])
 
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now() / 1000), 60_000)
+    return () => window.clearInterval(id)
+  }, [])
+
   const getRemainingDays = (sub: UserSubscriptionRecord) => {
     const endTime = sub?.subscription?.end_time || 0
     if (!endTime) return 0
-    const now = Date.now() / 1000
+
     return Math.max(0, Math.ceil((endTime - now) / 86400))
   }
 
@@ -292,12 +316,16 @@ export function SubscriptionPlansCard({
                     {t('No Active')}
                   </span>
                 )}
-                {allSubscriptions.length > activeSubscriptions.length && (
+                {scheduledCount > 0 && (
+                  <span className='text-muted-foreground'>
+                    · {scheduledCount} {t('Scheduled')}
+                  </span>
+                )}
+                {inactiveCount > 0 && (
                   <>
                     <span className='text-muted-foreground/30'>·</span>
                     <span className='text-muted-foreground'>
-                      {allSubscriptions.length - activeSubscriptions.length}{' '}
-                      {t('expired')}
+                      {inactiveCount} {t('Inactive')}
                     </span>
                   </>
                 )}
@@ -408,9 +436,10 @@ export function SubscriptionPlansCard({
                     planTitleMap.get(subscription?.plan_id) || ''
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
-                  const now = Date.now() / 1000
+
                   const isExpired = (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
+                  const isScheduled = subscription?.status === 'scheduled'
                   const isActive =
                     subscription?.status === 'active' && !isExpired
                   const nextResetTime = subscription?.next_reset_time ?? 0
@@ -421,7 +450,15 @@ export function SubscriptionPlansCard({
                       copyable={false}
                     />
                   )
-                  if (isActive) {
+                  if (isScheduled) {
+                    statusBadge = (
+                      <StatusBadge
+                        label={t('Scheduled')}
+                        variant='info'
+                        copyable={false}
+                      />
+                    )
+                  } else if (isActive) {
                     statusBadge = (
                       <StatusBadge
                         label={t('Active')}
@@ -440,7 +477,7 @@ export function SubscriptionPlansCard({
                   }
 
                   let endTimeLabel = t('Expired at')
-                  if (isActive) {
+                  if (isActive || isScheduled) {
                     endTimeLabel = t('Until')
                   } else if (isCancelled) {
                     endTimeLabel = t('Cancelled at')
@@ -468,43 +505,47 @@ export function SubscriptionPlansCard({
                           </span>
                         )}
                       </div>
+                      {isScheduled && (
+                        <div className='text-muted-foreground mt-1.5'>
+                          {t('Starts at')}{' '}
+                          {formatTimestamp(subscription.start_time)}
+                        </div>
+                      )}
                       <div className='text-muted-foreground mt-1.5'>
-                        {endTimeLabel}{' '}
-                        {new Date(
-                          (subscription?.end_time || 0) * 1000
-                        ).toLocaleString()}
+                        {endTimeLabel} {formatTimestamp(subscription.end_time)}
                       </div>
                       {isActive && nextResetTime > 0 && (
                         <div className='text-muted-foreground mt-1'>
-                          {t('Next reset')}:{' '}
-                          {new Date(nextResetTime * 1000).toLocaleString()}
+                          {t('Next reset')}: {formatTimestamp(nextResetTime)}
                         </div>
                       )}
-                      <div className='text-muted-foreground mt-1'>
-                        {t('Total Quota')}:{' '}
-                        {totalAmount > 0 ? (
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={<span className='cursor-help' />}
-                            >
-                              {formatQuota(usedAmount)}/
-                              {formatQuota(totalAmount)} · {t('Remaining')}{' '}
-                              {formatQuota(remainAmount)}
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {t('Raw Quota')}: {usedAmount}/{totalAmount} ·{' '}
-                              {t('Remaining')} {remainAmount}
-                            </TooltipContent>
-                          </Tooltip>
-                        ) : (
-                          t('Unlimited')
-                        )}
-                        {totalAmount > 0 && (
-                          <span className='ml-2'>
-                            {t('Used')} {usagePercent}%
-                          </span>
-                        )}
-                      </div>
+                      {!isScheduled && (
+                        <div className='text-muted-foreground mt-1'>
+                          {t('Total Quota')}:{' '}
+                          {totalAmount > 0 ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={<span className='cursor-help' />}
+                              >
+                                {formatQuota(usedAmount)}/
+                                {formatQuota(totalAmount)} · {t('Remaining')}{' '}
+                                {formatQuota(remainAmount)}
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                {t('Raw Quota')}: {usedAmount}/{totalAmount} ·{' '}
+                                {t('Remaining')} {remainAmount}
+                              </TooltipContent>
+                            </Tooltip>
+                          ) : (
+                            t('Unlimited')
+                          )}
+                          {totalAmount > 0 && (
+                            <span className='ml-2'>
+                              {t('Used')} {usagePercent}%
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {totalAmount > 0 && isActive && (
                         <Progress value={usagePercent} className='mt-2 h-1.5' />
                       )}
@@ -529,13 +570,24 @@ export function SubscriptionPlansCard({
               const plan = p?.plan
               if (!plan) return null
               const totalAmount = Number(plan.total_amount || 0)
-              const price = Number(plan.price_amount || 0).toFixed(2)
+              const price = formatPlanPrice(plan)
               const isPopular = index === 0 && plans.length > 1
               const limit = Number(plan.max_purchase_per_user || 0)
               const count = planPurchaseCountMap.get(plan.id) || 0
               const reached = limit > 0 && count >= limit
 
+              const renewalLabel = {
+                extend: t('Repeat purchases extend this plan'),
+                choice: t('Choose when a repeat purchase starts'),
+                immediate: null,
+              }[plan.activation_mode ?? 'immediate']
               const benefits = [
+                plan.concurrency_limit
+                  ? t('Concurrent requests per account: {{limit}}', {
+                      limit: formatNumber(plan.concurrency_limit, locale),
+                    })
+                  : null,
+                renewalLabel,
                 `${t('Validity Period')}: ${formatDuration(plan, t)}`,
                 formatResetPeriod(plan, t) !== t('No Reset')
                   ? `${t('Quota Reset')}: ${formatResetPeriod(plan, t)}`
@@ -581,7 +633,7 @@ export function SubscriptionPlansCard({
 
                     <div className='py-2'>
                       <span className='text-primary text-2xl font-bold'>
-                        ${price}
+                        {price}
                       </span>
                     </div>
 
@@ -635,11 +687,13 @@ export function SubscriptionPlansCard({
       </TitledCard>
 
       <SubscriptionPurchaseDialog
+        key={selectedPlan?.plan.id}
         open={purchaseOpen}
         onOpenChange={(open) => {
           setPurchaseOpen(open)
           if (!open) {
-            fetchSelfSubscription()
+            void fetchPlans()
+            void fetchSelfSubscription()
           }
         }}
         plan={selectedPlan}

@@ -18,7 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+import { createAppQueryClient } from '@/lib/query-client'
 
 import type { TaskLog } from '../../types'
 import { TaskArtifactsCell } from '../task-artifacts'
@@ -58,6 +62,57 @@ function renderCell(log: TaskLog) {
 }
 
 describe('task artifacts cell', () => {
+  test('keeps a failed video preview on the task page and retries in place', async () => {
+    const user = userEvent.setup()
+    const redirect = vi.fn()
+    const client = createAppQueryClient(redirect)
+    const get = vi
+      .spyOn(api, 'get')
+      .mockRejectedValueOnce({ response: { status: 500 } })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            artifacts: [
+              {
+                type: 'video',
+                key: 'video',
+                mime_type: 'video/webm',
+                content_url: `https://example.org/v1/tasks/task-public/artifacts/video/content?access=${'a'.repeat(43)}`,
+              },
+            ],
+          },
+        },
+      })
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <TaskArtifactsCell
+            log={taskLog({
+              video_expires_at: Math.ceil(Date.now() / 1000) + 600,
+            })}
+          />
+        </QueryClientProvider>
+      )
+      await user.click(screen.getByRole('button', { name: 'Artifacts' }))
+      expect(await screen.findByText('Failed to load artifacts')).toBeVisible()
+      expect(redirect).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText('Download')).toBeVisible()
+      expect(screen.queryByText('Failed to load artifacts')).toBeNull()
+    } finally {
+      get.mockRestore()
+      client.clear()
+    }
+  })
+
+  test('expired gateway videos no longer offer an artifact download', () => {
+    renderCell(taskLog({ video_expires_at: 1 }))
+    expect(screen.getByText('Video expired')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: /Artifacts/ })
+    ).not.toBeInTheDocument()
+  })
   test('given a synchronous result the gateway did not retain, a hint replaces the artifacts button', () => {
     renderCell(taskLog({ result_discarded: true }))
 

@@ -22,6 +22,8 @@ import type { UsageLog } from '../data/schema'
 import {
   formatClientDisplay,
   logTokenName,
+  logDurationSeconds,
+  cacheWriteTokenCount,
   parseLogOther,
   renderLogContent,
 } from './format'
@@ -68,11 +70,7 @@ export function getLogCsvRow(
 ): string[] {
   const other = parseLogOther(log.other ?? '')
   const usage = isDisplayableLogType(log.type)
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m ?? 0) +
-      (other?.cache_creation_tokens_1h ?? 0) ||
-    other?.cache_creation_tokens ||
-    0
+  const cacheWrite = cacheWriteTokenCount(other)
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -93,7 +91,9 @@ export function getLogCsvRow(
     usage ? String(other?.cache_tokens ?? 0) : '',
     usage ? String(cacheWrite) : '',
     usage ? formatLogQuota(log.quota ?? 0) : '',
-    isTimingLogType(log.type) ? `${log.use_time ?? 0}s` : '',
+    isTimingLogType(log.type)
+      ? `${logDurationSeconds(log.use_time ?? 0, other)}s`
+      : '',
     formatClientDisplay(other?.client_info, true, t),
     log.ip ?? '',
     log.request_id ?? '',

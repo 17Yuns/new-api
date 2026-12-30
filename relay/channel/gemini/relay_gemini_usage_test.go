@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,9 +12,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relaymode "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -147,7 +151,6 @@ func TestGeminiChatStreamHandlerClaudeFirstFrameUsesUpstreamUsage(t *testing.T) 
 func TestGeminiChatHandlerCompletionTokensExcludeToolUsePromptTokens(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -255,7 +258,6 @@ func TestGeminiStreamHandlerCompletionTokensExcludeToolUsePromptTokens(t *testin
 func TestGeminiTextGenerationHandlerPromptTokensIncludeToolUsePromptTokens(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:generateContent", nil)
 
@@ -302,10 +304,9 @@ func TestGeminiTextGenerationHandlerPromptTokensIncludeToolUsePromptTokens(t *te
 	require.Equal(t, 1120, usage.CompletionTokenDetails.ReasoningTokens)
 }
 
-func TestGeminiChatHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *testing.T) {
+func TestGeminiChatHandlerRecoversPromptTokensFromTotalAndOutput(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -348,12 +349,12 @@ func TestGeminiChatHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *tes
 	usage, newAPIError := GeminiChatHandler(c, info, resp)
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
-	require.Equal(t, 20, usage.PromptTokens)
-	require.Equal(t, 100, usage.CompletionTokens)
-	require.Equal(t, 110, usage.TotalTokens)
+	assert.Equal(t, 10, usage.PromptTokens)
+	assert.Equal(t, 100, usage.CompletionTokens)
+	assert.Equal(t, 110, usage.TotalTokens)
 }
 
-func TestGeminiStreamHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *testing.T) {
+func TestGeminiStreamHandlerRecoversPromptTokensFromTotalAndOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -405,15 +406,14 @@ func TestGeminiStreamHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *t
 	})
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
-	require.Equal(t, 20, usage.PromptTokens)
-	require.Equal(t, 100, usage.CompletionTokens)
-	require.Equal(t, 110, usage.TotalTokens)
+	assert.Equal(t, 10, usage.PromptTokens)
+	assert.Equal(t, 100, usage.CompletionTokens)
+	assert.Equal(t, 110, usage.TotalTokens)
 }
 
-func TestGeminiTextGenerationHandlerUsesEstimatedPromptTokensWhenUsagePromptMissing(t *testing.T) {
+func TestGeminiTextGenerationHandlerRecoversPromptTokensFromTotalAndOutput(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:generateContent", nil)
 
@@ -455,15 +455,34 @@ func TestGeminiTextGenerationHandlerUsesEstimatedPromptTokensWhenUsagePromptMiss
 	usage, newAPIError := GeminiTextGenerationHandler(c, info, resp)
 	require.Nil(t, newAPIError)
 	require.NotNil(t, usage)
-	require.Equal(t, 20, usage.PromptTokens)
-	require.Equal(t, 100, usage.CompletionTokens)
-	require.Equal(t, 110, usage.TotalTokens)
+	assert.Equal(t, 10, usage.PromptTokens)
+	assert.Equal(t, 100, usage.CompletionTokens)
+	assert.Equal(t, 110, usage.TotalTokens)
+}
+
+func TestGeminiPromptEstimateWithIncompleteUsage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		metadata   dto.GeminiUsageMetadata
+		completion int
+	}{
+		{"missing total", dto.GeminiUsageMetadata{CandidatesTokenCount: 90, ThoughtsTokenCount: 10}, 100},
+		{"total smaller than estimate", dto.GeminiUsageMetadata{TotalTokenCount: 12}, 0},
+		{"total omits thoughts", dto.GeminiUsageMetadata{TotalTokenCount: 90, CandidatesTokenCount: 90, ThoughtsTokenCount: 10}, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := buildUsageFromGeminiMetadata(&tc.metadata, 20)
+			assert.Equal(t, 20, usage.PromptTokens)
+			assert.Equal(t, tc.completion, usage.CompletionTokens)
+			assert.Equal(t, tc.metadata.TotalTokenCount, usage.TotalTokens)
+		})
+	}
 }
 
 func TestGeminiChatHandlerMissingUsageMetadataBuildsEstimatedBillingUsage(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -570,7 +589,6 @@ func TestGeminiStreamHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *
 func TestGeminiChatHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *testing.T) {
 	t.Parallel()
 
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 
@@ -1028,4 +1046,122 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 			assert.Equal(t, tt.want, counts)
 		})
 	}
+}
+
+type geminiStreamCancelOnClose struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (s geminiStreamCancelOnClose) Close() error {
+	s.cancel()
+	return nil
+}
+
+func TestNativeImageQuotaAtSettlement(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+
+	const image = `{"inlineData":{"mimeType":"image/png","data":"aQ=="}}`
+	const draft = `{"thought":true,"inlineData":{"mimeType":"image/jpeg","data":"YQ=="}}`
+	const empty = `{"inlineData":{"mimeType":"image/png","data":" "}}`
+	const pattern = `{"candidates":[{"content":{"parts":[%s]}}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":8,"totalTokenCount":10}}`
+	const expr = `tier("render", fixed(0.01)) * image_count`
+	frame := fmt.Sprintf(pattern, image)
+	mixed := fmt.Sprintf(pattern, strings.Join([]string{image, draft, empty, image, image}, ","))
+	const end = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
+	single := "data: " + frame + "\n\n"
+	for _, tc := range []struct {
+		name     string
+		body     string
+		reserved int
+		want     int
+	}{
+		{"metadata does not hide rendered images", mixed, 1, 15000},
+		{"only drafts and placeholders", fmt.Sprintf(pattern, draft+","+empty), 2, 10000},
+		{"untrusted excess", fmt.Sprintf(pattern, strings.Repeat(image+",", dto.MaxImageN)+image), 2, 10000},
+		{"no token metadata", geminiInlineFrame("image/jpeg", "Zg=="), 3, 5000},
+		{"complete stream", single + single + end, 3, 10000},
+		{"done marker", single + "data: [DONE]\n\n", 2, 5000},
+		{"cut short", single, 2, 10000},
+		{"cut after additional output", single + single, 1, 10000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/test:generateContent", nil)
+			info := &relaycommon.RelayInfo{
+				RelayMode: relaymode.RelayModeGemini, IsStream: strings.HasPrefix(tc.body, "data:"),
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"},
+				TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+					BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+					QuotaPerUnit: 500000, GroupRatio: 1, EstimatedImageCount: new(tc.reserved),
+				},
+			}
+			_, apiErr := new(Adaptor).DoResponse(c, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, info)
+			require.Nil(t, apiErr)
+			ok, cost, result := service.TryTieredSettle(info, billingexpr.TokenParams{})
+			require.True(t, ok)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.want, cost)
+			assert.Equal(t, tc.reserved, info.RequestedImageCount())
+			assert.Contains(t, w.Body.String(), "inlineData")
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		first    string
+		reserved int
+		want     int
+	}{
+		{"disconnect keeps reservation after buffered DONE", frame, 3, 15000},
+		{"disconnect charges additional images already seen", mixed, 1, 15000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1beta/models/test:streamGenerateContent", nil)
+			info := &relaycommon.RelayInfo{
+				RelayMode: relaymode.RelayModeGemini, IsStream: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"},
+				TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+					BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+					QuotaPerUnit: 500000, GroupRatio: 1, EstimatedImageCount: new(tc.reserved),
+				},
+			}
+			body := "data: " + tc.first + "\n\n" + single + single + "data: [DONE]\n\n"
+			resp := &http.Response{Body: geminiStreamCancelOnClose{strings.NewReader(body), cancel}}
+			_, apiErr := geminiStreamHandler(c, info, resp, func(string, *dto.GeminiChatResponse) bool {
+				// Stall the first write until the scanner has buffered the rest and closed the upstream.
+				<-ctx.Done()
+				return false
+			})
+			require.Nil(t, apiErr)
+			ok, cost, _ := service.TryTieredSettle(info, billingexpr.TokenParams{})
+			require.True(t, ok)
+			assert.Equal(t, tc.want, cost)
+		})
+	}
+
+	t.Run("flat price stays per request", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/test:generateContent", nil)
+		info := &relaycommon.RelayInfo{RelayMode: relaymode.RelayModeGemini, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"}}
+		info.PriceData.UsePrice = true
+		_, err := GeminiTextGenerationHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(mixed))})
+		require.Nil(t, err)
+		assert.NotContains(t, info.PriceData.OtherRatios(), "n")
+	})
+	t.Run("conversion can discard image candidates", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := newGeminiResponsesRelayInfo(false)
+		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", EstimatedImageCount: new(1)}
+		_, err := GeminiResponsesHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(mixed))})
+		require.Nil(t, err)
+		assert.Nil(t, info.BillingImageCount)
+	})
 }

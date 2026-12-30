@@ -87,13 +87,14 @@ export function markOAuthPopup(
   storage: OAuthModeStorage | null | undefined,
   provider: string,
   state: string,
-  intent: 'bind' | 'verify'
+  intent: 'bind' | 'verify',
+  channel?: string
 ): boolean {
   if (!storage || !provider || !state) return false
 
   try {
     const key = `${OAUTH_POPUP_FLOW_KEY_PREFIX}${provider}`
-    const marker = JSON.stringify({ state, intent })
+    const marker = JSON.stringify({ state, intent, channel })
     storage.setItem(key, marker)
     return storage.getItem(key) === marker
   } catch {
@@ -101,39 +102,40 @@ export function markOAuthPopup(
   }
 }
 
-/**
- * Resolve how a callback on `/oauth/:provider` should be handled.
- *
- * A bind requires all three pieces of evidence: our own stamp for this exact
- * provider and state, plus a live opener to hand the result back to. Anything
- * else is a login, which is also the safe default — a login callback recovers
- * on its own, while a wrongly assumed bind can only time out.
- */
+// COOP may detach the opener while preserving this tab's sessionStorage.
+// Only the original popup has the random return channel for this exact state.
 export function resolveOAuthCallbackMode(
   provider: string,
   state: string,
   { opener, storage }: OAuthCallbackModeContext
-): OAuthCallbackMode {
-  if (!opener || opener.closed || !storage || !state) return 'login'
+): { mode: OAuthCallbackMode; channel?: string } {
+  const login = { mode: 'login' } as const
+  if (!storage || !provider || !state) return login
 
   try {
     const value = storage.getItem(`${OAUTH_POPUP_FLOW_KEY_PREFIX}${provider}`)
-    if (!value) return 'login'
+    if (!value) return login
     const marker: unknown = JSON.parse(value)
     if (
       !marker ||
       typeof marker !== 'object' ||
       !('state' in marker) ||
-      !('intent' in marker)
+      marker.state !== state ||
+      !('intent' in marker) ||
+      (marker.intent !== 'bind' && marker.intent !== 'verify')
     ) {
-      return 'login'
+      return login
     }
-    if (marker.state !== state) return 'login'
-    if (marker.intent === 'bind' || marker.intent === 'verify') {
-      return marker.intent
+    if (opener && !opener.closed) return { mode: marker.intent }
+    if (
+      'channel' in marker &&
+      typeof marker.channel === 'string' &&
+      /^oauth-popup:[a-f0-9]{32}$/.test(marker.channel)
+    ) {
+      return { mode: marker.intent, channel: marker.channel }
     }
   } catch {
-    return 'login'
+    return login
   }
-  return 'login'
+  return login
 }

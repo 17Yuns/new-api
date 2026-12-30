@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -82,6 +82,58 @@ function renderDrawer(currentRow?: User) {
 afterEach(() => {
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
+})
+
+it('keeps the selected user when an earlier detail request finishes last', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const current = {
+    ...target,
+    id: 3,
+    username: 'next-user',
+    display_name: 'Second user',
+  }
+  let finish!: (result: { data: { success: boolean; data: User } }) => void
+  const earlier = new Promise<{ data: { success: boolean; data: User } }>(
+    (resolve) => {
+      finish = resolve
+    }
+  )
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/2') return earlier
+    if (url === '/api/user/3') return { data: { success: true, data: current } }
+    return {
+      data: {
+        success: true,
+        data: url === '/api/authz/catalog' ? { resources: [], roles: [] } : [],
+      },
+    }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const drawer = (row: User) => (
+    <QueryClientProvider client={client}>
+      <UsersProvider>
+        <UsersMutateDrawer
+          open
+          onOpenChange={() => undefined}
+          currentRow={row}
+        />
+      </UsersProvider>
+    </QueryClientProvider>
+  )
+  const { rerender } = render(drawer(target))
+  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/user/2'))
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  rerender(drawer(current))
+  expect(await screen.findByDisplayValue('next-user')).toBeVisible()
+  await act(async () => {
+    finish({ data: { success: true, data: target } })
+    await earlier
+  })
+  expect(screen.getByDisplayValue('next-user')).toBeVisible()
+  expect(screen.queryByDisplayValue(target.username)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
 })
 
 it('editing a user shows password strength only after a new password is typed', async () => {

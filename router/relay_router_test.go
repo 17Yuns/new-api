@@ -2,6 +2,7 @@ package router
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,11 +10,17 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -180,4 +187,64 @@ func setupRelayRouterTestDB(t *testing.T) {
 			require.NoError(t, os.Unsetenv("SQL_DSN"))
 		}
 	})
+}
+
+// A token and the dashboard belonging to the same account share the request
+// budget. Fetching an existing job must still work after that budget runs out.
+func TestRelayRequestLimitsAcrossSubmissionRoutes(t *testing.T) {
+	h := newRelayHarness(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Midjourney{}, &model.UserSession{}))
+	h.install(t, h.newChannel(constant.ChannelTypeOpenAI, "local-only"))
+	h.upstream.respond = respondWith(http.StatusOK, "application/json", chatReply)
+	session, err := service.CreateLoginSession(h.userID, "password", "127.0.0.1", "rate-test")
+	require.NoError(t, err)
+	before := ratio_setting.GetUserGroupsCopy()
+	enabled, rdb, useRedis := setting.ModelRequestRateLimitEnabled, common.RDB, common.RedisEnabled
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		common.RDB, common.RedisEnabled = rdb, useRedis
+		assert.NoError(t, client.Close())
+		setting.ModelRequestRateLimitEnabled = enabled
+		assert.NoError(t, ratio_setting.UpdateUserGroupsFromMap(before))
+	})
+	common.RDB, common.RedisEnabled = client, true
+	setting.ModelRequestRateLimitEnabled = false
+	require.NoError(t, ratio_setting.UpdateUserGroupsFromMap(map[string]ratio_setting.UserGroupConfig{
+		"default": {DiscountRatio: 1, RequestLimit: 1, RequestWindowMinutes: 5, DefaultPricingGroup: "default"},
+	}))
+	require.NoError(t, model.DB.Create(&model.Midjourney{UserId: h.userID, MjId: "existing"}).Error)
+	resp := h.post(t, "/v1/chat/completions", relayTestBody)
+	require.Equal(t, http.StatusOK, resp.status, resp.body)
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{http.MethodPost, "/mj/submit/imagine", `{"prompt":"a cat"}`, http.StatusTooManyRequests},
+		{http.MethodPost, "/fast/mj/submit/imagine", `{"prompt":"a cat"}`, http.StatusTooManyRequests},
+		{http.MethodPost, "/pg/chat/completions", relayTestBody, http.StatusTooManyRequests},
+		{http.MethodGet, "/mj/task/existing/fetch", "", http.StatusOK},
+		{http.MethodPost, "/mj/task/list-by-condition", `{"ids":["existing"]}`, http.StatusOK},
+	} {
+		req, err := http.NewRequest(tc.method, h.gateway.URL+tc.path, strings.NewReader(tc.body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		if tc.path == "/pg/chat/completions" {
+			req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		}
+		res, err := h.gateway.Client().Do(req)
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, res.StatusCode, tc.path)
+		payload, err := io.ReadAll(res.Body)
+		require.NoError(t, res.Body.Close())
+		require.NoError(t, err)
+		if tc.status == http.StatusOK {
+			assert.Contains(t, string(payload), "existing", tc.path)
+		} else {
+			assert.Contains(t, string(payload), "request limit", tc.path)
+		}
+	}
+	h.waitIdle(t)
+	assert.Equal(t, 1, len(h.upstream.captured()))
 }

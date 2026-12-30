@@ -48,7 +48,7 @@ type UserSession struct {
 	RefreshHash         string `json:"-" gorm:"type:char(64);not null"`
 	PreviousRefreshHash string `json:"-" gorm:"type:varchar(64)"`
 	PreviousValidUntil  int64  `json:"-" gorm:"type:bigint;not null;default:0"`
-	LoginMethod         string `json:"login_method" gorm:"type:varchar(32);not null"`
+	LoginMethod         string `json:"login_method" gorm:"type:varchar(70);not null"` // oauth: and up to 64 characters for the provider slug
 	IP                  string `json:"ip" gorm:"type:varchar(64)"`
 	UserAgent           string `json:"user_agent" gorm:"type:text"`
 	CreatedAt           int64  `json:"created_at" gorm:"autoCreateTime;column:created_at;index:idx_user_sessions_user_created,priority:2"`

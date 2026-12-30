@@ -29,10 +29,10 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
 	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}))
 	const newEmail, existingEmail = "new@example.org", "existing@example.org"
-	require.NoError(t, model.DB.Create(&model.User{
-		Username: "existing", Email: existingEmail, Status: common.UserStatusEnabled,
-	}).Error)
+	existing := model.User{Username: "existing", Email: existingEmail, Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(&existing).Error)
 
 	previousRegister, previousPasswordRegister := common.RegisterEnabled, common.PasswordRegisterEnabled
 	previousEmail, previousLogin := common.EmailVerificationEnabled, common.PasswordLoginEnabled
@@ -89,12 +89,12 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 			if tc.token == "unconfigured" {
 				common.TurnstileSecretKey = ""
 			}
-			email, purpose := newEmail, common.EmailVerificationPurpose
+			email, purpose := newEmail, model.AuthFlowPurposeRegistration
 			if tc.path == "/api/reset_password" {
-				email, purpose = existingEmail, common.PasswordResetPurpose
+				email, purpose = existingEmail, model.AuthFlowPurposePasswordReset
 			}
-			common.RegisterVerificationCodeWithKey(email, "previous", purpose)
-			t.Cleanup(func() { common.DeleteKey(email, purpose) })
+			_, err := model.IssueAccountEmailCode(email, "previous", purpose, &existing)
+			require.NoError(t, err)
 			var recipients []string
 			http.DefaultTransport = authEmailTransport(func(req *http.Request) (*http.Response, error) {
 				status, body := http.StatusOK, `{"success":true}`
@@ -139,7 +139,8 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 				assert.Equal(t, []string{email}, recipients)
 			} else {
 				assert.Empty(t, recipients)
-				assert.True(t, common.VerifyCodeWithKey(email, "previous", purpose), "a rejected request must not replace an existing code")
+				_, err := model.VerifyAccountEmailCode(email, "previous", purpose)
+				assert.NoError(t, err, "a rejected request must not replace an existing code")
 			}
 		})
 	}
@@ -151,9 +152,11 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 			t.Errorf("unexpected request to %s for unknown address", req.URL.Host)
 			return nil, assert.AnError
 		})
-		for _, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
 			rec := httptest.NewRecorder()
-			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+newEmail, nil))
+			req := httptest.NewRequest(http.MethodGet, "/api/reset_password?email="+newEmail, nil)
+			req.RemoteAddr = []string{"192.0.2.1:1234", "192.0.2.2:1234", "192.0.2.3:1234"}[i]
+			engine.ServeHTTP(rec, req)
 			require.NoError(t, controller.WaitForAccountEmails(t.Context()))
 			require.Equal(t, want, rec.Code)
 			if want == http.StatusOK {

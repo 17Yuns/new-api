@@ -31,15 +31,43 @@ type ollamaChatStreamChunk struct {
 		ToolCalls []OllamaToolCall `json:"tool_calls"`
 	} `json:"message"`
 	// generate
-	Response           string `json:"response"`
-	Done               bool   `json:"done"`
-	DoneReason         string `json:"done_reason"`
-	TotalDuration      int64  `json:"total_duration"`
-	LoadDuration       int64  `json:"load_duration"`
-	PromptEvalCount    int    `json:"prompt_eval_count"`
-	EvalCount          int    `json:"eval_count"`
-	PromptEvalDuration int64  `json:"prompt_eval_duration"`
-	EvalDuration       int64  `json:"eval_duration"`
+	Response              string `json:"response"`
+	Done                  bool   `json:"done"`
+	DoneReason            string `json:"done_reason"`
+	TotalDuration         int64  `json:"total_duration"`
+	LoadDuration          int64  `json:"load_duration"`
+	PromptEvalCachedCount int    `json:"prompt_eval_cached_count"`
+	PromptEvalCount       int    `json:"prompt_eval_count"`
+	EvalCount             int    `json:"eval_count"`
+	PromptEvalDuration    int64  `json:"prompt_eval_duration"`
+	EvalDuration          int64  `json:"eval_duration"`
+}
+
+// observeGeneration reads both /api/chat and /api/generate before a missing
+// done_reason is filled with "stop" for the OpenAI response.
+func (chunk *ollamaChatStreamChunk) usage() *dto.Usage {
+	usage := &dto.Usage{PromptTokens: chunk.PromptEvalCount, CompletionTokens: chunk.EvalCount, TotalTokens: chunk.PromptEvalCount + chunk.EvalCount}
+	// Cached tokens are a subset of the input, not additional tokens.
+	if n := chunk.PromptEvalCachedCount; n > 0 && n <= usage.PromptTokens {
+		usage.PromptTokensDetails.CachedTokens = n
+	}
+	return usage
+}
+
+func (chunk *ollamaChatStreamChunk) observeGeneration(info *relaycommon.RelayInfo) {
+	info.Generation.HasOutput = info.Generation.HasOutput || chunk.Response != "" || chunk.EvalCount > 0
+	if msg := chunk.Message; msg != nil && !info.Generation.HasOutput {
+		thinking := strings.TrimSpace(string(msg.Thinking))
+		info.Generation.HasOutput = msg.Content != "" || len(msg.ToolCalls) != 0 ||
+			thinking != "" && thinking != "null" && thinking != `""`
+	}
+	if info.StreamStatus == nil {
+		info.Generation.JSONUnfinished = !chunk.Done || chunk.DoneReason == "error"
+	} else if chunk.DoneReason == "error" {
+		info.StreamStatus.MarkFailed(chunk.DoneReason, "", 0)
+	} else if chunk.Done {
+		info.StreamStatus.MarkCompleted()
+	}
 }
 
 func ollamaToolCallsToOpenAI(toolCalls []OllamaToolCall, startIndex int, includeIndex bool) ([]dto.ToolCallResponse, int) {
@@ -148,6 +176,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	helper.SetEventStreamHeaders(c)
 	scanner := helper.NewStreamScanner(resp.Body)
+	defer helper.TrackGenerationStream(c, info, scanner)()
 	usage := &dto.Usage{}
 	var model = info.UpstreamModelName
 	var responseId = common.GetUUID()
@@ -169,6 +198,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			logger.LogError(c, common.LogText("ollama stream json decode error: %s line=%s", err.Error(), line))
 			return usage, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		chunk.observeGeneration(info)
 		if chunk.Model != "" {
 			model = chunk.Model
 		}
@@ -188,14 +218,12 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 		}
 		// finalize once and break loop
-		usage.PromptTokens = chunk.PromptEvalCount
-		usage.CompletionTokens = chunk.EvalCount
-		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		usage = chunk.usage()
 		finishReason := chunk.DoneReason
 		if finishReason == "" {
-			finishReason = "stop"
+			finishReason = constant.FinishReasonStop
 		}
-		if toolCallIndex > 0 {
+		if toolCallIndex > 0 && finishReason == constant.FinishReasonStop {
 			finishReason = constant.FinishReasonToolCalls
 		}
 		// emit stop delta
@@ -205,7 +233,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 		}
 		// emit usage frame
-		if final := helper.GenerateFinalUsageResponse(responseId, created, model, *usage); final != nil {
+		if final := helper.GenerateFinalUsageResponse(responseId, created, model, *usage); final != nil && (info.RelayFormat != types.RelayFormatOpenAI || info.ShouldIncludeUsage && !info.FollowStreamUsage) {
 			if data, err := common.Marshal(final); err == nil {
 				_ = helper.StringData(c, string(data))
 			}
@@ -253,6 +281,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			}
 			continue
 		}
+		ck.observeGeneration(info)
 		parsedAny = true
 		lastChunk = ck
 		if ck.Message != nil && len(ck.Message.Thinking) > 0 {
@@ -285,6 +314,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		if err := common.Unmarshal(body, &single); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		single.observeGeneration(info)
 		lastChunk = single
 		if single.Message != nil {
 			if len(single.Message.Thinking) > 0 {
@@ -316,13 +346,13 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		model = info.UpstreamModelName
 	}
 	created := toUnix(lastChunk.CreatedAt)
-	usage := &dto.Usage{PromptTokens: lastChunk.PromptEvalCount, CompletionTokens: lastChunk.EvalCount, TotalTokens: lastChunk.PromptEvalCount + lastChunk.EvalCount}
+	usage := lastChunk.usage()
 	content := aggContent.String()
 	finishReason := lastChunk.DoneReason
 	if finishReason == "" {
-		finishReason = "stop"
+		finishReason = constant.FinishReasonStop
 	}
-	if len(toolCalls) > 0 {
+	if len(toolCalls) > 0 && finishReason == constant.FinishReasonStop {
 		finishReason = constant.FinishReasonToolCalls
 	}
 

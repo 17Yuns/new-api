@@ -215,6 +215,19 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+export function logDurationSeconds(
+  seconds: number,
+  other: LogOtherData | null
+): number {
+  const ms = other?.use_time_ms
+  if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) return ms / 1000
+  // Historical use_time has second precision and can round below the first token.
+  return Math.max(
+    seconds,
+    isPositiveFiniteNumber(other?.frt) ? other.frt / 1000 : 0
+  )
+}
+
 export function formatThinkingBudgetCompact(budgetTokens: number): string {
   if (!Number.isFinite(budgetTokens) || budgetTokens <= 0) return ''
   if (budgetTokens >= 1024 && budgetTokens % 1024 === 0) {
@@ -505,6 +518,21 @@ export interface TieredBillingSummary {
   }>
 }
 
+// The server normalizes writes before logging. Older responses only
+// include a total or duration buckets, which can overlap that total.
+export function cacheWriteTokenCount(other: LogOtherData | null | undefined) {
+  if (!other) return 0
+  return (
+    other.cache_write_tokens ??
+    Math.max(
+      other.cache_creation_tokens ?? 0,
+      (other.cache_creation_tokens_5m ?? 0) +
+        (other.cache_creation_tokens_1h ?? 0),
+      other.cache_creation_tokens_12h ?? 0
+    )
+  )
+}
+
 /**
  * Whether the request payload reports any cache-related token usage. Used to
  * suppress cache pricing rows from the tiered breakdown when the request did
@@ -517,10 +545,7 @@ export function hasAnyCacheTokens(
   return (
     (other.cache_tokens || 0) > 0 ||
     (other.image_cache_tokens || 0) > 0 ||
-    (other.cache_creation_tokens || 0) > 0 ||
-    (other.cache_creation_tokens_5m || 0) > 0 ||
-    (other.cache_creation_tokens_1h || 0) > 0 ||
-    (other.cache_creation_tokens_12h || 0) > 0
+    cacheWriteTokenCount(other) > 0
   )
 }
 

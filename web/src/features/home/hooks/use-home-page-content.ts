@@ -33,6 +33,7 @@ const STORAGE_KEY = 'home_page_content'
  */
 export function useHomePageContent(): HomePageContentResult {
   const [content, setContent] = useState<string>('')
+  const [trustedOrigin, setTrustedOrigin] = useState<string>()
   const [isLoaded, setIsLoaded] = useState(false)
 
   useEffect(() => {
@@ -53,6 +54,7 @@ export function useHomePageContent(): HomePageContentResult {
 
         if (success && data) {
           setContent(data)
+          setTrustedOrigin(response.trusted_origin)
           localStorage.setItem(STORAGE_KEY, data)
         } else {
           // Clear content if API returns empty
@@ -78,5 +80,5 @@ export function useHomePageContent(): HomePageContentResult {
 
   const isUrl = isHttpUrl(content)
 
-  return { content, isLoaded, isUrl }
+  return { content, isLoaded, isUrl, trustedOrigin }
 }

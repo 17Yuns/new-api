@@ -50,7 +50,20 @@ const CONFIGURATION_BLOCKS = {
   modelMapping: { section: 'routing', fields: ['model_mapping'] },
   routingStrategy: {
     section: 'routing',
-    fields: ['priority', 'weight', 'test_model', 'auto_ban'],
+    fields: [
+      'priority',
+      'weight',
+      'test_model',
+      'auto_ban',
+      'concurrency_limit',
+      'claude_refusal_billing',
+      'responses_reasoning_summary',
+      'video_mode',
+      'video_response_mb',
+      'video_timeout',
+      'video_retention',
+      'video_sync_endpoint',
+    ],
   },
   overrideRules: {
     section: 'request',
@@ -101,6 +114,7 @@ const CONFIGURATION_BLOCKS = {
       'upstream_model_update_check_enabled',
       'upstream_model_update_auto_sync_enabled',
       'upstream_model_update_ignored_models',
+      'model_discovery',
     ],
   },
   internalNotes: { section: 'other', fields: ['tag', 'remark'] },
@@ -161,6 +175,11 @@ export function getChannelConfigurationState(
     routingStrategy: Boolean(
       values.priority ||
       values.weight ||
+      values.concurrency_limit ||
+      (values.claude_refusal_billing &&
+        values.claude_refusal_billing !== 'normal') ||
+      values.responses_reasoning_summary ||
+      (values.video_mode && values.video_mode !== 'native') ||
       values.test_model?.trim() ||
       (values.auto_ban ?? 1) !== 1
     ),

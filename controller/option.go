@@ -3,11 +3,15 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -185,12 +189,57 @@ func writePasskeyDomainSettingsError(c *gin.Context, err error) {
 	common.ApiError(c, err)
 }
 
+var trustedHomeOriginPattern = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]*[a-z0-9](:[0-9]+)?$`)
+
+// Only store one explicit origin. A page change must never implicitly trust its new host.
+func trustedHomeOrigin(origin, home, site string) string {
+	if !trustedHomeOriginPattern.MatchString(origin) {
+		return ""
+	}
+	u, err := url.Parse(origin)
+	if err != nil || strings.Contains(u.Hostname(), "..") {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || strconv.Itoa(int(n)) != port || n == 443 {
+			return ""
+		}
+	}
+	if app, err := url.Parse(site); err == nil && strings.EqualFold(app.Hostname(), u.Hostname()) {
+		return ""
+	}
+	page, err := url.Parse(home)
+	if err != nil || page.Scheme != "https" || page.User != nil || !strings.EqualFold(page.Host, u.Host) {
+		return ""
+	}
+	return origin
+}
+
 func UpdateOption(c *gin.Context) {
 	var option OptionUpdateRequest
 	err := common.DecodeJson(c.Request.Body, &option)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
+	}
+	if option.Key == "AutoGroups" {
+		switch value := option.Value.(type) {
+		case []any:
+			encoded, err := common.Marshal(value)
+			if err != nil {
+				common.ApiErrorT(c, "Expected a JSON array of group identifiers")
+				return
+			}
+			option.Value = string(encoded)
+		case string:
+			if strings.TrimSpace(value) == "" {
+				option.Value = "[]"
+			}
+		default:
+			common.ApiErrorT(c, "Expected a JSON array of group identifiers")
+			return
+		}
 	}
 	switch option.Value.(type) {
 	case bool:
@@ -219,6 +268,14 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	}
+	if option.Key == "TrustedHomeOrigin" {
+		origin := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(option.Value.(string))), "/")
+		if origin != "" && trustedHomeOrigin(origin, origin, system_setting.ServerAddress) == "" {
+			common.ApiErrorT(c, "Enter a separate HTTPS origin without a path, or leave it blank for isolation.")
+			return
+		}
+		option.Value = origin
+	}
 	if option.Key == "TaskPublicAddress" && option.Value.(string) != "" {
 		if err := service.ValidateTaskArtifactBaseURL(option.Value.(string)); err != nil {
 			common.ApiError(c, err)
@@ -234,6 +291,17 @@ func UpdateOption(c *gin.Context) {
 	case "discord.enabled":
 		if option.Value == "true" && system_setting.GetDiscordSettings().ClientId == "" {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "Discord OAuth"})
+			return
+		}
+	case "oidc.end_session_endpoint":
+		if option.Value != "" && !validLogoutEndpoint(option.Value.(string), system_setting.GetOIDCSettings().AuthorizationEndpoint) {
+			common.ApiErrorT(c, "Use an HTTPS logout endpoint on the authorization server.")
+			return
+		}
+	case "oidc.provider_logout":
+		oidc := system_setting.GetOIDCSettings()
+		if option.Value == "true" && !validLogoutEndpoint(oidc.EndSessionEndpoint, oidc.AuthorizationEndpoint) {
+			common.ApiErrorT(c, "Use an HTTPS logout endpoint on the authorization server.")
 			return
 		}
 	case "oidc.enabled":
@@ -347,10 +415,21 @@ func UpdateOption(c *gin.Context) {
 			common.ApiErrorT(c, "Failed to set the cache creation ratio: {{error}}", map[string]any{"error": err.Error()})
 			return
 		}
+	case "ModelRequestRateLimitEnabled":
+		if option.Value != "true" && option.Value != "false" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	case "ModelRequestRateLimitDurationMinutes", "ModelRequestRateLimitCount", "ModelRequestRateLimitSuccessCount":
+		n, parseErr := strconv.Atoi(option.Value.(string))
+		if parseErr != nil || n < 0 || (n == 0 && option.Key != "ModelRequestRateLimitCount") ||
+			(option.Key == "ModelRequestRateLimitDurationMinutes" && int64(n) > math.MaxInt64/int64(time.Minute)) {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
 	case "ModelRequestRateLimitGroup":
-		err = setting.CheckModelRequestRateLimitGroup(option.Value.(string))
-		if err != nil {
-			common.ApiError(c, err)
+		if err = setting.CheckModelRequestRateLimitGroup(option.Value.(string)); err != nil {
+			common.ApiErrorT(c, "Invalid JSON format or values out of allowed range")
 			return
 		}
 	case "AutomaticDisableStatusCodes":

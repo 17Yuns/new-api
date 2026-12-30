@@ -76,9 +76,17 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
   } = usePasskeyManagement()
 
   const verification = useSecureVerification()
+  const registrationDisabled = status?.registration_enabled === false
 
   const handleRegister = useCallback(async () => {
-    if (registering || removing || verification.isActive) return
+    if (
+      registrationDisabled ||
+      registering ||
+      removing ||
+      verification.isActive
+    ) {
+      return
+    }
     const proof = await verification.requestVerification({
       scope: 'passkey.register',
     })
@@ -90,9 +98,9 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
       const failure = AuthOperationError.from(error)
       if (failure.code !== 'AUTH_CANCELLED') handleServerError(failure)
     }
-  }, [register, registering, removing, t, verification])
+  }, [register, registering, registrationDisabled, removing, t, verification])
 
-  const handleRemove = useCallback(async () => {
+  const handleRemove = async () => {
     if (registering || removing || verification.isActive) return
     setConfirmOpen(false)
     const proof = await verification.requestVerification({
@@ -106,7 +114,7 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
       const failure = AuthOperationError.from(error)
       if (failure.code !== 'AUTH_CANCELLED') handleServerError(failure)
     }
-  }, [registering, remove, removing, t, verification])
+  }
 
   if (pageLoading || loading) {
     return (
@@ -208,7 +216,12 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
                 <Button
                   className='w-full sm:w-auto xl:w-full 2xl:w-auto'
                   onClick={handleRegister}
-                  disabled={!supported || registering || verification.isActive}
+                  disabled={
+                    registrationDisabled ||
+                    !supported ||
+                    registering ||
+                    verification.isActive
+                  }
                 >
                   {registering && (
                     <Loader2 className='mr-2 h-4 w-4 animate-spin' />
@@ -268,7 +281,12 @@ export function PasskeyCard({ loading: pageLoading }: PasskeyCardProps) {
               </div>
             )}
 
-            {showUnsupportedNotice && (
+            {registrationDisabled && (
+              <p className='text-muted-foreground text-sm'>
+                {t('Passkey authentication is disabled.')}
+              </p>
+            )}
+            {!registrationDisabled && showUnsupportedNotice && (
               <div className='bg-muted/60 text-muted-foreground flex items-start gap-3 rounded-md p-4 text-sm'>
                 <ShieldAlert className='mt-0.5 h-4 w-4 flex-shrink-0 text-amber-500' />
                 <div>

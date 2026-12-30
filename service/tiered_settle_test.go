@@ -1194,3 +1194,60 @@ func TestSamePriceCacheReadsRemainInInput(t *testing.T) {
 		})
 	}
 }
+
+func TestWalletOutputReservationAcrossGroups(t *testing.T) {
+	truncate(t)
+	const userID = 703
+	seedUser(t, userID, 1000)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	info := makeRelayInfo(flatExpr, 0.5, 100, 0)
+	info.UserId = userID
+	info.UserSetting.BillingPreference = "wallet_only"
+	info.IsPlayground = true
+	info.WalletOutputTokenLimit = 100
+	info.PriceData.GroupRatioInfo.GroupRatio = 0.5
+	snap := info.TieredBillingSnapshot
+	snap.PreConsumeMultiplier = 2
+	snap.EstimatedQuotaBeforeGroup = 200
+	snap.EstimatedQuotaAfterGroup = 100
+	require.Nil(t, PreConsumeBilling(c, 100, info))
+	assert.Equal(t, 350, info.Billing.GetPreConsumedQuota())
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	require.Nil(t, PrepareTieredBillingForSelectedGroup(c, info))
+	require.Nil(t, PrepareTieredBillingForSelectedGroup(c, info))
+	assert.Equal(t, 700, info.FinalPreConsumedQuota)
+	info.PriceData.GroupRatioInfo.GroupRatio = 2
+	err := PrepareTieredBillingForSelectedGroup(c, info)
+	require.NotNil(t, err)
+	assert.Equal(t, http.StatusForbidden, err.StatusCode)
+	balance, dbErr := model.GetUserQuota(userID, false)
+	require.NoError(t, dbErr)
+	assert.Equal(t, 300, balance)
+	require.NoError(t, info.Billing.Settle(120))
+	info.Billing.Refund(c)
+	require.NoError(t, WaitBillingRefunds(t.Context()))
+	balance, dbErr = model.GetUserQuota(userID, false)
+	require.NoError(t, dbErr)
+	assert.Equal(t, 880, balance)
+}
+
+func TestWalletOutputPriceIsIndependentOfInputMultiplier(t *testing.T) {
+	info := makeRelayInfo(probeExpr, 1, 100, 0)
+	info.WalletOutputTokenLimit = 64
+	info.TieredBillingSnapshot.EstimatedQuotaBeforeGroup = 300
+	info.TieredBillingSnapshot.PreConsumeMultiplier = 1.5
+	info.BillingRequestInput = &billingexpr.RequestInput{Body: []byte(`{"service_tier":"fast"}`)}
+	cost, err := walletOutputCost(info)
+	require.NoError(t, err)
+	assert.Equal(t, 640.0, cost)
+	info.TieredBillingSnapshot = nil
+	info.PriceData.ModelRatio, info.PriceData.CompletionRatio = 2.5, 4
+	cost, err = walletOutputCost(info)
+	require.NoError(t, err)
+	assert.Equal(t, 640.0, cost)
+	info.PriceData.UsePrice = true
+	cost, err = walletOutputCost(info)
+	require.NoError(t, err)
+	assert.Zero(t, cost)
+}

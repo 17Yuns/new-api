@@ -814,6 +814,56 @@ func TestSelfTaskMediaURLGuard(t *testing.T) {
 	remoteURL, err := url.Parse("https://cdn.example/v1/videos/task-1/content")
 	require.NoError(t, err)
 	assert.False(t, isSelfTaskMediaURL(c, remoteURL))
-	assert.True(t, isTaskMediaFallbackLoop(remoteURL.String(), "task-1"))
-	assert.False(t, isTaskMediaFallbackLoop(remoteURL.String(), "task-2"))
+	assert.True(t, service.IsTaskMediaFallbackLoop(remoteURL.String(), "task-1"))
+	assert.False(t, service.IsTaskMediaFallbackLoop(remoteURL.String(), "task-2"))
+}
+
+func TestLegacyVideoContentUsesSnapshotInsteadOfSelfProxy(t *testing.T) {
+	task := setupGenericTaskTest(t)
+	allowPrivateTaskMediaTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("video bytes"))
+	}))
+	t.Cleanup(upstream.Close)
+	task.Platform = "1"
+	task.PrivateData.ResultURL = "https://gateway.example/v1/videos/" + task.TaskID + "/content"
+	task.SetData(map[string]any{"content": map[string]any{"video_url": upstream.URL + "/movie.mp4"}})
+	for _, tc := range []struct {
+		owner   int
+		discard bool
+		asText  bool
+		want    int
+	}{
+		{owner: 7, want: http.StatusOK},
+		{owner: 7, asText: true, want: http.StatusOK},
+		{owner: 8, want: http.StatusNotFound},
+		{owner: 7, discard: true, want: http.StatusNotFound},
+	} {
+		task.PrivateData.ResultDiscarded = tc.discard
+		require.NoError(t, model.DB.Save(task).Error)
+		if tc.asText {
+			// SQLite imports can store the same JSON as TEXT instead of BLOB.
+			require.NoError(t, model.DB.Model(&model.Task{}).Where("id = ?", task.ID).
+				UpdateColumn("data", string(task.Data)).Error)
+		}
+		for _, artifact := range []bool{true, false} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set("id", tc.owner)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/"+task.TaskID+"/content", nil)
+			c.Request.Header.Set("Authorization", "Bearer fixture")
+			c.Params = gin.Params{{Key: "key", Value: task.TaskID}, {Key: "task_id", Value: task.TaskID}, {Key: "artifact_key", Value: "video"}}
+			if artifact {
+				TaskArtifactContent(c)
+			} else {
+				VideoProxy(c)
+			}
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == 200 {
+				assert.Equal(t, "video bytes", rec.Body.String())
+			}
+		}
+	}
 }

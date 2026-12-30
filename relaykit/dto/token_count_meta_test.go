@@ -115,3 +115,37 @@ func TestEmbeddingTokenCountMetaCountsChatStyleParts(t *testing.T) {
 		{FileType: types.FileTypeVideo, Source: types.NewURLFileSource("https://example.com/cat.mp4")},
 	}, meta.Files)
 }
+
+func TestInlineToolImagesAreNotPromptText(t *testing.T) {
+	const payload = "YmluYXJ5"
+	var claude ClaudeRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":[{"type":"text","text":"caption"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YmluYXJ5"}}]}]}]}`), &claude))
+	var compact OpenAIResponsesCompactionRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"instructions":"read","input":[{"role":"user","content":[{"type":"input_text","text":"caption"},{"type":"input_image","image_url":"data:image/png;base64,YmluYXJ5"}]}]}`), &compact))
+	for _, meta := range []*types.TokenCountMeta{claude.GetTokenCountMeta(), compact.GetTokenCountMeta()} {
+		assert.Contains(t, meta.CombineText, "caption")
+		assert.NotContains(t, meta.CombineText, payload)
+		require.Len(t, meta.Files, 1)
+		assert.Equal(t, types.FileTypeImage, meta.Files[0].FileType)
+	}
+	assert.Contains(t, compact.GetTokenCountMeta().CombineText, "read")
+}
+
+func TestChatPlainTextNormalizationKeepsStructuredContent(t *testing.T) {
+	for _, test := range []struct{ input, expected string }{
+		{`[{"type":"text","text":"Please "},{"type":"text","text":"reply"}]`, `"Please reply"`},
+		{`[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}]`, ""},
+		{`[{"type":"text","text":"x"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]`, ""},
+	} {
+		var msg Message
+		require.NoError(t, kitutil.Unmarshal([]byte(test.input), &msg.Content))
+		msg.CollapsePlainText()
+		got, err := kitutil.Marshal(msg.Content)
+		require.NoError(t, err)
+		want := test.expected
+		if want == "" {
+			want = test.input
+		}
+		assert.JSONEq(t, want, string(got))
+	}
+}

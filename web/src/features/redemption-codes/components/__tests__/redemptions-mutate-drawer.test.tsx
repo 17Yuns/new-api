@@ -276,7 +276,10 @@ describe('redemption drawer', () => {
 
     await renderDrawer(original)
     await waitForLoadedForm()
-    changeInput(getControlByLabel('Quota (USD)'), '2')
+    const quota = getControlByLabel('Quota (USD)')
+    changeInput(quota, '')
+    expect(quota.value).toBe('')
+    changeInput(quota, '2')
     submitForm()
     await waitFor(() => expect(updates).toHaveLength(1))
 

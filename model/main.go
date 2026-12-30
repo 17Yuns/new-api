@@ -1,6 +1,7 @@
 package model
 
 import (
+	"database/sql"
 	"fmt"
 	"log"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 
 	"github.com/glebarez/sqlite"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/clickhouse"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
@@ -175,7 +177,27 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 				dsn += "?parseTime=true"
 			}
 		}
-		db, err := openDatabase(mysqlMigrationDialector{mysql.Dialector{Config: &mysql.Config{DSN: dsn}}}, true)
+		config := &mysql.Config{DSN: dsn}
+		var pool *sql.DB
+		if username := os.Getenv(envName + "_USER"); username != "" {
+			// The DSN grammar splits on the first colon. A connector preserves
+			// a managed database username containing ':' without re-parsing it.
+			parsed, err := mysqldriver.ParseDSN(dsn)
+			if err != nil {
+				return nil, "", protectDatabaseError(err)
+			}
+			parsed.User = username
+			connector, err := mysqldriver.NewConnector(parsed)
+			if err != nil {
+				return nil, "", protectDatabaseError(err)
+			}
+			pool = sql.OpenDB(connector)
+			config = &mysql.Config{Conn: pool, DSNConfig: parsed}
+		}
+		db, err := openDatabase(mysqlMigrationDialector{mysql.Dialector{Config: config}}, true)
+		if err != nil && pool != nil {
+			_ = pool.Close()
+		}
 		return db, common.DatabaseTypeMySQL, err
 	}
 	// Use SQLite
@@ -381,6 +403,9 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := migrateChannelGroupList(DB); err != nil {
+		return err
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
@@ -401,6 +426,31 @@ func migrateDB() error {
 		if err := DB.AutoMigrate(&SubscriptionPlan{}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// Channel.Group stores a comma-separated list, while Ability.Group stores
+// one group. AutoMigrate may treat varchar widths as equivalent. SQLite
+// does not enforce the old column length and needs no table rebuild.
+func migrateChannelGroupList(db *gorm.DB) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		return nil
+	}
+	columns, err := db.Migrator().ColumnTypes(&Channel{})
+	if err != nil {
+		return fmt.Errorf("inspect channel groups: %w", err)
+	}
+	for _, col := range columns {
+		if col.Name() != "group" {
+			continue
+		}
+		if n, ok := col.Length(); ok && n > 0 && n < 2048 {
+			if err := db.Migrator().AlterColumn(&Channel{}, "Group"); err != nil {
+				return fmt.Errorf("widen channel group list: %w", err)
+			}
+		}
+		break
 	}
 	return nil
 }
@@ -532,6 +582,8 @@ func ensureSubscriptionPlanTableSQLite() error {
 ` + "`creem_product_id`" + ` varchar(128) DEFAULT '',
 ` + "`waffo_pancake_product_id`" + ` varchar(128) DEFAULT '',
 ` + "`max_purchase_per_user`" + ` integer DEFAULT 0,
+` + "`concurrency_limit`" + ` integer DEFAULT 0,
+` + "`activation_mode`" + ` varchar(16) DEFAULT 'immediate',
 ` + "`upgrade_group`" + ` varchar(64) DEFAULT '',
 ` + "`downgrade_group`" + ` varchar(64) DEFAULT '',
 ` + "`total_amount`" + ` bigint NOT NULL DEFAULT 0,
@@ -569,6 +621,8 @@ PRIMARY KEY (` + "`id`" + `)
 		{Name: "creem_product_id", DDL: "`creem_product_id` varchar(128) DEFAULT ''"},
 		{Name: "waffo_pancake_product_id", DDL: "`waffo_pancake_product_id` varchar(128) DEFAULT ''"},
 		{Name: "max_purchase_per_user", DDL: "`max_purchase_per_user` integer DEFAULT 0"},
+		{Name: "concurrency_limit", DDL: "`concurrency_limit` integer DEFAULT 0"},
+		{Name: "activation_mode", DDL: "`activation_mode` varchar(16) DEFAULT 'immediate'"},
 		{Name: "upgrade_group", DDL: "`upgrade_group` varchar(64) DEFAULT ''"},
 		{Name: "downgrade_group", DDL: "`downgrade_group` varchar(64) DEFAULT ''"},
 		{Name: "total_amount", DDL: "`total_amount` bigint NOT NULL DEFAULT 0"},

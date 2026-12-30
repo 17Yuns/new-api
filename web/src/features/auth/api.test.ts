@@ -179,3 +179,71 @@ describe('logout coordination', () => {
     ).rejects.toBe(originalError)
   })
 })
+
+test.each([false, true])(
+  'only requests account selection for enabled OIDC login when switching is %s',
+  async (enabled) => {
+    vi.spyOn(api, 'post').mockImplementation(async (url) => ({
+      data:
+        url === '/api/oauth/state'
+          ? { success: true, data: { flow_token: 'test-flow' } }
+          : { success: true },
+    }))
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { result } = renderHook(() =>
+      useOAuthLogin({
+        oidc_authorization_endpoint: 'https://id.example/auth',
+        oidc_client_id: 'demo',
+        oidc_switch_providers: enabled ? ['oidc'] : [],
+      })
+    )
+    await act(() => result.current.handleOIDCLogin(true))
+    const link = new URL(String(open.mock.calls[0][0]))
+    expect(link.searchParams.get('prompt')).toBe(
+      enabled ? 'select_account' : null
+    )
+    expect(link.searchParams.get('state')).toBe('test-flow')
+  }
+)
+
+test('keeps account switching scoped to the selected custom provider', async () => {
+  vi.spyOn(api, 'post').mockImplementation(async (url) => ({
+    data:
+      url === '/api/oauth/state'
+        ? { success: true, data: { flow_token: 'custom-login' } }
+        : { success: true },
+  }))
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  const { result } = renderHook(() =>
+    useOAuthLogin({
+      oidc_switch_providers: ['work'],
+      oidc_logout_providers: ['personal'],
+    })
+  )
+  const provider = {
+    id: 1,
+    slug: 'work',
+    name: 'Work',
+    icon: '',
+    client_id: 'work',
+    authorization_endpoint: 'https://work.example/login',
+    scopes: 'openid',
+  }
+  for (const [slug, switchAccount, expected] of [
+    ['work', false, null],
+    ['work', true, 'select_account'],
+    ['personal', true, null],
+  ] as const) {
+    await act(() =>
+      result.current.handleCustomOAuthLogin(
+        { ...provider, slug },
+        switchAccount
+      )
+    )
+    const link = new URL(String(open.mock.calls.at(-1)?.[0]))
+    expect(link.searchParams.get('prompt')).toBe(expected)
+    expect(link.searchParams.get('redirect_uri')).toBe(
+      `${window.location.origin}/oauth/${slug}`
+    )
+  }
+})

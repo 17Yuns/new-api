@@ -94,6 +94,13 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 				}
 				mediaContents = append(mediaContents, mediaContent)
 			} else if part.InlineData != nil || part.FileData != nil {
+				if opts.OpenRouterDialect && part.InlineData == nil && part.FileData.FileUri != "" &&
+					strings.HasPrefix(strings.ToLower(strings.TrimSpace(part.FileData.MimeType)), "video/") {
+					mediaContents = append(mediaContents, dto.MediaContent{
+						Type: dto.ContentTypeVideoUrl, VideoUrl: &dto.MessageVideoUrl{Url: part.FileData.FileUri},
+					})
+					continue
+				}
 				mediaContent, reason := geminiMediaToChatContent(part.InlineData, part.FileData)
 				if reason != "" {
 					kind := "inlineData"
@@ -149,23 +156,54 @@ func GeminiGenerateContentRequestToOpenAIChat(ctx context.Context, geminiRequest
 
 	openaiRequest.Messages = messages
 
-	if geminiRequest.GenerationConfig.Temperature != nil {
-		openaiRequest.Temperature = geminiRequest.GenerationConfig.Temperature
+	config := &geminiRequest.GenerationConfig
+	if config.ResponseMimeType == "application/json" {
+		openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_object"}
+		if len(config.ResponseJsonSchema) > 0 && string(config.ResponseJsonSchema) != "null" {
+			format, err := kitutil.Marshal(map[string]any{"name": "response", "schema": config.ResponseJsonSchema})
+			if err != nil {
+				return nil, fmt.Errorf("invalid responseJsonSchema: %w", err)
+			}
+			openaiRequest.ResponseFormat = &dto.ResponseFormat{Type: "json_schema", JsonSchema: format}
+		}
 	}
-	if geminiRequest.GenerationConfig.TopP != nil {
-		openaiRequest.TopP = kitutil.GetPointer(*geminiRequest.GenerationConfig.TopP)
+	openaiRequest.LogProbs = config.ResponseLogprobs
+	if config.Logprobs != nil {
+		openaiRequest.TopLogProbs = kitutil.GetPointer(int(*config.Logprobs))
+		if config.ResponseLogprobs == nil {
+			openaiRequest.LogProbs = kitutil.GetPointer(true)
+		}
 	}
-	if geminiRequest.GenerationConfig.TopK != nil {
-		openaiRequest.TopK = kitutil.GetPointer(int(*geminiRequest.GenerationConfig.TopK))
+	if config.Seed != nil {
+		seed := float64(*config.Seed)
+		if int64(seed) != *config.Seed {
+			return nil, fmt.Errorf("seed cannot be represented exactly in Chat Completions")
+		}
+		openaiRequest.Seed = &seed
 	}
-	if geminiRequest.GenerationConfig.MaxOutputTokens != nil {
-		openaiRequest.MaxTokens = kitutil.GetPointer(*geminiRequest.GenerationConfig.MaxOutputTokens)
+	if config.PresencePenalty != nil {
+		openaiRequest.PresencePenalty = kitutil.GetPointer(float64(*config.PresencePenalty))
 	}
-	if len(geminiRequest.GenerationConfig.StopSequences) > 0 {
-		openaiRequest.Stop = geminiRequest.GenerationConfig.StopSequences[:min(len(geminiRequest.GenerationConfig.StopSequences), 4)]
+	if config.FrequencyPenalty != nil {
+		openaiRequest.FrequencyPenalty = kitutil.GetPointer(float64(*config.FrequencyPenalty))
 	}
-	if geminiRequest.GenerationConfig.CandidateCount != nil {
-		openaiRequest.N = kitutil.GetPointer(*geminiRequest.GenerationConfig.CandidateCount)
+	if config.Temperature != nil {
+		openaiRequest.Temperature = config.Temperature
+	}
+	if config.TopP != nil {
+		openaiRequest.TopP = kitutil.GetPointer(*config.TopP)
+	}
+	if config.TopK != nil {
+		openaiRequest.TopK = kitutil.GetPointer(int(*config.TopK))
+	}
+	if config.MaxOutputTokens != nil {
+		openaiRequest.MaxTokens = kitutil.GetPointer(*config.MaxOutputTokens)
+	}
+	if len(config.StopSequences) > 0 {
+		openaiRequest.Stop = config.StopSequences[:min(len(config.StopSequences), 4)]
+	}
+	if config.CandidateCount != nil {
+		openaiRequest.N = kitutil.GetPointer(*config.CandidateCount)
 	}
 
 	if len(geminiRequest.GetTools()) > 0 {

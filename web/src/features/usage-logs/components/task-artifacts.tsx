@@ -27,7 +27,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -61,6 +61,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { formatTimestampToDate } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -313,6 +314,7 @@ function TaskArtifacts(props: TaskArtifactsProps) {
     enabled: props.enabled,
     retry: false,
     staleTime: 30_000,
+    meta: { errorToast: false, redirectOnServerError: false },
   })
 
   if (!props.enabled) return null
@@ -508,6 +510,16 @@ export function TaskArtifactsCell(props: { log: TaskLog }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const previewMode = resolveTaskPreviewMode(props.log)
+  const videoExpiry = props.log.video_expires_at
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!videoExpiry || now >= videoExpiry * 1000) return
+    const timer = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.min(2_147_483_647, Math.max(0, videoExpiry * 1000 - Date.now()))
+    )
+    return () => window.clearTimeout(timer)
+  }, [videoExpiry, now])
 
   if (previewMode === 'legacy-mjproxy') {
     return <LegacyMjProxyArtifacts log={props.log} />
@@ -532,7 +544,14 @@ export function TaskArtifactsCell(props: { log: TaskLog }) {
       </TooltipProvider>
     )
   }
-  if (!shouldLoadTaskArtifacts(props.log, true)) {
+  if (videoExpiry && videoExpiry * 1000 <= now) {
+    return (
+      <span className='text-muted-foreground text-xs'>
+        {t('Video expired')}
+      </span>
+    )
+  }
+  if (!shouldLoadTaskArtifacts(props.log, true, now)) {
     return <span className='text-muted-foreground/60 text-xs'>-</span>
   }
   if (previewMode === 'legacy-suno') {
@@ -588,9 +607,16 @@ export function TaskArtifactsCell(props: { log: TaskLog }) {
         contentHeight='auto'
         bodyClassName='pr-2 sm:pr-4'
       >
+        {videoExpiry && (
+          <p className='text-muted-foreground mb-3 text-sm'>
+            {t('Video available until {{time}}', {
+              time: formatTimestampToDate(videoExpiry, 'seconds'),
+            })}
+          </p>
+        )}
         <TaskArtifacts
           taskId={props.log.task_id}
-          enabled={shouldLoadTaskArtifacts(props.log, open)}
+          enabled={shouldLoadTaskArtifacts(props.log, open, now)}
           emptyContent={(legacyContentUrl) => (
             <LegacyTaskArtifacts legacyContentUrl={legacyContentUrl} />
           )}

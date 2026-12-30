@@ -272,17 +272,18 @@ func TestGeminiToChatKeepsCandidateTextIndependent(t *testing.T) {
 	candidates := []dto.GeminiChatCandidate{
 		{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: `{"a`}, {Text: `":1}`}}}},
 		{Index: 1, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "x"}, {Text: "\n"}}}},
+		{Index: 2, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "\n"}}}},
 	}
-	want := map[int]string{0: `{"a":1}`, 1: "x\n"}
+	want := map[int]string{0: `{"a":1}`, 1: "x\n", 2: "\n"}
 
 	response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &dto.GeminiChatResponse{Candidates: candidates})
-	require.Len(t, response.Choices, 2)
+	require.Len(t, response.Choices, len(want))
 	for _, choice := range response.Choices {
 		assert.Equal(t, want[choice.Index], choice.Message.StringContent())
 	}
 
 	event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: candidates})
-	require.Len(t, event.Choices, 2)
+	require.Len(t, event.Choices, len(want))
 	for _, choice := range event.Choices {
 		assert.Equal(t, want[choice.Index], choice.Delta.GetContentString())
 	}
@@ -323,4 +324,22 @@ func TestGeminiToChatStreamGroundingArrivingLaterMatchesVerbatimText(t *testing.
 		{start: 0, end: 5, text: "今天\n天气"},
 		{start: 5, end: 6, text: "晴"},
 	}, citations)
+}
+
+func TestGeminiChatMixedThoughtAndText(t *testing.T) {
+	var response dto.GeminiChatResponse
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"candidates":[
+		{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"echo","args":{"value":"x"}}}]},"finishReason":"STOP"},
+		{"index":1,"content":{"role":"model","parts":[{"text":"先","thought":true},{"text":"计算。","thought":true},{"text":"答案是 2。"}]},"finishReason":"STOP"}
+	]}`), &response))
+	full := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &response)
+	require.Len(t, full.Choices, 2)
+	assert.Equal(t, "tool_calls", full.Choices[0].FinishReason)
+	assert.Equal(t, "stop", full.Choices[1].FinishReason)
+	assert.Equal(t, "答案是 2。", full.Choices[1].Message.StringContent())
+	assert.Equal(t, kitutil.GetPointer("先计算。"), full.Choices[1].Message.ReasoningContent)
+	event, _ := StreamResponseGeminiChat2OpenAI(&response)
+	require.Len(t, event.Choices, 2)
+	assert.Equal(t, "答案是 2。", event.Choices[1].Delta.GetContentString())
+	assert.Equal(t, "先计算。", event.Choices[1].Delta.GetReasoningContent())
 }

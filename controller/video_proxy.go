@@ -75,7 +75,7 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil {
+	if !exists || task == nil || !task.ResultRetrievable() {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
@@ -85,8 +85,14 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	if task.PrivateData.Video != nil {
+		if err := service.ServeGatewayVideo(c, task); err != nil {
+			videoProxyError(c, http.StatusGone, "artifact_gone", "Video is no longer available")
+		}
+		return
+	}
 	var descriptor *relaychannel.TaskContentRequest
-	if taskHasPluginExecution(task) {
+	if service.TaskHasPluginExecution(task) {
 		artifacts, projectionErr := projectTaskArtifacts(task)
 		if projectionErr == nil {
 			for _, artifact := range artifacts {
@@ -113,14 +119,7 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 	if descriptor == nil {
-		resultURL := task.GetResultURL()
-		if isTaskMediaFallbackLoop(resultURL, task.TaskID) {
-			writeTaskMediaProxyError(c, &taskMediaProxyError{
-				status: http.StatusGone, code: "artifact_gone",
-				message: "Artifact content is no longer available",
-			})
-			return
-		}
+		resultURL := service.TaskVideoFallbackURL(task)
 		descriptor = &relaychannel.TaskContentRequest{
 			URL:            resultURL,
 			Method:         c.Request.Method,
@@ -176,7 +175,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: "Artifact request was rejected", err: errTaskMediaRequestRejected,
 		}
 	}
-	if isTaskMediaFallbackLoop(rawURL, task.TaskID) || isSelfTaskMediaURL(c, parsedURL) {
+	if service.IsTaskMediaFallbackLoop(rawURL, task.TaskID) || isSelfTaskMediaURL(c, parsedURL) {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_request_rejected",
 			message: "Artifact proxy loop was rejected", err: errTaskMediaRequestRejected,
@@ -220,7 +219,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	setting := channel.GetSetting()
 	proxy := strings.TrimSpace(setting.Proxy)
 	var trustedOrigin *url.URL
-	if taskHasPluginExecution(task) && !descriptor.Credentialless {
+	if service.TaskHasPluginExecution(task) && !descriptor.Credentialless {
 		baseURL := channel.GetBaseURL()
 		if baseURL == "" {
 			baseURL = constant.GetChannelBaseURL(channel.Type)
@@ -619,22 +618,6 @@ func isTaskMediaProxyPath(path string) bool {
 	return strings.HasPrefix(path, "/v1/tasks/") &&
 		strings.Contains(path, "/artifacts/") &&
 		strings.HasSuffix(path, "/content")
-}
-
-func isTaskMediaFallbackLoop(rawURL, taskID string) bool {
-	parsedURL, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsedURL == nil {
-		return false
-	}
-	path, err := url.PathUnescape(parsedURL.EscapedPath())
-	if err != nil {
-		path = parsedURL.Path
-	}
-	if path == "/v1/videos/"+taskID+"/content" {
-		return true
-	}
-	artifactPrefix := "/v1/tasks/" + taskID + "/artifacts/"
-	return strings.HasPrefix(path, artifactPrefix) && strings.HasSuffix(path, "/content")
 }
 
 func copyTaskMediaResponseHeaders(destination, source http.Header) {

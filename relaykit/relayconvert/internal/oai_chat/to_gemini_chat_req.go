@@ -10,10 +10,12 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/convdiag"
 	relaymedia "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/media"
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto.GeneralOpenAIRequest, info convmeta.Meta) (*dto.GeminiChatRequest, error) {
@@ -190,10 +192,21 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 	}
 
 	toolCallIDs := make(map[string]string)
-	var systemContent []string
-	for _, message := range textRequest.Messages {
+	var systemContent []dto.GeminiPart
+	for index, message := range textRequest.Messages {
 		if message.Role == "system" || message.Role == "developer" {
-			systemContent = append(systemContent, message.StringContent())
+			if message.Role == "developer" {
+				diag := types.ConversionDiagnostic{
+					Code: "developer_role_mapped", Path: fmt.Sprintf("messages[%d].role", index),
+					Message:  "Gemini has no developer role. Its instructions are sent as a separate systemInstruction part.",
+					Severity: types.ConversionDiagnosticWarning,
+				}
+				convdiag.Add(c, diag)
+				if err := types.RejectConversionLoss(opts.EffectiveToolLossPolicy(), []types.ConversionDiagnostic{diag}); err != nil {
+					return nil, err
+				}
+			}
+			systemContent = append(systemContent, dto.GeminiPart{Text: message.StringContent()})
 			continue
 		}
 		if message.Role == "tool" || message.Role == "function" {
@@ -362,11 +375,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 
 	if len(systemContent) > 0 {
 		geminiRequest.SystemInstructions = &dto.GeminiChatContent{
-			Parts: []dto.GeminiPart{
-				{
-					Text: strings.Join(systemContent, "\n"),
-				},
-			},
+			Parts: systemContent,
 		}
 	}
 

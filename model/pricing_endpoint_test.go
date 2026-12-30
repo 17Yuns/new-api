@@ -292,3 +292,48 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
 }
+
+func TestPricingKeepsEndpointOverridesLocalToOneModel(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 109, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 109, "overridden")
+	insertPricingEndpointAbility(t, 109, "ordinary")
+	require.NoError(t, DB.Create(&Model{ModelName: "overridden", Status: 1, NameRule: NameRuleExact,
+		Endpoints: `{"openai":{"path":"/custom/chat","method":"put"},"custom":"/custom/task"}`}).Error)
+	InitChannelCache()
+	overrides := map[string]map[string]common.EndpointInfo{}
+	for _, m := range GetPricing() {
+		overrides[m.ModelName] = m.EndpointOverrides
+	}
+	assert.Equal(t, common.EndpointInfo{Path: "/v1/chat/completions", Method: "POST"}, GetSupportedEndpointMap()["openai"])
+	assert.NotContains(t, GetSupportedEndpointMap(), "custom")
+	assert.Equal(t, common.EndpointInfo{Path: "/custom/chat", Method: "PUT"}, overrides["overridden"]["openai"])
+	assert.Equal(t, common.EndpointInfo{Path: "/custom/task", Method: "POST"}, overrides["overridden"]["custom"])
+	assert.Empty(t, overrides["ordinary"])
+}
+
+func TestPricingVendorInferenceHonorsExplicitMetadata(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 1, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
+	const alias = "「ClaudeCodeMax逆」Claude-Opus-4-6-Thinking-20W"
+	for _, name := range []string{alias, "kimi-k3", "custom-claude"} {
+		insertPricingEndpointAbility(t, 1, name)
+	}
+	vendor := Vendor{Name: "Custom vendor", Status: 1}
+	require.NoError(t, DB.Create(&vendor).Error)
+	require.NoError(t, DB.Create(&Model{ModelName: "custom-claude", Status: 1, VendorID: vendor.Id}).Error)
+	InitChannelCache()
+	prices := GetPricing()
+	vendors := map[int]string{}
+	for _, v := range GetVendors() {
+		vendors[v.ID] = v.Name
+	}
+	actual := map[string]string{}
+	for _, p := range prices {
+		actual[p.ModelName] = vendors[p.VendorID]
+	}
+	assert.Equal(t, map[string]string{alias: "Anthropic", "kimi-k3": "Moonshot", "custom-claude": vendor.Name}, actual)
+	var count int64
+	require.NoError(t, DB.Model(&Vendor{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count, "display-only inference must not create database vendors")
+}

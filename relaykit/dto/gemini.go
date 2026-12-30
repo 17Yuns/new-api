@@ -335,6 +335,27 @@ type GeminiFileData struct {
 	FileUri  string `json:"fileUri,omitempty"`
 }
 
+// Accept both protobuf field spellings, and emit the standard JSON names.
+func (f *GeminiFileData) UnmarshalJSON(data []byte) error {
+	type alias GeminiFileData
+	var wire struct {
+		alias
+		MIME string `json:"mime_type"`
+		URI  string `json:"file_uri"`
+	}
+	if err := kitutil.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*f = GeminiFileData(wire.alias)
+	if f.FileUri == "" {
+		f.FileUri = wire.URI
+	}
+	if f.MimeType == "" {
+		f.MimeType = wire.MIME
+	}
+	return nil
+}
+
 type GeminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
@@ -358,6 +379,7 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	var aux struct {
 		Alias
 		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
+		FileDataSnake        *GeminiFileData   `json:"file_data,omitempty"`
 		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
 	}
 
@@ -373,6 +395,9 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 		p.InlineData = aux.InlineDataSnake
 	} else if aux.InlineData != nil { // Fallback to camelCase from Alias
 		p.InlineData = aux.InlineData
+	}
+	if p.FileData == nil {
+		p.FileData = aux.FileDataSnake
 	}
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
@@ -602,10 +627,57 @@ type GeminiUsageMetadata struct {
 	TotalTokenCount            int                         `json:"totalTokenCount"`
 	ThoughtsTokenCount         int                         `json:"thoughtsTokenCount"`
 	CachedContentTokenCount    int                         `json:"cachedContentTokenCount"`
+	CacheTokensDetails         []GeminiPromptTokensDetails `json:"cacheTokensDetails,omitempty"`
 	PromptTokensDetails        []GeminiPromptTokensDetails `json:"promptTokensDetails"`
 	ToolUsePromptTokensDetails []GeminiPromptTokensDetails `json:"toolUsePromptTokensDetails"`
 	CandidatesTokensDetails    []GeminiPromptTokensDetails `json:"candidatesTokensDetails"`
 	BillingUsage               *BillingUsage               `json:"billing_usage,omitempty"`
+}
+
+// InputTokens includes tool prompts. If an upstream reports zero for the
+// ordinary prompt, recover the input from an actual output breakdown. A
+// total alone cannot distinguish input from output.
+func (m *GeminiUsageMetadata) InputTokens() int {
+	if m.PromptTokenCount == 0 && m.CandidatesTokenCount > 0 && m.ThoughtsTokenCount >= 0 &&
+		m.ToolUsePromptTokenCount >= 0 && m.TotalTokenCount >= m.CandidatesTokenCount {
+		remaining := m.TotalTokenCount - m.CandidatesTokenCount
+		if remaining >= m.ThoughtsTokenCount {
+			return max(m.ToolUsePromptTokenCount, remaining-m.ThoughtsTokenCount)
+		}
+	}
+	return m.PromptTokenCount + m.ToolUsePromptTokenCount
+}
+
+// CachedInputDetails returns only a consistent cache breakdown. Omitting a
+// modality is distinct from an explicit zero supplied by the provider.
+func (m *GeminiUsageMetadata) CachedInputDetails() *CachedTokenDetails {
+	if len(m.CacheTokensDetails) == 0 || m.CachedContentTokenCount < 0 || m.CachedContentTokenCount > m.InputTokens() {
+		return nil
+	}
+	remaining := m.CachedContentTokenCount
+	var out CachedTokenDetails
+	for _, part := range m.CacheTokensDetails {
+		if part.TokenCount < 0 || part.TokenCount > remaining {
+			return nil
+		}
+		remaining -= part.TokenCount
+		var count **int
+		switch normalizeGeminiModality(part.Modality) {
+		case "IMAGE":
+			count = &out.ImageTokens
+		case "TEXT":
+			count = &out.TextTokens
+		case "AUDIO":
+			count = &out.AudioTokens
+		default:
+			continue
+		}
+		if *count == nil {
+			*count = new(int)
+		}
+		**count += part.TokenCount
+	}
+	return &out
 }
 
 type GeminiPromptTokensDetails struct {

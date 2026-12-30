@@ -26,6 +26,7 @@ import {
   IconTelegram,
   IconWeChat,
 } from '@/assets/brand-icons'
+import { CustomOAuthIcon } from '@/components/custom-oauth-icon'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -105,8 +106,15 @@ export function OAuthProviders(props: OAuthProvidersProps) {
       label: t('Continue with {{name}}', {
         name: oidcDisplayName,
       }),
-      onClick: handleOIDCLogin,
+      onClick: () => handleOIDCLogin(),
     })
+    if (status.oidc_switch_providers?.includes('oidc')) {
+      providerButtons.push({
+        key: 'switch-oidc',
+        label: t('Switch account on {{name}}', { name: oidcDisplayName }),
+        onClick: () => handleOIDCLogin(true),
+      })
+    }
   }
 
   if (status?.linuxdo_oauth) {
@@ -137,7 +145,15 @@ export function OAuthProviders(props: OAuthProvidersProps) {
         key: `custom-${provider.slug}`,
         label: t('Continue with {{name}}', { name: provider.name }),
         onClick: () => handleCustomOAuthLogin(provider),
+        icon: <CustomOAuthIcon icon={provider.icon} />,
       })
+      if (status?.oidc_switch_providers?.includes(provider.slug)) {
+        providerButtons.push({
+          key: `switch-${provider.slug}`,
+          label: t('Switch account on {{name}}', { name: provider.name }),
+          onClick: () => handleCustomOAuthLogin(provider, true),
+        })
+      }
     }
   }
 

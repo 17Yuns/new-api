@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,28 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestAutoGroupSettingsRecoverLegacyNullAndRejectInvalidUpdates(t *testing.T) {
+	previousGroups, previousOptions := setting.AutoGroups2JsonString(), common.OptionMap
+	common.OptionMap = make(map[string]string)
+	t.Cleanup(func() {
+		common.OptionMap = previousOptions
+		require.NoError(t, setting.UpdateAutoGroupsByJsonString(previousGroups))
+	})
+	for _, value := range []string{"<nil>", " null ", ""} {
+		require.NoError(t, updateOptionMap("AutoGroups", value))
+		assert.Equal(t, "[]", common.OptionMap["AutoGroups"])
+		assert.Empty(t, setting.GetAutoGroups())
+	}
+	const valid = `["premium","default"]`
+	require.NoError(t, updateOptionMap("AutoGroups", valid))
+	for _, invalid := range []string{"<nil>", "null", "{}", `["vip",null]`, `["vip",1]`} {
+		assert.Error(t, UpdateOption("AutoGroups", invalid))
+	}
+	assert.Error(t, updateOptionMap("AutoGroups", `["vip",1]`))
+	assert.Equal(t, valid, common.OptionMap["AutoGroups"])
+	assert.Equal(t, []string{"premium", "default"}, setting.GetAutoGroups())
+}
 
 func TestValidateOptionValueRejectsInvalidMaxTokenAutoGroups(t *testing.T) {
 	for _, value := range []string{"", "0", "-1", "1.5", "invalid"} {
@@ -219,6 +242,24 @@ func TestGetUserGroupAccessMetricsTopUpUnits(t *testing.T) {
 			assert.True(t, ratio_setting.EvaluateGroupAccess(ruleExact, true, metrics).Allowed)
 			ruleHigher := ratio_setting.GroupAccessRule{Enabled: true, MinTopupAmount: 28.000002}
 			assert.False(t, ratio_setting.EvaluateGroupAccess(ruleHigher, true, metrics).Allowed)
+
+			// Quota snapshots survive conversion rate changes. Fractional orders
+			// use zero legacy units, just like subscription receipts.
+			orders = []TopUp{
+				{UserId: user.Id, TradeNo: "ga-fraction", FractionalUnits: new(0.25), CreditQuota: new(125000), Status: common.TopUpStatusSuccess},
+				{UserId: user.Id, TradeNo: "ga-stripe-snapshot", PaymentProvider: PaymentProviderStripe, Amount: 4, Money: 3.2, CreditQuota: new(800000), Status: common.TopUpStatusSuccess},
+				{UserId: user.Id, TradeNo: "ga-pending-snapshot", CreditQuota: new(750000), Status: common.TopUpStatusPending},
+			}
+			require.NoError(t, tx.Create(&orders).Error)
+			metrics, err = GetUserGroupAccessMetrics(user.Id, &knownQuota, &knownRole, false, true)
+			require.NoError(t, err)
+			require.NotNil(t, metrics.TopupQuota)
+			assert.Equal(t, "14925000", metrics.TopupQuota.String())
+			assert.Equal(t, 29.85, metrics.TopupAmount)
+
+			require.NoError(t, tx.Create(&TopUp{UserId: user.Id, TradeNo: "ga-invalid", CreditQuota: new(0), Status: common.TopUpStatusSuccess}).Error)
+			_, err = GetUserGroupAccessMetrics(user.Id, &knownQuota, &knownRole, false, true)
+			assert.ErrorIs(t, err, ErrInvalidTopUpQuota)
 		})
 	}
 }

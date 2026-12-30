@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,8 @@ const (
 	LogTypeError   = 5
 	LogTypeRefund  = 6
 	LogTypeLogin   = 7
+	// Internal storage type. Admin readers still see an ordinary error.
+	logTypeRetry = 8
 )
 
 const (
@@ -156,6 +159,9 @@ func FormatRootLogs(logs []*Log) {
 }
 
 func (log *Log) formatForViewer(visibility logOtherVisibility) {
+	if log.Type == logTypeRetry {
+		log.Type = LogTypeError
+	}
 	if log.Type == LogTypeError || log.Type == LogTypeRefund {
 		log.Content = common.PublicErrorText(log.Content)
 	}
@@ -167,7 +173,7 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		order = clickHouseLogOrder("")
 	}
-	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
+	err = LOG_DB.Model(&Log{}).Where("token_id = ? AND type <> ?", tokenId, logTypeRetry).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -327,13 +333,26 @@ func relayLogClient(c *gin.Context, userId int, other *LogOther) (*LogOther, str
 
 func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeSeconds int,
 	isStream bool, group string, other *LogOther) {
+	entry := NewRelayErrorLog(c, userId, channelId, modelName, tokenName, content, tokenId, useTimeSeconds, isStream, group, other)
+	entry.Write(c, false)
+}
+
+// RelayErrorLog freezes the attempt's log data before the next channel
+// replaces the request context. Only a retry that actually starts makes
+// the previous failure internal to the gateway.
+type RelayErrorLog struct {
+	entry Log
+}
+
+func NewRelayErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeSeconds int,
+	isStream bool, group string, other *LogOther) *RelayErrorLog {
 	logger.LogInfo(c, common.LogText("record error log: userId=%d, channelId=%d, modelName=%s, tokenName=%s, content=%s", userId, channelId, modelName, tokenName, common.LocalLogPreview(content)))
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	other, ip := relayLogClient(c, userId, other)
 	otherStr := other.JSONString()
-	log := &Log{
+	return &RelayErrorLog{entry: Log{
 		UserId:            userId,
 		Username:          username,
 		CreatedAt:         common.GetTimestamp(),
@@ -353,14 +372,22 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
+	}}
+}
+
+func (log *RelayErrorLog) Write(c *gin.Context, retried bool) {
+	if retried {
+		log.entry.Type = logTypeRetry
 	}
-	err := createLog(log)
+	err := createLog(&log.entry)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
 }
 
 type RecordConsumeLogParams struct {
+	TaskQuotaData    *TaskQuotaData    `json:"-"`
+	FailedTask       bool              `json:"-"`
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
 	CompletionTokens int               `json:"completion_tokens"`
@@ -415,6 +442,13 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
+	if params.FailedTask {
+		return
+	}
+	if params.TaskQuotaData != nil {
+		params.TaskQuotaData.Adjust(userId, params.TokenId, params.ChannelId, params.Quota, 1)
+		return
+	}
 	if common.DataExportEnabled {
 		var cacheReadTokens, cacheCreationTokens int
 		if other != nil {
@@ -423,7 +457,17 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			// Do not add the 5m/1h breakdown again or infer tokens from prices.
 			cacheCreationTokens, _ = other.public["cache_write_tokens"].(int)
 		}
+		var tokenSource string
+		if params.TokenId == 0 {
+			switch {
+			case common.GetContextKeyBool(c, constant.ContextKeyIsChannelTest):
+				tokenSource = "channel_test"
+			case c.Request != nil && c.Request.URL != nil && strings.HasPrefix(c.Request.URL.Path, "/pg/"):
+				tokenSource = "playground"
+			}
+		}
 		LogQuotaData(QuotaDataLogParams{
+			TokenSource:         tokenSource,
 			UserID:              userId,
 			Username:            username,
 			ModelName:           params.ModelName,
@@ -441,20 +485,27 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 }
 
 type RecordTaskBillingLogParams struct {
-	UserId    int
-	LogType   int
-	Content   []*common.Message
-	ChannelId int
-	ModelName string
-	Quota     int
-	TokenId   int
-	Group     string
-	Other     *LogOther
-	NodeName  string // 任务发起节点；为空时回退当前节点
+	RequestID     string
+	UserId        int
+	LogType       int
+	Content       []*common.Message
+	ChannelId     int
+	ModelName     string
+	Quota         int
+	TokenId       int
+	Group         string
+	Other         *LogOther
+	TaskQuotaData *TaskQuotaData
+	FailedTask    bool
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
+	if params.TaskQuotaData != nil {
+		params.Group = params.TaskQuotaData.UseGroup
+		params.ModelName = params.TaskQuotaData.ModelName
+	}
 	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled {
+		params.TaskQuotaData.Adjust(params.UserId, params.TokenId, params.ChannelId, params.Quota, 0)
 		return
 	}
 	username, _ := GetUsernameById(params.UserId, false)
@@ -471,6 +522,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		Username:  username,
 		CreatedAt: createdAt,
 		Type:      params.LogType,
+		RequestId: params.RequestID,
 		Content:   other.setContent(params.Content),
 		TokenName: tokenName,
 		ModelName: params.ModelName,
@@ -484,23 +536,14 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	if err != nil {
 		common.SysLog(common.LogText("failed to record task billing log: %s", err.Error()))
 	}
-	if params.LogType == LogTypeConsume && common.DataExportEnabled {
-		nodeName := params.NodeName
-		if nodeName == "" {
-			nodeName = common.NodeName
+	quota, count := params.Quota, 0
+	if params.LogType == LogTypeRefund {
+		quota = -quota
+		if params.FailedTask {
+			count = -1
 		}
-		LogQuotaData(QuotaDataLogParams{
-			UserID:    params.UserId,
-			Username:  username,
-			ModelName: params.ModelName,
-			Quota:     params.Quota,
-			CreatedAt: createdAt,
-			UseGroup:  params.Group,
-			TokenID:   params.TokenId,
-			ChannelID: params.ChannelId,
-			NodeName:  nodeName,
-		})
 	}
+	params.TaskQuotaData.Adjust(params.UserId, params.TokenId, params.ChannelId, quota, count)
 }
 
 // LogFilter holds usage-log search criteria. Personal queries scope the logs
@@ -526,10 +569,17 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	if f.EmptyResult {
 		return tx.Where("1 = 0"), nil
 	}
-	if f.Type != LogTypeUnknown {
+	switch {
+	case f.Type == LogTypeError:
+		tx = tx.Where("logs.type IN ?", []int{LogTypeError, logTypeRetry})
+	case f.Type != LogTypeUnknown:
 		tx = tx.Where("logs.type = ?", f.Type)
-	} else if len(f.Types) > 0 {
-		tx = tx.Where("logs.type IN ?", f.Types)
+	case len(f.Types) > 0:
+		types := f.Types
+		if slices.Contains(types, LogTypeError) {
+			types = append(slices.Clone(types), logTypeRetry)
+		}
+		tx = tx.Where("logs.type IN ?", types)
 	}
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.model_name", f.ModelName); err != nil {
 		return nil, err
@@ -587,6 +637,9 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 
 	channelIds := types.NewSet[int]()
 	for _, log := range logs {
+		if log.Type == logTypeRetry {
+			log.Type = LogTypeError
+		}
 		if log.ChannelId != 0 {
 			channelIds.Add(log.ChannelId)
 		}
@@ -631,7 +684,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
+	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ? AND logs.type <> ?", userId, logTypeRetry))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -686,7 +739,7 @@ func StreamAllLogs(ctx context.Context, filter LogFilter, role int, fn func(*Log
 // StreamUserLogs is StreamAllLogs for one user's own logs, shaped like the
 // user log list.
 func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*Log) error) error {
-	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ?", userId))
+	tx, err := filter.apply(LOG_DB.WithContext(ctx).Where("logs.user_id = ? AND logs.type <> ?", userId, logTypeRetry))
 	if err != nil {
 		return err
 	}
@@ -738,26 +791,34 @@ func SumUserUsedQuota(userId int, filter LogFilter) (Stat, error) {
 	if userId <= 0 {
 		return Stat{}, common.NewMessage("Invalid user ID")
 	}
-	return sumUsedQuota(LOG_DB.Where("logs.user_id = ?", userId), filter)
+	return sumUsedQuota(LOG_DB.Where("logs.user_id = ? AND logs.type <> ?", userId, logTypeRetry), filter)
 }
 
 func sumUsedQuota(logs *gorm.DB, filter LogFilter) (stat Stat, err error) {
 	// Share all client filters, but only the quota total uses the requested time range.
 	startTimestamp, endTimestamp := filter.StartTimestamp, filter.EndTimestamp
 	filter.StartTimestamp, filter.EndTimestamp = 0, 0
-	logs, err = filter.apply(logs.Table("logs").Where("logs.type = ?", LogTypeConsume))
+	logs, err = filter.apply(logs.Table("logs"))
 	if err != nil {
 		return stat, err
 	}
 	logs = logs.Session(&gorm.Session{})
-	quotaQuery := logs.Select("COALESCE(sum(quota), 0) quota")
+	// The combined model view reports net usage. Explicit type filters
+	// retain their original meaning. Balance and administrative refunds
+	// without a model must not be treated as negative model consumption.
+	usageLogs := logs.Where("logs.type = ?", LogTypeConsume)
+	quotaQuery := usageLogs.Session(&gorm.Session{}).Select("COALESCE(sum(quota), 0) quota")
+	if filter.Type == LogTypeUnknown && (len(filter.Types) == 0 || (slices.Contains(filter.Types, LogTypeConsume) && slices.Contains(filter.Types, LogTypeRefund))) {
+		quotaQuery = logs.Where("(logs.type = ? OR (logs.type = ? AND logs.model_name <> ''))", LogTypeConsume, LogTypeRefund).
+			Select("COALESCE(sum(CASE WHEN logs.type = ? THEN -logs.quota ELSE logs.quota END), 0) AS quota", LogTypeRefund)
+	}
 	if startTimestamp != 0 {
 		quotaQuery = quotaQuery.Where("created_at >= ?", startTimestamp)
 	}
 	if endTimestamp != 0 {
 		quotaQuery = quotaQuery.Where("created_at <= ?", endTimestamp)
 	}
-	rpmTpmQuery := logs.Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm").
+	rpmTpmQuery := usageLogs.Session(&gorm.Session{}).Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm").
 		Where("created_at >= ?", time.Now().Add(-time.Minute).Unix())
 	if err := quotaQuery.Scan(&stat).Error; err != nil {
 		common.SysError(common.LogText("failed to query log stat: %s", err.Error()))

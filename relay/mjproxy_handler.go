@@ -254,6 +254,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		FailReason:  "",
 		ChannelId:   c.GetInt("channel_id"),
 	}
+	midjourneyTask.QuotaData = model.NewTaskQuotaData(c.GetString("username"), info.UsingGroup, modelName)
 	billingPrepared, billingErr := service.PrepareMidjourneyTaskBilling(
 		info,
 		midjourneyTask,
@@ -285,14 +286,15 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		other := service.GenerateMjOtherInfo(info, priceData)
 		service.AppendRelayLogAdminInfo(c, info, other)
 		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     info.UsingGroup,
-			Other:     other,
+			TaskQuotaData: midjourneyTask.QuotaData,
+			ChannelId:     billingChannelId,
+			ModelName:     modelName,
+			TokenName:     tokenName,
+			Quota:         midjourneyTask.Quota,
+			Content:       logContent,
+			TokenId:       midjourneyTask.TokenId,
+			Group:         info.UsingGroup,
+			Other:         other,
 		})
 		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
@@ -629,6 +631,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		midjourneyTask.Progress = "100%"
 		midjourneyTask.Status = "SUCCESS"
 	}
+	midjourneyTask.QuotaData = model.NewTaskQuotaData(c.GetString("username"), relayInfo.UsingGroup, modelName)
 	billingPrepared, billingErr := service.PrepareMidjourneyTaskBilling(
 		relayInfo,
 		midjourneyTask,
@@ -664,14 +667,15 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		other := service.GenerateMjOtherInfo(relayInfo, priceData)
 		service.AppendRelayLogAdminInfo(c, relayInfo, other)
 		model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     relayInfo.UsingGroup,
-			Other:     other,
+			TaskQuotaData: midjourneyTask.QuotaData,
+			ChannelId:     billingChannelId,
+			ModelName:     modelName,
+			TokenName:     tokenName,
+			Quota:         midjourneyTask.Quota,
+			Content:       logContent,
+			TokenId:       midjourneyTask.TokenId,
+			Group:         relayInfo.UsingGroup,
+			Other:         other,
 		})
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)

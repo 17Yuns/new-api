@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -219,16 +220,19 @@ func TestGetTokenAutoGroupsReturnsFullFilteredGlobalOrderAndLimit(t *testing.T) 
 	configureTokenAutoGroupsTest(t, "1", `["vip","missing","default"]`)
 	user := setupTokenAutoGroupsControllerTest(t)
 
+	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Name: "existing", Key: "existing-auto-test"}).Error)
 	ctx, recorder := newTokenAutoGroupsAuthenticatedContext(t, http.MethodGet, "/api/token/auto-groups", nil, user.Id)
 	GetTokenAutoGroups(ctx)
 
 	response := decodeAPIResponse(t, recorder)
 	require.True(t, response.Success, response.Message)
 	var data struct {
-		Groups   []string `json:"groups"`
-		MaxCount int      `json:"max_count"`
+		Groups          []string `json:"groups"`
+		MaxCount        int      `json:"max_count"`
+		RemainingTokens int      `json:"remaining_tokens"`
 	}
 	require.NoError(t, common.Unmarshal(response.Data, &data))
 	assert.Equal(t, []string{"vip", "default"}, data.Groups)
 	assert.Equal(t, 1, data.MaxCount)
+	assert.Equal(t, operation_setting.GetMaxUserTokens()-1, data.RemainingTokens)
 }

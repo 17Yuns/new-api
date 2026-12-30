@@ -42,6 +42,9 @@ const STATUS_RELATED_KEYS = new Set([
   'general_setting.custom_currency_symbol',
   'general_setting.custom_currency_exchange_rate',
   'oidc.display_name',
+  'oidc.select_account',
+  'oidc.end_session_endpoint',
+  'oidc.provider_logout',
   'ServerAddress',
   'passkey.enabled',
   'passkey.rp_id',
@@ -94,7 +97,12 @@ export function useUpdateOption() {
         if (PRICING_RELATED_KEYS.has(variables.key)) {
           queryClient.invalidateQueries({ queryKey: ['pricing'] })
           queryClient.invalidateQueries({ queryKey: ['user-groups'] })
-          for (const key of ['user-models', 'token-auto-groups', 'playground-groups', 'playground-models']) {
+          for (const key of [
+            'user-models',
+            'token-auto-groups',
+            'playground-groups',
+            'playground-models',
+          ]) {
             queryClient.invalidateQueries({ queryKey: [key] })
           }
         }

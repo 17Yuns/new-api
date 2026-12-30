@@ -216,7 +216,7 @@ export function QuotaSettingsSection({
                   </FormControl>
                   <FormDescription>
                     {t(
-                      'Reserve the estimated input cost multiplied by this value, without estimating output tokens. Defaults to 1; positive decimals such as 0.5 and 1.5 are supported. Final charges use actual usage. Per-request and task prices are unaffected.'
+                      'This multiplier applies to estimated input cost only (default 1). Wallets that require prepayment also reserve the cost of the requested output limit. Final charges use actual usage. Per-request and task prices are unaffected.'
                     )}
                   </FormDescription>
                   <FormMessage />

@@ -113,12 +113,8 @@ func doAwsClientRequest(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor,
 	// init empty request.header
 	requestHeader := http.Header{}
 	a.SetupRequestHeader(c, &requestHeader, info)
-	headerOverride, err := channel.ResolveHeaderOverride(info, c)
-	if err != nil {
+	if err := channel.ApplyHeaderOverride(info, c, &http.Request{Header: requestHeader}); err != nil {
 		return nil, err
-	}
-	for key, value := range headerOverride {
-		requestHeader.Set(key, value)
 	}
 
 	if isNovaModel(awsModelId) {
@@ -187,8 +183,8 @@ func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeR
 		if err != nil {
 			return nil, errors.Wrap(err, "get request body bytes fail")
 		}
-		// Only model and stream are removed: the rest keeps the client's bytes
-		// and key order. The Doc reads body in place and never changes it.
+		// InvokeModel takes model and streaming mode outside the body and
+		// requires a Bedrock version even for an Anthropic passthrough request.
 		if !ojson.ValidBytes(body) || !ojson.GetBytesNoCopy(body, "@this").IsObject() {
 			return nil, errors.New("pass-through unmarshal request body fail: request body must be a JSON object")
 		}
@@ -196,6 +192,11 @@ func buildAwsRequestBody(c *gin.Context, info *relaycommon.RelayInfo, awsClaudeR
 		for _, key := range []string{"model", "stream"} {
 			if err := relaycommon.DeleteJSONMember(data, key); err != nil {
 				return nil, errors.Wrap(err, "pass-through unmarshal request body fail")
+			}
+		}
+		if strings.TrimSpace(data.Get("anthropic_version").String()) == "" {
+			if err := relaycommon.SetJSONMember(data, "", "anthropic_version", "bedrock-2023-05-31"); err != nil {
+				return nil, errors.Wrap(err, "set Bedrock anthropic_version")
 			}
 		}
 		return data.Bytes(), nil

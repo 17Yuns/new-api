@@ -3,8 +3,12 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +20,7 @@ import (
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 type TaskStatus string
@@ -52,28 +57,63 @@ const (
 const TaskRefundLegacyCutoff int64 = 1771718400 // 2026-02-22 00:00:00 UTC
 
 type Task struct {
-	ID         int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
-	CreatedAt  int64                 `json:"created_at" gorm:"index"`
-	UpdatedAt  int64                 `json:"updated_at"`
-	TaskID     string                `json:"task_id" gorm:"type:varchar(191);index"` // 第三方id，不一定有/ song id\ Task id
-	Platform   constant.TaskPlatform `json:"platform" gorm:"type:varchar(30);index"` // 平台
-	UserId     int                   `json:"user_id" gorm:"index"`
-	Group      string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
-	ChannelId  int                   `json:"channel_id" gorm:"index"`
-	Quota      int                   `json:"quota"`
-	Action     string                `json:"action" gorm:"type:varchar(40);index"`                // 任务类型, song, lyrics, description-mode
-	MediaType  string                `json:"media_type" gorm:"type:varchar(20);index;default:''"` // 媒体类型: image, video, audio, other
-	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"`                // 任务状态
-	FailReason string                `json:"fail_reason"`
-	SubmitTime int64                 `json:"submit_time" gorm:"index"`
-	StartTime  int64                 `json:"start_time" gorm:"index"`
-	FinishTime int64                 `json:"finish_time" gorm:"index"`
-	Progress   string                `json:"progress" gorm:"type:varchar(20);index"`
-	Properties Properties            `json:"properties" gorm:"type:json"`
-	Username   string                `json:"username,omitempty" gorm:"-"`
+	// Only a locally running video job has a deadline. The regular poller
+	// must never send a local task ID to an upstream.
+	VideoDeadline *int64                `json:"-" gorm:"index"`
+	ID            int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
+	CreatedAt     int64                 `json:"created_at" gorm:"index"`
+	UpdatedAt     int64                 `json:"updated_at"`
+	TaskID        string                `json:"task_id" gorm:"type:varchar(191);index"` // 第三方id，不一定有/ song id\ Task id
+	Platform      constant.TaskPlatform `json:"platform" gorm:"type:varchar(30);index"` // 平台
+	UserId        int                   `json:"user_id" gorm:"index"`
+	Group         string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
+	ChannelId     int                   `json:"channel_id" gorm:"index"`
+	Quota         int                   `json:"quota"`
+	Action        string                `json:"action" gorm:"type:varchar(40);index"`                // 任务类型, song, lyrics, description-mode
+	MediaType     string                `json:"media_type" gorm:"type:varchar(20);index;default:''"` // 媒体类型: image, video, audio, other
+	Status        TaskStatus            `json:"status" gorm:"type:varchar(20);index"`                // 任务状态
+	FailReason    string                `json:"fail_reason"`
+	SubmitTime    int64                 `json:"submit_time" gorm:"index"`
+	StartTime     int64                 `json:"start_time" gorm:"index"`
+	FinishTime    int64                 `json:"finish_time" gorm:"index"`
+	Progress      string                `json:"progress" gorm:"type:varchar(20);index"`
+	Properties    Properties            `json:"properties" gorm:"type:json"`
+	Username      string                `json:"username,omitempty" gorm:"-"`
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
-	Data        json.RawMessage `json:"data" gorm:"type:json"`
+	Data        json.RawMessage `json:"data" gorm:"type:json;serializer:task_snapshot"`
+}
+
+// SQLite can return imported snapshots as TEXT and native ones as BLOB.
+// Keep the original bytes without re-encoding JSON or changing the public DTO.
+type taskSnapshotSerializer struct{}
+
+func init() {
+	schema.RegisterSerializer("task_snapshot", taskSnapshotSerializer{})
+}
+
+func (taskSnapshotSerializer) Scan(ctx context.Context, field *schema.Field, dst reflect.Value, value any) error {
+	var data JSONValue
+	if err := data.Scan(value); err != nil {
+		return err
+	}
+	field.ReflectValueOf(ctx, dst).SetBytes(data)
+	return nil
+}
+
+func (taskSnapshotSerializer) Value(_ context.Context, _ *schema.Field, _ reflect.Value, value any) (any, error) {
+	data, ok := value.(json.RawMessage)
+	if !ok {
+		return nil, errors.New("invalid task snapshot type")
+	}
+	if data == nil {
+		return nil, nil
+	}
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		// Keep SQLite snapshots readable by older versions of the gateway.
+		return []byte(data), nil
+	}
+	return string(data), nil
 }
 
 func (t *Task) SetData(data any) {
@@ -113,10 +153,21 @@ func (m Properties) Value() (driver.Value, error) {
 	return string(b), nil
 }
 
+type VideoArtifact struct {
+	Object    string `json:"object"`
+	MIME      string `json:"mime"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
 type TaskPrivateData struct {
-	Key            string `json:"key,omitempty"`
-	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	Video     *VideoArtifact `json:"video,omitempty"`
+	QuotaData *TaskQuotaData `json:"quota_data,omitempty"`
+	// Match the submitting account even after channel keys are reordered.
+	// Do not persist a second usable copy of the channel secret.
+	ChannelKeyFingerprint string `json:"channel_key_fingerprint,omitempty"`
+	Key                   string `json:"key,omitempty"`
+	UpstreamTaskID        string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL             string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
@@ -195,17 +246,27 @@ type TaskPluginAuthorSnapshot struct {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
-	ModelPrice        float64                      `json:"model_price,omitempty"`         // 模型单价
-	GroupRatio        float64                      `json:"group_ratio,omitempty"`         // 最终生效分组倍率
-	UserGroup         string                       `json:"user_group,omitempty"`          // 用户分组
-	UserGroupDiscount float64                      `json:"user_group_discount,omitempty"` // 用户分组折扣倍率
-	PricingGroupRatio float64                      `json:"pricing_group_ratio,omitempty"` // 定价分组基础倍率
-	GroupRatioMode    string                       `json:"group_ratio_mode,omitempty"`    // multiply / override
-	ModelRatio        float64                      `json:"model_ratio,omitempty"`         // 模型倍率
-	OtherRatios       map[string]float64           `json:"other_ratios,omitempty"`        // 附加倍率（时长、分辨率等）
-	OriginModelName   string                       `json:"origin_model_name,omitempty"`   // 模型名称，必须为OriginModelName
-	PerCallBilling    bool                         `json:"per_call_billing,omitempty"`    // 按次计费：跳过轮询阶段的差额结算
-	TieredSnapshot    *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
+	AllowWalletOverflow bool                         `json:"allow_wallet_overflow,omitempty"` // User preference at submission. The plan must also allow it.
+	ModelPrice          float64                      `json:"model_price,omitempty"`           // 模型单价
+	GroupRatio          float64                      `json:"group_ratio,omitempty"`           // 最终生效分组倍率
+	UserGroup           string                       `json:"user_group,omitempty"`            // 用户分组
+	UserGroupDiscount   float64                      `json:"user_group_discount,omitempty"`   // 用户分组折扣倍率
+	PricingGroupRatio   float64                      `json:"pricing_group_ratio,omitempty"`   // 定价分组基础倍率
+	GroupRatioMode      string                       `json:"group_ratio_mode,omitempty"`      // multiply / override
+	ModelRatio          float64                      `json:"model_ratio,omitempty"`           // 模型倍率
+	OtherRatios         map[string]float64           `json:"other_ratios,omitempty"`          // 附加倍率（时长、分辨率等）
+	OriginModelName     string                       `json:"origin_model_name,omitempty"`     // 模型名称，必须为OriginModelName
+	PerCallBilling      bool                         `json:"per_call_billing,omitempty"`      // 按次计费：跳过轮询阶段的差额结算
+	TieredSnapshot      *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
+}
+
+// ExecutionRequestID links task adjustments to the original submission.
+// Legacy tasks without an execution snapshot get a new ID from the log writer.
+func (t *Task) ExecutionRequestID() string {
+	if t.PrivateData.Execution == nil {
+		return ""
+	}
+	return t.PrivateData.Execution.RequestID
 }
 
 // ResultRetrievable reports whether retrieval surfaces (native query routes,
@@ -269,6 +330,7 @@ func GenerateTaskID() string {
 }
 
 func (p *TaskPrivateData) Scan(val any) error {
+	*p = TaskPrivateData{}
 	bytesValue := jsonScanBytes(val)
 	if len(bytesValue) == 0 {
 		return nil
@@ -282,7 +344,7 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		// The submit presenter and report still have the in-memory result.
 		p.ResultURL = ""
 	}
-	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
+	if p.Video == nil && p.QuotaData == nil && p.CredentialAccount == "" && p.Key == "" && p.ChannelKeyFingerprint == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
@@ -375,6 +437,9 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeNewAPI {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}
+		if relayInfo.ChannelType == constant.ChannelTypeAli && relayInfo.ChannelIsMultiKey && relayInfo.ApiKey != "" {
+			privateData.ChannelKeyFingerprint = taskChannelKeyFingerprint(relayInfo.ApiKey)
+		}
 		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeTaskPlugin {
 			if credential, ok := jsplugin.ParseCredential(relayInfo.ChannelMeta.ApiKey); ok {
 				privateData.CredentialAccount = credential.AccountID
@@ -409,6 +474,29 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 		PrivateData: privateData,
 	}
 	return t
+}
+
+func taskChannelKeyFingerprint(key string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(key)))
+	return hex.EncodeToString(sum[:])
+}
+
+// ResolveTaskChannelKey resolves the original account without sending the
+// channel's multi-line key list to a provider. Older tasks have no binding.
+func (t *Task) ResolveTaskChannelKey(raw string) (string, error) {
+	if t.PrivateData.Key != "" {
+		return t.PrivateData.Key, nil
+	}
+	for _, candidate := range (&Channel{Key: raw}).GetKeys() {
+		key := strings.TrimSpace(candidate)
+		if key == "" {
+			continue
+		}
+		if t.PrivateData.ChannelKeyFingerprint == "" || taskChannelKeyFingerprint(key) == t.PrivateData.ChannelKeyFingerprint {
+			return key, nil
+		}
+	}
+	return "", errors.New("submitting channel key is no longer available")
 }
 
 func filterTaskStatus(query *gorm.DB, status string) *gorm.DB {
@@ -513,8 +601,23 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 // (FAILURE sorts before SUCCESS), so the database reads only unfinished rows
 // from the status index instead of scanning every finished task.
 func unfinishedTasks(tx *gorm.DB) *gorm.DB {
-	return tx.Where("status < ? OR (status > ? AND status < ?) OR status > ?",
+	return tx.Where("video_deadline IS NULL").Where("status < ? OR (status > ? AND status < ?) OR status > ?",
 		TaskStatusFailure, TaskStatusFailure, TaskStatusSuccess, TaskStatusSuccess)
+}
+
+// ClaimGatewayVideo records the first worker to take a persisted job. An
+// already-refunded task or a duplicate handoff must not start a new upstream call.
+func (t *Task) ClaimGatewayVideo(ctx context.Context) (bool, error) {
+	now := time.Now().Unix()
+	result := DB.WithContext(ctx).Model(t).Where("status = ? AND start_time = ? AND video_deadline > ?", TaskStatusInProgress, 0, now).Update("start_time", now)
+	return result.RowsAffected == 1, result.Error
+}
+
+// TimedOutGatewayVideos includes interrupted work after a gateway restart.
+func TimedOutGatewayVideos(now int64) ([]*Task, error) {
+	var tasks []*Task
+	err := DB.Where("video_deadline <= ? AND status = ?", now, TaskStatusInProgress).Order("video_deadline").Limit(100).Find(&tasks).Error
+	return tasks, err
 }
 
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
@@ -1132,6 +1235,12 @@ func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 	openAIVideo.Model = t.Properties.OriginModelName
 	openAIVideo.SetProgressStr(t.Progress)
 	openAIVideo.CreatedAt = t.CreatedAt
+	if video := t.PrivateData.Video; video != nil {
+		openAIVideo.ExpiresAt = video.ExpiresAt
+		if t.Status == TaskStatusFailure {
+			openAIVideo.Error = &dto.OpenAIVideoError{Code: "video_generation_failed", Message: t.PublicFailReason()}
+		}
+	}
 	if t.Status == TaskStatusSuccess {
 		if t.FinishTime != 0 {
 			openAIVideo.CompletedAt = t.FinishTime

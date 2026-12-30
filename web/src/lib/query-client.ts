@@ -28,7 +28,10 @@ interface ErrorNotificationMeta extends Record<string, unknown> {
 
 declare module '@tanstack/react-query' {
   interface Register {
-    queryMeta: ErrorNotificationMeta
+    queryMeta: ErrorNotificationMeta & {
+      /** Stay on the page when the query has an inline retry action. */
+      redirectOnServerError?: boolean
+    }
     mutationMeta: ErrorNotificationMeta
   }
 }
@@ -62,7 +65,12 @@ export function createAppQueryClient(
     queryCache: new QueryCache({
       onError: (error, query) => {
         if (query.meta?.errorToast !== false) handleServerError(error)
-        if (getServerErrorStatus(error) === 500) onInternalServerError?.()
+        if (
+          query.meta?.redirectOnServerError !== false &&
+          getServerErrorStatus(error) === 500
+        ) {
+          onInternalServerError?.()
+        }
       },
     }),
   })

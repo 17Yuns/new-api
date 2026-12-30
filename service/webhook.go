@@ -88,6 +88,9 @@ func SendWebhookNotify(webhookURL string, secret string, data dto.Notify) error 
 			return fmt.Errorf("webhook request failed with status code: %d", resp.StatusCode)
 		}
 	} else {
+		if system_setting.WorkerRequiredEnabled.Load() {
+			return errWorkerRequired
+		}
 		// SSRF防护：验证Webhook URL（非Worker模式）
 		if err := ValidateSSRFProtectedFetchURL(webhookURL); err != nil {
 			return fmt.Errorf("request reject: %v", err)

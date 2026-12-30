@@ -23,6 +23,24 @@ type HasImage interface {
 	HasImage() bool
 }
 
+// VendorAPIBase accepts both a channel root and the base URL published
+// for a vendor's Anthropic SDK. Strip only known endpoint suffixes.
+func VendorAPIBase(baseURL string, channelType int) string {
+	baseURL = strings.TrimRight(baseURL, "/")
+	switch channelType {
+	case constant.ChannelTypeDeepSeek, constant.ChannelTypeMiniMax, constant.ChannelTypeAli:
+		baseURL = strings.TrimSuffix(baseURL, "/v1/messages")
+		baseURL = strings.TrimSuffix(baseURL, "/v1")
+		if channelType == constant.ChannelTypeAli {
+			baseURL = strings.TrimSuffix(baseURL, "/apps/anthropic")
+			baseURL = strings.TrimSuffix(baseURL, "/compatible-mode")
+		} else {
+			baseURL = strings.TrimSuffix(baseURL, "/anthropic")
+		}
+	}
+	return baseURL
+}
+
 func GetFullRequestURL(baseURL string, requestURL string, channelType int) string {
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
 

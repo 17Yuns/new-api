@@ -46,6 +46,7 @@ type AuthPromptTarget = {
 }
 
 export interface PublicHeaderProps {
+  compact?: boolean
   navLinks?: TopNavLink[]
   mobileLinks?: TopNavLink[]
   navContent?: React.ReactNode
@@ -76,7 +77,8 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const [scrolled, setScrolled] = useState(false)
+  const [windowScrolled, setScrolled] = useState(false)
+  const scrolled = props.compact || windowScrolled
   const [mobileOpen, setMobileOpen] = useState(false)
   const [authPromptTarget, setAuthPromptTarget] =
     useState<AuthPromptTarget | null>(null)

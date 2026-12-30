@@ -271,7 +271,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		summary.IsClaudeUsageSemantic
 
 	if isOpenRouterClaudeBilling {
-		summary.PromptTokens -= summary.CacheTokens
+		summary.PromptTokens = max(0, summary.PromptTokens-summary.CacheTokens)
 		isUsingCustomSettings := relayInfo.PriceData.UsePrice || hasCustomModelRatio(summary.ModelName, relayInfo.PriceData.ModelRatio)
 		if summary.CacheCreationTokens == 0 && relayInfo.PriceData.CacheCreationRatio != 1 && usage.Cost != 0 && !isUsingCustomSettings {
 			maybeCacheCreationTokens := CalcOpenRouterCacheCreateTokens(*usage, relayInfo.PriceData)
@@ -279,12 +279,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 				summary.CacheCreationTokens = maybeCacheCreationTokens
 			}
 		}
-		summary.PromptTokens -= summary.CacheCreationTokens
+		summary.PromptTokens = max(0, summary.PromptTokens-summary.CacheCreationTokens)
 	}
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
 	dCacheTokens := decimal.NewFromInt(int64(summary.CacheTokens))
-	dImageTokens := decimal.NewFromInt(int64(summary.ImageTokens))
+	dImageTokens := decimal.NewFromInt(int64(summary.ImageTokens - geminiCachedImageTokens(usage)))
 	dAudioTokens := decimal.NewFromInt(int64(summary.AudioTokens))
 	dCompletionTokens := decimal.NewFromInt(int64(summary.CompletionTokens))
 	dCachedCreationTokens := decimal.NewFromInt(int64(summary.CacheCreationTokens))
@@ -397,7 +397,39 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 	return "openai"
 }
 
+// loggedInputTokens normalizes only the reporting total. Claude prices fresh
+// input, cache reads and cache writes separately, unlike OpenAI's inclusive
+// prompt_tokens. Keep the settlement counters untouched.
+func (summary textQuotaSummary) loggedInputTokens() int {
+	total := max(0, summary.PromptTokens)
+	if !summary.IsClaudeUsageSemantic {
+		return total
+	}
+	for _, n := range []int{summary.CacheTokens, cacheWriteTokensTotal(summary)} {
+		total += min(max(0, n), math.MaxInt-total)
+	}
+	return total
+}
+
+// ChannelTestQuota uses the relay's pricing and usage normalization without
+// performing any account mutation. A test produces a diagnostic log only.
+func ChannelTestQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) (int, *billingexpr.TieredResult, int) {
+	billingUsage := effectiveBillingUsage(usageForSettlement(info, usage))
+	summary := calculateTextQuotaSummary(ctx, info, billingUsage)
+	if snap := info.TieredBillingSnapshot; snap != nil && billingUsage != nil {
+		vars := billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
+		params := BuildTieredTokenParams(billingUsage, summary.IsClaudeUsageSemantic, vars)
+		if ok, quota, result := TryTieredSettle(info, params); ok {
+			return composeTieredTextQuota(info, summary, quota, result), result, summary.loggedInputTokens()
+		}
+	}
+	return summary.Quota, nil, summary.loggedInputTokens()
+}
+
+// PostTextConsumeQuota 也为 Embedding、重排等只计输入的请求计费。输出 Token 为 0
+// 可以是正常结果，须将原始用量交给 settleUsageQuota 统一判断是否免扣费。
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	usage = usageForSettlement(relayInfo, usage)
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {
@@ -455,16 +487,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, common.NewMessage("Audio input cost {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaFromDecimal(q))}))
 	}
 
-	if !summary.hasBillableUsage() {
+	billable := summary.hasBillableUsage()
+	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, originUsage, summary.Quota, billable)
+	if !billable && charged == 0 {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
-	}
-
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
 	}
 
 	logModel := summary.ModelName
@@ -487,6 +514,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			summary.CacheCreationTokens1h, summary.CacheCreationRatio1h,
 			summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 		other.SetPublic("usage_semantic", "anthropic")
+		other.SetPublic("input_tokens_total", summary.loggedInputTokens())
+		other.SetPublic("input_tokens_uncached", max(0, summary.PromptTokens))
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
@@ -498,6 +527,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("image", true)
 		other.SetPublic("image_ratio", summary.ImageRatio)
 		other.SetPublic("image_output", summary.ImageTokens)
+		if billingUsage != nil {
+			if cached := geminiCachedImageTokens(billingUsage); cached > 0 {
+				other.SetPublic("image_cache_tokens", cached)
+			}
+		}
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
@@ -528,7 +562,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// to cache_creation_tokens.
 		other.SetPublic("cache_write_tokens", cacheWriteTokens)
 	}
-	if relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatClaude && billingUsage != nil && billingUsage.UsageSource != "" && billingUsage.InputTokens > 0 {
+	if !summary.IsClaudeUsageSemantic && relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatClaude && billingUsage != nil && billingUsage.UsageSource != "" && billingUsage.InputTokens > 0 {
 		// input_tokens_total: explicit normalized total input used by the usage log UI.
 		// Only write this field when upstream/current conversion has already provided a
 		// reliable total input value and tagged the usage source. Do not infer it from
@@ -540,15 +574,16 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	}
 
+	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
-		PromptTokens:     summary.PromptTokens,
+		PromptTokens:     summary.loggedInputTokens(),
 		CompletionTokens: summary.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        summary.TokenName,
-		Quota:            summary.Quota,
+		Quota:            charged,
 		Content:          extraContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(summary.UseTimeSeconds),

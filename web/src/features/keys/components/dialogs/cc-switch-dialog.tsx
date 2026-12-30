@@ -27,8 +27,9 @@ import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { getUserModels } from '@/lib/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+
+import { getApiKeyModels } from '../../api'
+import type { ApiKey } from '../../types'
 
 const APP_CONFIGS = {
   claude: {
@@ -94,6 +95,10 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   tokenKey: string
+  apiKey: Pick<
+    ApiKey,
+    'id' | 'group' | 'auto_groups' | 'model_limits_enabled' | 'model_limits'
+  > | null
 }
 
 export function CCSwitchDialog(props: Props) {
@@ -102,17 +107,27 @@ export function CCSwitchDialog(props: Props) {
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
 
+  const keyConfig = props.apiKey
   const { data: modelsData } = useQuery({
-    queryKey: ['user-models-ccswitch'],
-    queryFn: async () => requireServerSuccess(await getUserModels()),
-    enabled: props.open,
+    queryKey: [
+      'user-models-ccswitch',
+      keyConfig?.id,
+      keyConfig?.group,
+      keyConfig?.auto_groups,
+    ],
+    queryFn: () => getApiKeyModels(keyConfig?.group, keyConfig?.auto_groups),
+    enabled: props.open && Boolean(keyConfig),
     staleTime: 5 * 60 * 1000,
   })
 
   const modelOptions = useMemo(() => {
-    const items = modelsData?.data ?? []
-    return items.map((m) => ({ value: m, label: m }))
-  }, [modelsData?.data])
+    const allowed = keyConfig?.model_limits_enabled
+      ? new Set(keyConfig.model_limits?.split(',').map((name) => name.trim()))
+      : undefined
+    return (modelsData ?? [])
+      .filter((model) => !allowed || allowed.has(model))
+      .map((m) => ({ value: m, label: m }))
+  }, [keyConfig, modelsData])
 
   useEffect(() => {
     if (props.open) {

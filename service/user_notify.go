@@ -173,6 +173,9 @@ func sendBarkNotify(barkURL string, data dto.Notify) error {
 			return fmt.Errorf("bark request failed with status code: %d", resp.StatusCode)
 		}
 	} else {
+		if system_setting.WorkerRequiredEnabled.Load() {
+			return errWorkerRequired
+		}
 		// SSRF防护：验证Bark URL（非Worker模式）
 		if err := ValidateSSRFProtectedFetchURL(finalURL); err != nil {
 			return fmt.Errorf("request reject: %v", err)
@@ -266,6 +269,9 @@ func sendGotifyNotify(gotifyUrl string, gotifyToken string, priority int, data d
 			return fmt.Errorf("gotify request failed with status code: %d", resp.StatusCode)
 		}
 	} else {
+		if system_setting.WorkerRequiredEnabled.Load() {
+			return errWorkerRequired
+		}
 		// SSRF防护：验证Gotify URL（非Worker模式）
 		if err := ValidateSSRFProtectedFetchURL(finalURL); err != nil {
 			return fmt.Errorf("request reject: %v", err)

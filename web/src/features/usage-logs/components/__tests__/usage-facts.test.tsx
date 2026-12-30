@@ -21,6 +21,8 @@ import { render, screen, within } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeAll, describe, expect, test } from 'vitest'
 
+import { pricingQueryKey } from '@/features/pricing/hooks/use-pricing-data'
+
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
@@ -71,7 +73,7 @@ function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
   const freshAt = Date.now() + 60_000
   queryClient.setQueryData(['status'], {}, { updatedAt: freshAt })
   queryClient.setQueryData(
-    ['pricing'],
+    pricingQueryKey(null),
     { data: [], vendors: [] },
     { updatedAt: freshAt }
   )
@@ -140,7 +142,7 @@ test('splits OpenAI cache writes into 30-minute and 12-hour rows with their pric
   queryClient.clear()
 })
 
-test('keeps one cache write row and no cache prices for OpenAI logs without 12-hour writes', () => {
+test('shows cache read and write prices for OpenAI logs without 12-hour writes', () => {
   const queryClient = renderDetails(
     {
       model_ratio: 5,
@@ -153,10 +155,41 @@ test('keeps one cache write row and no cache prices for OpenAI logs without 12-h
     },
     4000
   )
-  expect(rowValue('Cache Write')).toBe('1,500')
+  expect(screen.getByText('1,500').previousElementSibling).toHaveTextContent(
+    'Cache Write'
+  )
+  expect(screen.getByText('$1/M').previousElementSibling).toHaveTextContent(
+    'Cache Read'
+  )
+  expect(screen.getByText('$12.5/M').previousElementSibling).toHaveTextContent(
+    'Cache Write'
+  )
   expect(screen.queryByText('Cache Write (30m)')).toBeNull()
   expect(screen.queryByText('Cache Creation (30m)')).toBeNull()
   expect(screen.queryByText('Cache Creation')).toBeNull()
+  queryClient.clear()
+})
+
+test('displays normalized writes for cache-only requests without counting split writes twice', () => {
+  const queryClient = renderDetails({
+    cache_write_tokens: 1742,
+    cache_creation_tokens_5m: 1000,
+    cache_creation_tokens_1h: 700,
+    model_ratio: 2.5,
+    cache_creation_ratio: 1.25,
+  })
+  expect(screen.getByText('42').previousElementSibling).toHaveTextContent(
+    'Cache Write'
+  )
+  expect(screen.getByText('1,000').previousElementSibling).toHaveTextContent(
+    'Cache Write (5m)'
+  )
+  expect(screen.getByText('700').previousElementSibling).toHaveTextContent(
+    'Cache Write (1h)'
+  )
+  expect(screen.getByText('$6.25/M').previousElementSibling).toHaveTextContent(
+    'Cache Write'
+  )
   queryClient.clear()
 })
 
@@ -215,8 +248,8 @@ test('shows explicitly free cache writes as zero in the tier table', () => {
     table.getByRole('columnheader', { name: 'Cache Write (12h)' })
   ).toBeVisible()
   expect(table.getAllByRole('cell').slice(-2)).toEqual([
-    expect.objectContaining({ textContent: '$0.0000' }),
-    expect.objectContaining({ textContent: '$0.0000' }),
+    expect.objectContaining({ textContent: '$0' }),
+    expect.objectContaining({ textContent: '$0' }),
   ])
   queryClient.clear()
 })

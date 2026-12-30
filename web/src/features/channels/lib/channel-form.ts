@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
 import { z } from 'zod'
 
 import {
@@ -202,6 +203,35 @@ function addRequiredIssue(
   })
 }
 
+export const VIDEO_LIMITS = [
+  ['video_response_mb', 'Maximum video response including Base64 (MiB)', 1024],
+  ['video_timeout', 'Video generation timeout (seconds)', 86400],
+  ['video_retention', 'Video retention (minutes)', 525600],
+] as const
+
+function validateChannelLimit(
+  ctx: z.RefinementCtx,
+  path: string[],
+  value: number | undefined,
+  min: number,
+  max?: number
+) {
+  if (value == null || !Number.isSafeInteger(value)) {
+    ctx.addIssue({ code: 'custom', path, message: 'Enter a whole number' })
+    return
+  }
+  if (value >= min && (max === undefined || value <= max)) return
+  let message =
+    min === 0 ? 'Value must be at least 0' : 'Enter a positive integer'
+  if (max !== undefined) {
+    message = i18next.t('Count must be between {{min}} and {{max}}', {
+      min,
+      max,
+    })
+  }
+  ctx.addIssue({ code: 'custom', path, message })
+}
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
@@ -221,8 +251,8 @@ export const channelFormSchema = z
         isOptionalModelMapping,
         'Model mapping must be a JSON object with string values'
       ),
-    priority: z.number().optional(),
-    weight: z.number().optional(),
+    priority: z.number().int('Enter a whole number').optional(),
+    weight: z.number().int('Enter a whole number').optional(),
     test_model: z.string().optional(),
     auto_ban: z.number().optional(),
     status: z.number(),
@@ -272,6 +302,20 @@ export const channelFormSchema = z
     http2_connection_shards: z.number().int().optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
     no_charge_empty_failure: z.boolean().optional(),
+    claude_refusal_billing: z
+      .enum(['normal', 'official', 'platform'])
+      .optional(),
+    video_mode: z.enum(['native', 'direct', 'gateway']).optional(),
+    video_response_mb: z.number().optional(),
+    video_timeout: z.number().optional(),
+    video_retention: z.number().optional(),
+    video_sync_endpoint: z.boolean().optional(),
+    concurrency_limit: z
+      .number()
+      .int('Enter a whole number')
+      .nonnegative('Value must be at least 0')
+      .optional(),
+    responses_reasoning_summary: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
@@ -298,6 +342,17 @@ export const channelFormSchema = z
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
     upstream_model_update_ignored_models: z.string().optional(),
+    model_discovery: z
+      .object({
+        action: z.enum(['manual', 'remove', 'pause']),
+        interval_minutes: z.number(),
+        consecutive: z.number(),
+        max_missing_percent: z.number(),
+        notify: z.boolean(),
+        managed: z.array(z.string()),
+        paused: z.array(z.string()).optional(),
+      })
+      .optional(),
     // The bound plugin's channel settings (type 61, stored in settings JSON)
     plugin_config: z.record(z.string(), z.unknown()).optional(),
     // Switches of the bound plugin's relay routes that differ from their
@@ -310,6 +365,40 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.video_mode && data.video_mode !== 'native') {
+      for (const [field, , max] of VIDEO_LIMITS) {
+        if (field === 'video_retention' && data.video_mode !== 'gateway') {
+          continue
+        }
+        validateChannelLimit(ctx, [field], data[field], 1, max)
+      }
+    }
+    const discovery = data.model_discovery
+    if (data.upstream_model_update_check_enabled && discovery) {
+      // Match the server's representable time.Duration in whole minutes.
+      validateChannelLimit(
+        ctx,
+        ['model_discovery', 'interval_minutes'],
+        discovery.interval_minutes,
+        0,
+        153722867
+      )
+      if (discovery.action !== 'manual') {
+        validateChannelLimit(
+          ctx,
+          ['model_discovery', 'consecutive'],
+          discovery.consecutive,
+          1
+        )
+        validateChannelLimit(
+          ctx,
+          ['model_discovery', 'max_missing_percent'],
+          discovery.max_missing_percent,
+          1,
+          100
+        )
+      }
+    }
     if (
       [
         3,
@@ -436,6 +525,10 @@ export const channelFormSchema = z
     }
   })
 
+// Routing-only edits omit provider configuration. Keep the individual field
+// constraints without validating a set of routes the operator cannot read.
+export const routingFormSchema = z.object(channelFormSchema.shape)
+
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
 // ============================================================================
@@ -479,6 +572,14 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   http2_connection_shards: 1,
   tls_insecure_skip_verify: false,
   no_charge_empty_failure: false,
+  claude_refusal_billing: 'normal' as 'normal' | 'platform' | 'official',
+  video_mode: 'native' as 'native' | 'direct' | 'gateway',
+  video_response_mb: 128,
+  video_timeout: 600,
+  video_retention: 1440,
+  video_sync_endpoint: false,
+  concurrency_limit: 0,
+  responses_reasoning_summary: false,
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   system_prompt: '',
@@ -504,6 +605,14 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
+  model_discovery: {
+    action: 'manual',
+    interval_minutes: 0,
+    consecutive: 1,
+    max_missing_percent: 100,
+    notify: true,
+    managed: [],
+  },
   advanced_custom: '',
   plugin_config: {},
   plugin_routes: {},
@@ -532,6 +641,14 @@ export function transformChannelToFormDefaults(
     http2_connection_shards: 1,
     tls_insecure_skip_verify: false,
     no_charge_empty_failure: false,
+    claude_refusal_billing: 'normal' as 'normal' | 'platform' | 'official',
+    video_mode: 'native' as 'native' | 'direct' | 'gateway',
+    video_response_mb: 128,
+    video_timeout: 600,
+    video_retention: 1440,
+    video_sync_endpoint: false,
+    concurrency_limit: 0,
+    responses_reasoning_summary: false,
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     system_prompt: '',
@@ -560,6 +677,15 @@ export function transformChannelToFormDefaults(
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
         tls_insecure_skip_verify: parsed.tls_insecure_skip_verify === true,
         no_charge_empty_failure: parsed.no_charge_empty_failure === true,
+        claude_refusal_billing: parsed.claude_refusal_billing || 'normal',
+        video_mode: parsed.video_delivery?.mode ?? 'native',
+        video_response_mb: parsed.video_delivery?.max_response_mb ?? 128,
+        video_timeout: parsed.video_delivery?.timeout_seconds ?? 600,
+        video_retention: parsed.video_delivery?.retention_minutes || 1440,
+        video_sync_endpoint: parsed.video_delivery?.use_sync_endpoint === true,
+        concurrency_limit: parsed.concurrency_limit ?? 0,
+        responses_reasoning_summary:
+          parsed.responses_reasoning_summary === true,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
@@ -592,6 +718,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
+  let discovery = CHANNEL_FORM_DEFAULT_VALUES.model_discovery
   let advancedCustom = ''
   let pluginConfig: Record<string, unknown> = {}
   let pluginRoutes: Record<string, boolean> = {}
@@ -620,6 +747,12 @@ export function transformChannelToFormDefaults(
         parsed.upstream_model_update_check_enabled === true
       upstreamModelUpdateAutoSyncEnabled =
         parsed.upstream_model_update_auto_sync_enabled === true
+      if (discovery && isJsonObjectValue(parsed.model_discovery)) {
+        discovery = {
+          ...discovery,
+          ...parsed.model_discovery,
+        }
+      }
       upstreamModelUpdateIgnoredModels = Array.isArray(
         parsed.upstream_model_update_ignored_models
       )
@@ -692,6 +825,7 @@ export function transformChannelToFormDefaults(
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
+    model_discovery: discovery,
     advanced_custom: advancedCustom,
     plugin_config: pluginConfig,
     plugin_routes: pluginRoutes,
@@ -748,6 +882,30 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     settingObj.no_charge_empty_failure = true
   }
 
+  if (
+    formData.claude_refusal_billing &&
+    formData.claude_refusal_billing !== 'normal'
+  ) {
+    settingObj.claude_refusal_billing = formData.claude_refusal_billing
+  }
+  if (formData.video_mode && formData.video_mode !== 'native') {
+    settingObj.video_delivery = {
+      mode: formData.video_mode,
+      max_response_mb: formData.video_response_mb,
+      timeout_seconds: formData.video_timeout,
+      retention_minutes:
+        formData.video_mode === 'gateway'
+          ? formData.video_retention
+          : undefined,
+      use_sync_endpoint: formData.video_sync_endpoint || undefined,
+    }
+  }
+  if (formData.concurrency_limit) {
+    settingObj.concurrency_limit = formData.concurrency_limit
+  }
+  if (formData.responses_reasoning_summary) {
+    settingObj.responses_reasoning_summary = true
+  }
   return JSON.stringify(settingObj)
 }
 
@@ -877,6 +1035,28 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.upstream_model_update_auto_sync_enabled =
       settingsObj.upstream_model_update_check_enabled === true &&
       formData.upstream_model_update_auto_sync_enabled === true
+    if (
+      settingsObj.upstream_model_update_check_enabled &&
+      formData.model_discovery
+    ) {
+      const discovery = formData.model_discovery
+      const saved = isJsonObjectValue(settingsObj.model_discovery)
+        ? settingsObj.model_discovery
+        : {}
+      const manual = discovery.action === 'manual'
+      const names = new Set(
+        formData.models.split(',').map((name) => name.trim())
+      )
+      settingsObj.model_discovery = {
+        ...discovery,
+        // Never persist drafts from controls hidden by manual review.
+        consecutive: manual ? saved.consecutive : discovery.consecutive,
+        max_missing_percent: manual
+          ? saved.max_missing_percent
+          : discovery.max_missing_percent,
+        managed: discovery.managed.filter((name) => names.has(name)),
+      }
+    }
     settingsObj.upstream_model_update_ignored_models = [
       ...new Set(
         String(formData.upstream_model_update_ignored_models || '')

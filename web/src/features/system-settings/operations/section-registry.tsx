@@ -90,6 +90,7 @@ const OPERATIONS_SECTIONS = [
       <WorkerSettingsSection
         defaultValues={{
           WorkerUrl: settings.WorkerUrl,
+          WorkerRequiredEnabled: settings.WorkerRequiredEnabled,
           WorkerValidKey: settings.WorkerValidKey,
           WorkerAllowHttpImageRequestEnabled:
             settings.WorkerAllowHttpImageRequestEnabled,

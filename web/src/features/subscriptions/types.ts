@@ -28,15 +28,24 @@ export const subscriptionPlanSchema = z.object({
   subtitle: z.string().optional(),
   price_amount: z.number(),
   currency: z.string().default('USD'),
+  activation_mode: z.enum(['immediate', 'extend', 'choice']).optional(),
   duration_unit: z.enum(['year', 'month', 'day', 'hour', 'custom']),
   duration_value: z.number(),
   custom_seconds: z.number().optional(),
-  quota_reset_period: z.enum(['never', 'daily', 'weekly', 'monthly', 'custom']),
+  quota_reset_period: z.enum([
+    'never',
+    'daily',
+    'weekly',
+    'monthly',
+    'billing_month',
+    'custom',
+  ]),
   quota_reset_custom_seconds: z.number().optional(),
   enabled: z.boolean(),
   sort_order: z.number(),
   allow_balance_pay: z.boolean().optional().default(true),
   allow_wallet_overflow: z.boolean().optional().default(true),
+  concurrency_limit: z.number().optional(),
   max_purchase_per_user: z.number(),
   total_amount: z.number(),
   upgrade_group: z.string().optional(),
@@ -89,10 +98,32 @@ export interface PlanPayload {
   plan: Partial<SubscriptionPlan>
 }
 
-export interface SubscriptionPayRequest {
+export type SubscriptionProvider =
+  | 'balance'
+  | 'stripe'
+  | 'creem'
+  | 'waffo_pancake'
+  | 'epay'
+
+export interface SubscriptionQuoteRequest {
   plan_id: number
-  payment_method?: string
+  provider: SubscriptionProvider
+  payment_method: string
+  activation: 'immediate' | 'extend'
 }
+
+export interface SubscriptionQuote {
+  plan: SubscriptionPlan
+  usd_to_cny: string
+  currency: 'USD' | 'CNY'
+  amount: string
+  quote_version: string
+  wallet_quota: number
+  recurring: boolean
+}
+
+export type SubscriptionPayRequest = SubscriptionQuoteRequest &
+  Pick<SubscriptionQuote, 'quote_version' | 'currency'>
 
 export interface SubscriptionPayResponse {
   success: boolean

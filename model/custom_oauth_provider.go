@@ -52,6 +52,10 @@ type CustomOAuthProvider struct {
 	UserInfoEndpoint      string `json:"user_info_endpoint" gorm:"type:varchar(512)"`                    // User info URL
 	Scopes                string `json:"scopes" gorm:"type:varchar(256);default:'openid profile email'"` // OAuth scopes
 
+	SelectAccount      bool   `json:"select_account"`
+	ProviderLogout     bool   `json:"provider_logout"`
+	EndSessionEndpoint string `json:"end_session_endpoint" gorm:"type:varchar(512)"`
+
 	// Field mapping configuration (supports JSONPath via gjson)
 	UserIdField      string `json:"user_id_field" gorm:"type:varchar(128);default:'sub'"`                 // User ID field path, e.g., "sub", "id", "data.user.id"
 	UsernameField    string `json:"username_field" gorm:"type:varchar(128);default:'preferred_username'"` // Username field path
@@ -173,6 +177,9 @@ func validateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	}
 	if provider.Slug == "" {
 		return errors.New("provider slug is required")
+	}
+	if len(provider.Slug) > 64 {
+		return errors.New("Provider slug must be 64 characters or fewer")
 	}
 	// Slug must be lowercase and contain only alphanumeric characters and hyphens
 	slug := strings.ToLower(provider.Slug)

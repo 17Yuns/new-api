@@ -45,6 +45,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { createAppQueryClient } from '@/lib/query-client'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -333,9 +334,18 @@ async function renderKeysPage(
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], systemStatus)
+  await mountKeysTable(client)
+  await screen.findByText(currentKey.name)
+  return { post, put }
+}
+
+async function mountKeysTable(client: QueryClient, location = '/keys/') {
   clients.push(client)
   const root = createRootRoute()
-  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const auth = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
   const keysRoute = createRoute({
     getParentRoute: () => auth,
     path: 'keys/',
@@ -343,7 +353,7 @@ async function renderKeysPage(
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([keysRoute])]),
-    history: createMemoryHistory({ initialEntries: ['/keys/'] }),
+    history: createMemoryHistory({ initialEntries: [location] }),
   })
   await router.load()
   render(
@@ -353,9 +363,91 @@ async function renderKeysPage(
       </QueryClientProvider>
     </I18nextProvider>
   )
-  await screen.findByText(currentKey.name)
-  return { post, put }
 }
+
+it.each([
+  ['/keys/', 'Failed to load API keys'],
+  ['/keys/?filter=production', 'Failed to search API keys'],
+])(
+  'retries a failed key request on %s without showing an empty account',
+  async (location, message) => {
+    const redirect = vi.fn()
+    const client = createAppQueryClient(redirect)
+    let unavailable = true
+    vi.mocked(api.get).mockImplementation(async (url) => {
+      if (url.startsWith('/api/token/')) {
+        if (unavailable) {
+          throw Object.assign(new Error('Failed request'), {
+            response: { status: 500 },
+          })
+        }
+        return { data: { success: true, data: { items: [key], total: 1 } } }
+      }
+      return { data: { success: true, data: {} } }
+    })
+    await mountKeysTable(client, location)
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(redirect).not.toHaveBeenCalled()
+    expect(screen.queryByText('No API Keys Found')).toBeNull()
+    expect(screen.queryByText('All keys in healthy state')).toBeNull()
+    if (location.includes('filter=')) {
+      expect(screen.getByPlaceholderText('Filter by name...')).toHaveValue(
+        'production'
+      )
+    }
+    unavailable = false
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText(key.name)).toBeVisible()
+    expect(screen.queryByText(message)).toBeNull()
+  }
+)
+
+it('retries an incomplete list response instead of rendering invalid rows', async () => {
+  const redirect = vi.fn()
+  const client = createAppQueryClient(redirect)
+  let items: unknown[] = [null]
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (!url.startsWith('/api/token/')) {
+      return { data: { success: true, data: {} } }
+    }
+    return { data: { success: true, data: { items, total: 1 } } }
+  })
+  await mountKeysTable(client)
+  expect(await screen.findByText('Failed to load API keys')).toBeVisible()
+  expect(redirect).not.toHaveBeenCalled()
+  items = [key]
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText(key.name)).toBeVisible()
+})
+
+it('keeps the key list usable when group metadata is unavailable', async () => {
+  const redirect = vi.fn()
+  const client = createAppQueryClient(redirect)
+  client.setDefaultOptions({ queries: { retry: false } })
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (url === '/api/user/self/groups') {
+      throw Object.assign(new Error('Failed request'), {
+        response: { status: 500 },
+      })
+    }
+    return { data: { success: true, data: { items: [key], total: 1 } } }
+  })
+  await mountKeysTable(client)
+  expect(await screen.findByText(key.name)).toBeVisible()
+  expect(screen.getByText('default')).toBeVisible()
+  expect(redirect).not.toHaveBeenCalled()
+})
+
+it('shows an unavailable timestamp without dropping the key or claiming it never expires', async () => {
+  await renderKeysPage(1, {
+    created_time: 9_000_000_000_000,
+    accessed_time: 9_000_000_000_000,
+    expired_time: 9_000_000_000_000,
+  })
+  expect(screen.getByText(key.name)).toBeVisible()
+  expect(screen.queryByText('Never')).toBeNull()
+  expect(screen.getAllByText('Unavailable')).toHaveLength(3)
+})
 
 it('combines creation and last use while keeping expiry, models and IP restrictions separate', async () => {
   await renderKeysPage()
@@ -576,7 +668,9 @@ it('merges models across custom auto_groups and still opens AstrLink if model lo
       const group = (config as { params?: { group?: string } } | undefined)
         ?.params?.group
       if (group === 'vip') {
-        return { data: { success: true, data: ['claude-opus-4-6', 'gpt-5.4'] } }
+        return {
+          data: { success: true, data: ['claude-opus-4-6', 'gpt-5.4'] },
+        }
       }
       if (group === 'default') {
         return { data: { success: true, data: ['gpt-5.4', 'deepseek-chat'] } }
@@ -770,5 +864,35 @@ it('updates the status filter selection, facet count, and table rows when toggli
 
   await user.click(screen.getByRole('option', { name: 'Clear filters' }))
   expect(screen.getByRole('button', { name: 'Status' })).toBeVisible()
+  expect(screen.getByText('production')).toBeVisible()
+})
+
+it('keeps enabled but expired keys in both status searches and sends the filter before pagination', async () => {
+  const user = userEvent.setup()
+  await renderKeysPage(1, { expired_time: 1 })
+  await user.click(screen.getByRole('button', { name: /^Status/ }))
+  await user.click(screen.getByRole('option', { name: /Expired/ }))
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(
+          ([path]) =>
+            path.startsWith('/api/token/search?') && path.includes('status=3')
+        )
+    ).toBe(true)
+  )
+  expect(screen.getByText('production')).toBeVisible()
+  await user.click(screen.getByRole('option', { name: /Enabled/ }))
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(api.get)
+        .mock.calls.some(
+          ([path]) =>
+            path.startsWith('/api/token/search?') && path.includes('status=1')
+        )
+    ).toBe(true)
+  )
   expect(screen.getByText('production')).toBeVisible()
 })

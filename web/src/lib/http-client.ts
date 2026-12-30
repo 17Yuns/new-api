@@ -38,6 +38,7 @@ declare module 'axios' {
     skipErrorHandler?: boolean
     disableDuplicate?: boolean
     skipAuthRefresh?: boolean
+    relayRequest?: boolean
     authRetry?: boolean
     acceptAuthRotation?: boolean
     singleUseAuthorization?: boolean
@@ -96,7 +97,15 @@ api.interceptors.response.use(
     const skipErrorHandler = config?.skipErrorHandler
     const status = error?.response?.status
 
-    if (status === 401) {
+    // A relay can return the provider's 401. Only dashboard authentication
+    // failures use the success=false envelope with an AUTH_ code.
+    const data = error?.response?.data
+    const sessionFailure =
+      !config?.relayRequest ||
+      (data?.success === false &&
+        typeof data.code === 'string' &&
+        data.code.startsWith('AUTH_'))
+    if (status === 401 && sessionFailure) {
       if (config && !config.skipAuthRefresh && !config.authRetry) {
         config.authRetry = true
         const outcome = await refreshAuthentication()

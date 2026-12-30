@@ -352,6 +352,11 @@ export function FlowCharts(props: FlowChartsProps) {
         overflowMode,
         maskSensitive,
         deletedTokenLabel: (tokenId) => t('Deleted ({{id}})', { id: tokenId }),
+        tokenSourceLabels: {
+          channel_test: t('Model test'),
+          playground: t('Playground'),
+          other: t('No API token'),
+        },
         otherNodeLabel: (kind) => t(FLOW_OTHER_NODE_LABEL_KEYS[kind]),
       }),
     [

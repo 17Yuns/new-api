@@ -45,18 +45,23 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import {
+  positiveIntegerSchema,
+  safeNumberFieldProps,
+} from '../utils/numeric-field'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
 const isValidJSON = (value: string | undefined) => {
   if (!value || value.trim() === '') return true
   try {
     const parsed = JSON.parse(value)
-    if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return false
     }
-    for (const [, val] of Object.entries(parsed)) {
+    for (const [group, val] of Object.entries(parsed)) {
+      if (!group.trim() || group !== group.trim()) return false
       if (!Array.isArray(val) || val.length !== 2) return false
-      if (typeof val[0] !== 'number' || typeof val[1] !== 'number') return false
+      if (!Number.isInteger(val[0]) || !Number.isInteger(val[1])) return false
       if (val[0] < 0 || val[1] < 1) return false
       if (val[0] > 2147483647 || val[1] > 2147483647) return false
     }
@@ -69,9 +74,17 @@ const isValidJSON = (value: string | undefined) => {
 const createRateLimitSchema = (t: (key: string) => string) =>
   z.object({
     ModelRequestRateLimitEnabled: z.boolean(),
-    ModelRequestRateLimitDurationMinutes: z.number().min(0),
-    ModelRequestRateLimitCount: z.number().min(0).max(100000000),
-    ModelRequestRateLimitSuccessCount: z.number().min(1).max(100000000),
+    ModelRequestRateLimitDurationMinutes: positiveIntegerSchema(
+      t('Enter a positive integer')
+    ),
+    ModelRequestRateLimitCount: z
+      .number()
+      .int(t('Enter a non-negative integer'))
+      .min(0, t('Enter a non-negative integer'))
+      .max(100000000, t('Invalid parameters')),
+    ModelRequestRateLimitSuccessCount: positiveIntegerSchema(
+      t('Enter a positive integer')
+    ).max(100000000, t('Invalid parameters')),
     ModelRequestRateLimitGroup: z
       .string()
       .optional()
@@ -89,7 +102,9 @@ type RateLimitSectionProps = {
 export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const [useVisualEditor, setUseVisualEditor] = useState(true)
+  const [useVisualEditor, setUseVisualEditor] = useState(() =>
+    isValidJSON(defaultValues.ModelRequestRateLimitGroup)
+  )
 
   const rateLimitSchema = createRateLimitSchema(t)
 
@@ -110,7 +125,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
     )
 
     for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
+      const normalized =
+        key === 'ModelRequestRateLimitGroup' && !String(value ?? '').trim()
+          ? '{}'
+          : value
+      await updateOption.mutateAsync({ key, value: normalized ?? '' })
     }
   }
 
@@ -120,7 +139,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={form.formState.isSubmitting || updateOption.isPending}
             saveLabel='Save rate limits'
           />
           <FormField
@@ -129,10 +148,10 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
-                  <FormLabel>{t('Enable rate limiting')}</FormLabel>
+                  <FormLabel>{t('Enable pricing group rate limits')}</FormLabel>
                   <FormDescription>
                     {t(
-                      'This controls model request rate limiting. Web/API route throttling is configured by environment variables and may still return 429.'
+                      'User group limits apply independently across all keys and pricing groups. Web and API routes can also return 429.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>
@@ -157,12 +176,9 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                     <div className='flex items-center gap-2'>
                       <Input
                         type='number'
-                        min={0}
+                        min={1}
                         step={1}
-                        {...field}
-                        onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
-                        }
+                        {...safeNumberFieldProps(field)}
                       />
                       <span className='text-muted-foreground text-sm'>
                         {t('minutes')}
@@ -190,10 +206,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         min={0}
                         max={100000000}
                         step={1}
-                        {...field}
-                        onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
-                        }
+                        {...safeNumberFieldProps(field)}
                       />
                       <span className='text-muted-foreground text-sm'>
                         {t('times')}
@@ -221,10 +234,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                         min={1}
                         max={100000000}
                         step={1}
-                        {...field}
-                        onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 1)
-                        }
+                        {...safeNumberFieldProps(field)}
                       />
                       <span className='text-muted-foreground text-sm'>
                         {t('times')}
@@ -232,7 +242,9 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                     </div>
                   </FormControl>
                   <FormDescription>
-                    {t('Only successful requests')}
+                    {t(
+                      'In-flight requests reserve a slot. Failed requests release it.'
+                    )}
                   </FormDescription>
                   <FormMessage />
                 </FormItem>
@@ -244,14 +256,21 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
             control={form.control}
             name='ModelRequestRateLimitGroup'
             render={({ field }) => (
-              <FormItem>
+              <FormItem data-settings-form-span='full'>
                 <div className='flex items-center justify-between'>
-                  <FormLabel>{t('Group-based rate limits')}</FormLabel>
+                  <FormLabel>{t('Pricing group limits')}</FormLabel>
                   <Button
                     type='button'
                     variant='outline'
                     size='sm'
-                    onClick={() => setUseVisualEditor(!useVisualEditor)}
+                    onClick={async () => {
+                      if (
+                        useVisualEditor ||
+                        (await form.trigger('ModelRequestRateLimitGroup'))
+                      ) {
+                        setUseVisualEditor(!useVisualEditor)
+                      }
+                    }}
                   >
                     {useVisualEditor ? (
                       <>
@@ -266,6 +285,11 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                     )}
                   </Button>
                 </div>
+                <FormDescription>
+                  {t(
+                    'Each listed pricing group has its own limit per account. Other groups share the default limit for that account.'
+                  )}
+                </FormDescription>
                 <FormControl>
                   {useVisualEditor ? (
                     <RateLimitVisualEditor
@@ -279,6 +303,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                       name={field.name}
                       onBlur={field.onBlur}
                       textareaRef={field.ref}
+                      ariaLabel={t('Pricing group limits')}
                       placeholder={`{\n  "default": [200, 100],\n  "vip": [0, 1000]\n}`}
                       aria-invalid={Boolean(
                         form.formState.errors.ModelRequestRateLimitGroup
@@ -287,31 +312,29 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
                   )}
                 </FormControl>
                 {!useVisualEditor && (
-                  <FormDescription>
-                    <div className='space-y-1 text-xs'>
-                      <p className='font-semibold'>{t('Format:')}</p>
-                      <ul className='list-inside list-disc space-y-0.5 pl-2'>
-                        <li>
-                          {t('JSON object:')}{' '}
-                          {`{"groupName": [maxRequests, maxSuccess]}`}
-                        </li>
-                        <li>
-                          {t('Example:')}{' '}
-                          {`{"default": [200, 100], "vip": [0, 1000]}`}
-                        </li>
-                        <li>
-                          {t(
-                            'maxRequests ≥ 0, maxSuccess ≥ 1, both ≤ 2,147,483,647'
-                          )}
-                        </li>
-                        <li>
-                          {t(
-                            'Group config overrides global limits, shares the same period'
-                          )}
-                        </li>
-                      </ul>
-                    </div>
-                  </FormDescription>
+                  <div className='text-muted-foreground space-y-1 text-xs'>
+                    <p className='font-semibold'>{t('Format:')}</p>
+                    <ul className='list-inside list-disc space-y-0.5 pl-2'>
+                      <li>
+                        {t('JSON object:')}{' '}
+                        {`{"groupName": [maxRequests, maxSuccess]}`}
+                      </li>
+                      <li>
+                        {t('Example:')}{' '}
+                        {`{"default": [200, 100], "vip": [0, 1000]}`}
+                      </li>
+                      <li>
+                        {t(
+                          'maxRequests ≥ 0, maxSuccess ≥ 1, both ≤ 2,147,483,647'
+                        )}
+                      </li>
+                      <li>
+                        {t(
+                          'Group config overrides global limits, shares the same period'
+                        )}
+                      </li>
+                    </ul>
+                  </div>
                 )}
                 <FormMessage />
               </FormItem>

@@ -484,3 +484,83 @@ func TestSessionRulesInheritOrOverrideGlobalDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduledSessionAndCacheBindings(t *testing.T) {
+	const name = "gpt-scheduled"
+	snapshot, err := model.BuildRequestPolicy(map[string]string{"SchedulingPolicies": `[
+		{"name":"both","models":["gpt-scheduled"],"attempts":3,"session_affinity":"strict","cache_affinity":"prefer"},
+		{"name":"no cache","overrides":[{"model":"gpt-scheduled","group":"no-cache"}],"attempts":3,"session_affinity":"prefer","cache_affinity":"off"}
+	]`})
+	require.NoError(t, err)
+	newRequest := func(account int, session, key string) *gin.Context {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(fmt.Sprintf(`{"prompt_cache_key":%q}`, key)))
+		ctx.Request.Header.Set("Session_id", session)
+		ctx.Set("id", account)
+		RequestPolicy(ctx).snapshot = snapshot
+		t.Cleanup(func() { common.CleanupBodyStorage(ctx); ClearCurrentChannelAffinityCache(ctx) })
+		return ctx
+	}
+	seed := newRequest(11, t.Name(), "")
+	_, ok := GetPreferredChannelByAffinity(seed, name, "default")
+	require.False(t, ok)
+	RecordChannelAffinity(seed, 301)
+	cacheSeed := newRequest(11, "", t.Name())
+	_, ok = GetPreferredChannelByAffinity(cacheSeed, name, "default")
+	require.False(t, ok)
+	RecordChannelAffinity(cacheSeed, 302)
+	both := newRequest(11, t.Name(), t.Name())
+	id, ok := GetPreferredChannelByAffinity(both, name, "default")
+	require.True(t, ok)
+	assert.Equal(t, 301, id)
+	assert.True(t, ShouldSkipRetryAfterChannelAffinityFailure(both))
+	template, applied := ApplyChannelAffinityOverrideTemplate(both, nil)
+	require.True(t, applied)
+	assert.Contains(t, template, "operations")
+	both.Set("channel_id", 301)
+	policy := RequestPolicy(both)
+	policy.BeginAttempt(&model.Channel{Id: 301}, "default")
+	_, err = both.Writer.WriteString(": PING\n\n")
+	require.NoError(t, err)
+	status := relaycommon.NewStreamStatus()
+	status.MarkFailed("failed", "upstream", 502)
+	status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+	MarkRequestPolicySuccess(both, status)
+	RecordChannelAffinity(both, 301)
+	id, ok = GetPreferredChannelByAffinity(cacheSeed, name, "default")
+	require.True(t, ok)
+	assert.Equal(t, 302, id, "a failed stream with HTTP 200 must not change either binding")
+	policy.BeginAttempt(&model.Channel{Id: 301}, "default")
+	MarkRequestPolicySuccess(both, nil)
+	RecordChannelAffinity(both, 301)
+	id, ok = GetPreferredChannelByAffinity(cacheSeed, name, "default")
+	require.True(t, ok)
+	assert.Equal(t, 301, id)
+	newSession := newRequest(11, t.Name()+"-new", t.Name())
+	id, ok = GetPreferredChannelByAffinity(newSession, name, "default")
+	require.True(t, ok)
+	assert.Equal(t, 301, id)
+	assert.True(t, ShouldSkipRetryAfterChannelAffinityFailure(newSession))
+	RecordChannelAffinity(newSession, 301)
+	id, ok = GetPreferredChannelByAffinity(newRequest(11, t.Name()+"-new", ""), name, "default")
+	require.True(t, ok)
+	assert.Equal(t, 301, id)
+	for _, tc := range []struct {
+		account int
+		group   string
+	}{{12, "default"}, {11, "vip"}, {11, "no-cache"}} {
+		ctx := newRequest(tc.account, t.Name(), t.Name())
+		_, found := GetPreferredChannelByAffinity(ctx, name, tc.group)
+		assert.False(t, found)
+		_, applied := ApplyChannelAffinityOverrideTemplate(ctx, nil)
+		assert.True(t, applied)
+	}
+	off := newRequest(11, "", t.Name())
+	_, ok = GetPreferredChannelByAffinity(off, name, "no-cache")
+	require.False(t, ok)
+	RecordChannelAffinity(off, 302)
+	_, ok = GetPreferredChannelByAffinity(off, name, "no-cache")
+	assert.False(t, ok)
+	_, applied = ApplyChannelAffinityOverrideTemplate(off, nil)
+	assert.True(t, applied)
+}

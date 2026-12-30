@@ -129,19 +129,27 @@ export async function executeLogout(
 }
 
 // User logout
-export async function logout(): Promise<ApiResponse> {
-  return executeLogout({
-    getExpectedSID: () => useAuthStore.getState().auth.session?.sid,
-    request: async (sid) => {
-      const res = await api.post('/api/user/auth/logout', undefined, {
-        headers: sid ? { 'X-Auth-Session': sid } : undefined,
-        skipAuthRefresh: true,
-        skipErrorHandler: true,
-      })
-      return res.data
+export async function logout(provider?: string): Promise<ApiResponse> {
+  return executeLogout(
+    {
+      getExpectedSID: () => useAuthStore.getState().auth.session?.sid,
+      request: async (sid) => {
+        const res = await api.post('/api/user/auth/logout', undefined, {
+          headers: sid
+            ? {
+                'X-Auth-Session': sid,
+                ...(provider ? { 'X-OIDC-Logout': provider } : {}),
+              }
+            : undefined,
+          skipAuthRefresh: true,
+          skipErrorHandler: true,
+        })
+        return res.data
+      },
+      refresh: refreshAuthentication,
     },
-    refresh: refreshAuthentication,
-  })
+    !provider
+  )
 }
 
 // ----------------------------------------------------------------------------

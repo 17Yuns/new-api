@@ -1,9 +1,16 @@
 package model
 
 import (
+	"context"
+	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -175,7 +182,7 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 		TokenUsed: 10,
 	})
 
-	SaveQuotaDataCache()
+	saveQuotaDataCache(t.Context())
 
 	var rows []QuotaData
 	require.NoError(t, DB.Order("quota DESC").Find(&rows).Error)
@@ -190,4 +197,153 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, 60, rows[0].TokenUsed)
 	require.Equal(t, "default", rows[1].UseGroup)
 	require.Equal(t, 25, rows[1].Quota)
+}
+
+func TestDashboardShutdownDuringPeriodicSave(t *testing.T) {
+	truncateTables(t)
+	enabled, interval := common.DataExportEnabled, common.DataExportInterval
+	common.DataExportEnabled, common.DataExportInterval = true, 1
+	t.Cleanup(func() {
+		common.DataExportEnabled, common.DataExportInterval = enabled, interval
+	})
+	db, err := DB.DB()
+	require.NoError(t, err)
+
+	for _, recoverDB := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			// Occupy the fixture's only connection before the first save.
+			conn, err := db.Conn(t.Context())
+			require.NoError(t, err)
+			params := QuotaDataLogParams{UserID: 1, ModelName: "test", CreatedAt: 3661, Quota: 100}
+			LogQuotaData(params)
+			stop := StartQuotaDataUpdater()
+			synctest.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if !recoverDB {
+				require.ErrorIs(t, stop(ctx), context.DeadlineExceeded)
+				synctest.Wait()
+				require.NoError(t, conn.Close())
+				return
+			}
+			// A request finishing during the write belongs to the final save.
+			params.Quota = 50
+			LogQuotaData(params)
+			require.NoError(t, conn.Close())
+			require.NoError(t, stop(ctx))
+		})
+		var rows []QuotaData
+		require.NoError(t, DB.Find(&rows).Error)
+		if recoverDB {
+			require.Len(t, rows, 1)
+			assert.Equal(t, 2, rows[0].Count)
+			assert.Equal(t, 150, rows[0].Quota)
+		} else {
+			assert.Empty(t, rows)
+		}
+	}
+}
+
+func TestTaskUsageRefundAndPriceAdjustments(t *testing.T) {
+	truncateTables(t)
+	previousData, previousLogs := common.DataExportEnabled, common.LogConsumeEnabled
+	common.DataExportEnabled, common.LogConsumeEnabled = true, true
+	CacheQuotaDataLock.Lock()
+	previousCache := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		common.DataExportEnabled, common.LogConsumeEnabled = previousData, previousLogs
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = previousCache
+		CacheQuotaDataLock.Unlock()
+	})
+	user := User{Username: "newname", AffCode: "stat01"}
+	require.NoError(t, DB.Create(&user).Error)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/videos", nil)
+	c.Set("username", "before")
+	bucket := &TaskQuotaData{Username: "before", UseGroup: "video", ModelName: "test-video", CreatedAt: 3661, NodeName: "worker-a"}
+	submit := RecordConsumeLogParams{Quota: 100, Group: "video", ModelName: "test-video", ChannelId: 2, TaskQuotaData: bucket, Other: NewLogOther()}
+	for range 3 {
+		RecordConsumeLog(c, user.Id, submit)
+	}
+	submit.FailedTask = true
+	submit.Quota = 0
+	RecordConsumeLog(c, user.Id, submit)
+	saveQuotaDataCache(t.Context())
+	adjustment := RecordTaskBillingLogParams{UserId: user.Id, ChannelId: 2, TaskQuotaData: bucket, LogType: LogTypeConsume, Quota: 20, Other: NewLogOther()}
+	RecordTaskBillingLog(adjustment)
+	adjustment.LogType, adjustment.Quota = LogTypeRefund, 30
+	RecordTaskBillingLog(adjustment)
+	adjustment.FailedTask, adjustment.Quota = true, 100
+	RecordTaskBillingLog(adjustment)
+	saveQuotaDataCache(t.Context())
+	var rows []QuotaData
+	require.NoError(t, DB.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 2, rows[0].Count)
+	assert.Equal(t, 190, rows[0].Quota)
+	assert.Equal(t, "worker-a", rows[0].NodeName)
+	assert.Equal(t, int64(3600), rows[0].CreatedAt)
+	assert.Equal(t, "before", rows[0].Username)
+	require.NoError(t, LOG_DB.Create(&Log{UserId: user.Id, Quota: 8000, Type: LogTypeRefund}).Error)
+	filter := LogFilter{Types: LogTypesForScope(LogScopeModel)}
+	stat, err := SumUserUsedQuota(user.Id, filter)
+	require.NoError(t, err)
+	assert.Equal(t, 190, stat.Quota)
+	stat, err = SumUserUsedQuota(user.Id+1, filter)
+	require.NoError(t, err)
+	assert.Zero(t, stat.Quota)
+	filter.Type = LogTypeConsume
+	stat, err = SumUsedQuota(filter)
+	require.NoError(t, err)
+	assert.Equal(t, 320, stat.Quota)
+}
+
+func TestFlowSeparatesTokenlessSources(t *testing.T) {
+	truncateTables(t)
+	previousData, previousLogs := common.DataExportEnabled, common.LogConsumeEnabled
+	common.DataExportEnabled, common.LogConsumeEnabled = true, true
+	CacheQuotaDataLock.Lock()
+	previousCache := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		common.DataExportEnabled, common.LogConsumeEnabled = previousData, previousLogs
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = previousCache
+		CacheQuotaDataLock.Unlock()
+	})
+	user := User{Username: "flow-user", AffCode: "flow01"}
+	require.NoError(t, DB.Create(&user).Error)
+	for _, test := range []struct {
+		path  string
+		test  bool
+		quota int
+	}{
+		{"/v1/chat/completions", true, 20},
+		{"/pg/chat/completions", false, 10},
+		{"/v1/chat/completions", false, 5},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", test.path, nil)
+		c.Set("username", user.Username)
+		common.SetContextKey(c, constant.ContextKeyIsChannelTest, test.test)
+		RecordConsumeLog(c, user.Id, RecordConsumeLogParams{ModelName: "m", Group: "g", Quota: test.quota, Other: NewLogOther()})
+	}
+	saveQuotaDataCache(t.Context())
+	for _, role := range []int{common.RoleRootUser, common.RoleCommonUser} {
+		rows, err := GetFlowQuotaData(0, time.Now().Unix()+1, "", user.Id, role)
+		require.NoError(t, err)
+		require.Len(t, rows, 3)
+		assert.Equal(t, "channel_test", rows[0].TokenSource)
+		assert.Equal(t, "playground", rows[1].TokenSource)
+		assert.Empty(t, rows[2].TokenSource)
+	}
+	admin, err := GetFlowQuotaData(0, time.Now().Unix()+1, "", user.Id, common.RoleAdminUser)
+	require.NoError(t, err)
+	require.Len(t, admin, 1)
+	assert.Equal(t, 35, admin[0].Quota)
+	assert.Empty(t, admin[0].TokenSource)
 }

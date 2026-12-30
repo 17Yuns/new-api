@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -290,13 +291,17 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		info.SetFirstResponseTime()
 	}
 
-	validUsage := service.ValidUsage(&usageResp.Usage)
-	var usageJSON []byte
-	if validUsage {
-		usageJSON, err = common.Marshal(usageResp.Usage)
-		if err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-		}
+	// A reported zero is distinct from an absent value. Forward the upstream
+	// usage object unchanged and keep the normalized copy for settlement.
+	usage := ojson.GetBytesNoCopy(responseBody, "usage")
+	eventType := "image_generation.completed"
+	if info != nil && info.RelayMode == relayconstant.RelayModeImagesEdits {
+		eventType = "image_edit.completed"
+	}
+	var metadata []ojson.Result
+	fields := []string{"size", "quality", "background", "output_format"}
+	for _, field := range fields {
+		metadata = append(metadata, ojson.GetBytesNoCopy(responseBody, field))
 	}
 
 	// ojson.Result.Array returns the element list for an array and a single
@@ -309,13 +314,24 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 		if !openaiImageDataHasField(image, "url") && !openaiImageDataHasField(image, "b64_json") {
 			continue
 		}
-		payload := ojson.NewDocString(`{"type":"image_generation.completed"}`)
+		payload := ojson.NewDocString(`{"type":"` + eventType + `"}`)
 		if err := payload.Set("created_at", created); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
-		if validUsage {
-			if err := payload.SetRawBytes("usage", usageJSON); err != nil {
+		if usage.IsObject() {
+			if err := payload.SetRaw("usage", usage.Raw); err != nil {
 				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+			}
+		}
+		for i, field := range fields {
+			value := image.Get(field)
+			if value.Type != ojson.String || value.Raw == `""` {
+				value = metadata[i]
+			}
+			if value.Type == ojson.String && value.Raw != `""` {
+				if err := payload.SetRaw(field, value.Raw); err != nil {
+					return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+				}
 			}
 		}
 		// The event keeps its field order with b64_json last. The Doc writes
@@ -329,7 +345,7 @@ func openaiImageJSONAsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo,
 				return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			}
 		}
-		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "image_generation.completed"}, payload.String()); writeErr != nil {
+		if writeErr := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: eventType}, payload.String()); writeErr != nil {
 			if info != nil && info.StreamStatus != nil {
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, writeErr)
 			}

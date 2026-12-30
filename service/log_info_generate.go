@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -124,7 +125,14 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	appendGroupRatioBreakdown(relayInfo.PriceData.GroupRatioInfo, other)
-	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
+	// The legacy use_time column stores integer seconds. Keep both display
+	// measurements on the same monotonic clock for sub-second responses.
+	if !relayInfo.StartTime.IsZero() {
+		other.SetPublic("use_time_ms", time.Since(relayInfo.StartTime).Milliseconds())
+		if relayInfo.HasSendResponse() {
+			other.SetPublic("frt", float64(relayInfo.FirstResponseTime.Sub(relayInfo.StartTime).Milliseconds()))
+		}
+	}
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
 	}
@@ -149,6 +157,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
+	if relayInfo.EmptyFailure && !relayInfo.IsStream {
+		other.SetPublic("empty_failure", true)
+	}
 	appendStreamStatus(relayInfo, other)
 	return other
 }
@@ -189,12 +200,11 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	emptyFailure := ss.EndedWithoutEvent()
+	emptyFailure := relayInfo.EmptyFailure || ss.EndedWithoutEvent()
 	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() || emptyFailure {
 		status = "error"
 	}
 	if emptyFailure {
-		// Charged on a channel that bills streams without output.
 		other.SetPublic("empty_failure", true)
 	}
 	streamInfo := map[string]any{
@@ -261,11 +271,10 @@ func appendBillingInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) 
 			other.SetPublic("subscription_used", usedFinal)
 			other.SetPublic("subscription_remain", remain)
 		}
-		if consumed > 0 {
+		if consumed > 0 || relayInfo.SubscriptionWalletDelta > 0 {
 			other.SetPublic("subscription_consumed", consumed)
 		}
-		// Wallet quota is not deducted when billed from subscription.
-		other.SetPublic("wallet_quota_deducted", 0)
+		other.SetPublic("wallet_quota_deducted", relayInfo.SubscriptionWalletDelta)
 	}
 }
 

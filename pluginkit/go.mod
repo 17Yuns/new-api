@@ -5,8 +5,8 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/MoeForge/moego v0.1.0-alpha.5
-	github.com/MoeForge/moejs v0.1.0
+	github.com/MoeForge/moego v0.1.0-alpha.6
+	github.com/MoeForge/moejs v0.2.0-alpha.6
 	github.com/QuantumNous/new-api/relaykit v0.3.8
 	github.com/anknown/ahocorasick v0.0.0-20190904063843-d75dbd5169c0
 	github.com/golang-jwt/jwt/v5 v5.3.0

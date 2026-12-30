@@ -60,7 +60,7 @@ import {
   deleteUserSubscription,
   resetUserSubscriptionsByPlan,
 } from '../../api'
-import { formatTimestamp } from '../../lib'
+import { formatPlanPrice, formatTimestamp } from '../../lib'
 import type { PlanRecord, UserSubscriptionRecord } from '../../types'
 
 interface Props {
@@ -87,6 +87,15 @@ function SubscriptionStatusBadge(props: {
       />
     )
   }
+  if (props.sub.status === 'scheduled') {
+    return (
+      <StatusBadge
+        label={props.t('Scheduled')}
+        variant='info'
+        copyable={false}
+      />
+    )
+  }
   if (props.sub.status === 'cancelled') {
     return (
       <StatusBadge
@@ -106,8 +115,14 @@ function SubscriptionStatusBadge(props: {
 }
 
 export function UserSubscriptionsDialog(props: Props) {
+  const key = props.open ? (props.user?.id ?? 'empty') : 'closed'
+  return <UserSubscriptions key={key} {...props} />
+}
+
+function UserSubscriptions(props: Props) {
   const { t } = useTranslation()
-  const [loading, setLoading] = useState(false)
+  const userId = props.user?.id
+  const [loading, setLoading] = useState(props.open && !!userId)
   const [creating, setCreating] = useState(false)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
@@ -131,37 +146,44 @@ export function UserSubscriptionsDialog(props: Props) {
     return map
   }, [plans])
 
-  const loadData = useCallback(async () => {
-    if (!props.user?.id) return
-    setLoading(true)
-    try {
-      const [plansRes, subsRes] = await Promise.all([
-        getAdminPlans(),
-        getUserSubscriptions(props.user.id),
-      ])
-      if (plansRes.success) {
-        setPlans(plansRes.data || [])
-      } else {
-        handleServerError(plansRes)
-      }
-      if (subsRes.success) {
-        setSubs(subsRes.data || [])
-      } else {
-        handleServerError(subsRes)
-      }
-    } catch (error) {
-      handleServerError(error, t('Loading failed'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.user?.id, t])
+  const loadData = useCallback(
+    (signal?: AbortSignal) => {
+      if (!userId) return
+      return Promise.all([getAdminPlans(), getUserSubscriptions(userId)])
+        .then(([plansRes, subsRes]) => {
+          if (signal?.aborted) return
+          if (plansRes.success) {
+            setPlans(plansRes.data || [])
+          } else {
+            handleServerError(plansRes)
+          }
+          if (subsRes.success) {
+            setSubs(subsRes.data || [])
+          } else {
+            handleServerError(subsRes)
+          }
+        })
+        .catch((error: unknown) => {
+          if (!signal?.aborted) handleServerError(error, t('Loading failed'))
+        })
+        .finally(() => {
+          if (!signal?.aborted) setLoading(false)
+        })
+    },
+    [userId, t]
+  )
 
   useEffect(() => {
-    if (props.open && props.user?.id) {
-      setSelectedPlanId('')
-      loadData()
-    }
-  }, [props.open, props.user?.id, loadData])
+    if (!props.open || !userId) return
+    const controller = new AbortController()
+    void loadData(controller.signal)
+    return () => controller.abort()
+  }, [props.open, userId, loadData])
+
+  const refreshSubscriptions = () => {
+    setLoading(true)
+    return loadData()
+  }
 
   const handleCreate = async () => {
     if (!props.user?.id || !selectedPlanId) {
@@ -176,7 +198,7 @@ export function UserSubscriptionsDialog(props: Props) {
       if (res.success) {
         toast.success(getServerMessage(res.data) || t('Added successfully'))
         setSelectedPlanId('')
-        await loadData()
+        await refreshSubscriptions()
         props.onSuccess?.()
       } else {
         handleServerError(res)
@@ -195,7 +217,7 @@ export function UserSubscriptionsDialog(props: Props) {
         const res = await invalidateUserSubscription(confirmAction.subId)
         if (res.success) {
           toast.success(getServerMessage(res.data) || t('Has been invalidated'))
-          await loadData()
+          await refreshSubscriptions()
           props.onSuccess?.()
         } else {
           handleServerError(res)
@@ -203,8 +225,8 @@ export function UserSubscriptionsDialog(props: Props) {
       } else {
         const res = await deleteUserSubscription(confirmAction.subId)
         if (res.success) {
-          toast.success(t('Deleted'))
-          await loadData()
+          toast.success(t('Deleted successfully'))
+          await refreshSubscriptions()
           props.onSuccess?.()
         } else {
           handleServerError(res)
@@ -231,7 +253,7 @@ export function UserSubscriptionsDialog(props: Props) {
             count: res.data?.reset_count || 0,
           })
         )
-        await loadData()
+        await refreshSubscriptions()
         props.onSuccess?.()
       } else {
         handleServerError(res)
@@ -260,7 +282,7 @@ export function UserSubscriptionsDialog(props: Props) {
               <Combobox
                 options={plans.map((p) => ({
                   value: String(p.plan.id),
-                  label: `${p.plan.title} ($${Number(p.plan.price_amount || 0).toFixed(2)})`,
+                  label: `${p.plan.title} (${formatPlanPrice(p.plan)})`,
                 }))}
                 value={selectedPlanId}
                 onValueChange={(v) => v !== null && setSelectedPlanId(v)}
@@ -277,6 +299,7 @@ export function UserSubscriptionsDialog(props: Props) {
             </div>
 
             <StaticDataTable
+              className='shrink-0'
               data={loading ? [] : subs}
               getRowKey={(record) => record.subscription.id}
               emptyClassName={loading ? 'py-8' : 'text-muted-foreground py-8'}
@@ -376,7 +399,7 @@ export function UserSubscriptionsDialog(props: Props) {
                           </DropdownMenuShortcut>
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          disabled={!isActive}
+                          disabled={!isActive && sub.status !== 'scheduled'}
                           onClick={() =>
                             setConfirmAction({
                               type: 'invalidate',

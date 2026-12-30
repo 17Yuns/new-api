@@ -79,6 +79,9 @@ func (a *TaskAdaptor) useFreshSubmitCredential(c *gin.Context, info *relaycommon
 // credential, whose answer could report the task missing. A key without
 // credentials is returned as it is.
 func (a *TaskAdaptor) taskCredentialLine(ctx context.Context, key string, task *model.Task) (string, error) {
+	if task != nil && (task.PrivateData.ChannelKeyFingerprint != "" || a.channelType() == constant.ChannelTypeAli && strings.Contains(key, "\n")) {
+		return task.ResolveTaskChannelKey(key)
+	}
 	if a.channelType() != constant.ChannelTypeTaskPlugin || !strings.Contains(key, pluginruntime.CredentialType) {
 		return key, nil
 	}

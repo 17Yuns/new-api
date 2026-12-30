@@ -31,9 +31,15 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { toIntlLocale } from '@/i18n/languages'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getCodexUsage, updateChannelBalance } from '../../api'
 import { channelsQueryKeys } from '../../lib'
@@ -44,6 +50,7 @@ import {
   CodexUsageDialog,
   type CodexUsageDialogData,
 } from './codex-usage-dialog'
+import { MiniMaxBalanceSettings } from './minimax-balance-settings'
 
 type BalanceQueryDialogProps = {
   initialRawResponse?: string
@@ -66,6 +73,12 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
   const [codexUsageResponse, setCodexUsageResponse] =
     useState<CodexUsageDialogData | null>(null)
 
+  const currentUser = useAuthStore((state) => state.auth.user)
+  const canManage = hasPermission(
+    currentUser,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
+  )
   const isCodex = currentRow?.type === 57
 
   const handleQueryCodexUsage = async () => {
@@ -238,6 +251,12 @@ export function BalanceQueryDialog(props: BalanceQueryDialogProps) {
           </>
         )}
 
+        {props.open && currentRow.type === 35 && canManage && (
+          <MiniMaxBalanceSettings
+            key={currentRow.id}
+            channelId={currentRow.id}
+          />
+        )}
         {/* Balance Update Button */}
         <Button
           className='w-full'

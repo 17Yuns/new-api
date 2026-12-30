@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -65,6 +67,74 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+type shutdownRefundFunding struct {
+	FundingSource
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *shutdownRefundFunding) Refund() error {
+	close(f.entered)
+	<-f.release
+	return f.FundingSource.Refund()
+}
+
+func TestWaitBillingRefundsJoinsBalanceChanges(t *testing.T) {
+	truncate(t)
+	seedUser(t, 1, 900)
+	seedToken(t, 1, 1, "shutdown-refund-token", 900)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	t.Cleanup(func() { require.NoError(t, WaitBillingRefunds(context.Background())) })
+	refund := func(amount int) func() {
+		funding := &shutdownRefundFunding{
+			FundingSource: &WalletFunding{userId: 1, consumed: amount},
+			entered:       make(chan struct{}),
+			release:       make(chan struct{}),
+		}
+		release := sync.OnceFunc(func() { close(funding.release) })
+		t.Cleanup(release)
+		session := &BillingSession{
+			relayInfo:     &relaycommon.RelayInfo{UserId: 1, TokenId: 1, TokenKey: "shutdown-refund-token"},
+			funding:       funding,
+			tokenConsumed: amount,
+		}
+		session.Refund(c)
+		session.Refund(c) // Duplicate calls must not start a second worker.
+		select {
+		case <-funding.entered:
+		case <-ctx.Done():
+			t.Fatal("refund worker did not start")
+		}
+		return release
+	}
+
+	first := refund(50)
+	require.ErrorIs(t, WaitBillingRefunds(canceled), context.Canceled)
+	done := make(chan error, 1)
+	go func() { done <- WaitBillingRefunds(ctx) }()
+	late := refund(30) // A relay handler outlived the first wait.
+	first()
+	require.ErrorIs(t, WaitBillingRefunds(canceled), context.Canceled)
+	late()
+	require.NoError(t, <-done)
+	require.NoError(t, WaitBillingRefunds(canceled)) // Already idle.
+	last := refund(20)                               // Starts an independent drain after zero was reached.
+	require.ErrorIs(t, WaitBillingRefunds(canceled), context.Canceled)
+	last()
+	require.NoError(t, WaitBillingRefunds(ctx))
+	var user model.User
+	var token model.Token
+	require.NoError(t, model.DB.First(&user, 1).Error)
+	require.NoError(t, model.DB.First(&token, 1).Error)
+	assert.Equal(t, 1000, user.Quota)
+	assert.Equal(t, 1000, token.RemainQuota)
 }
 
 // ---------------------------------------------------------------------------
@@ -425,6 +495,8 @@ func TestLogTaskConsumptionMarksInlineResultsAndDiscardedArtifacts(t *testing.T)
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 			ctx.Set("token_name", "test_token")
+			common.SetContextKey(ctx, constant.ContextKeyChannelIsMultiKey, true)
+			common.SetContextKey(ctx, constant.ContextKeyChannelMultiKeyIndex, 2)
 			if tc.pinnedProtocol != "" {
 				ctx.Set(jsplugin.ContextKeyPinnedEndpoint, jsplugin.PinnedEndpoint{Protocol: tc.pinnedProtocol})
 			}
@@ -434,6 +506,12 @@ func TestLogTaskConsumptionMarksInlineResultsAndDiscardedArtifacts(t *testing.T)
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
 			assert.Equal(t, true, other["is_task"])
+			admin, ok := other["admin_info"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, true, admin["is_multi_key"])
+			assert.Equal(t, float64(2), admin["multi_key_index"])
+			assert.NotContains(t, other, "multi_key_index")
+			assert.NotContains(t, other, "is_multi_key")
 			if tc.wantSync {
 				assert.Equal(t, true, other["task_sync"])
 			} else {
@@ -896,6 +974,7 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	seedChargedAccounting(t, userID, channelID, tokenID, preConsumed, 1)
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	task.PrivateData.Execution = &model.TaskExecutionSnapshot{RequestID: "submit-refund"}
 	require.NoError(t, model.DB.Create(task).Error)
 
 	assert.True(t, RefundTaskQuota(ctx, task, "task failed: upstream error"))
@@ -914,6 +993,7 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	// A refund log should be created
 	log := getLastLog(t)
 	require.NotNil(t, log)
+	assert.Equal(t, "submit-refund", log.RequestId)
 	assert.Equal(t, model.LogTypeRefund, log.Type)
 	assert.Equal(t, preConsumed, log.Quota)
 	assert.Equal(t, "test-model", log.ModelName)
@@ -1055,6 +1135,7 @@ func TestRecalculate_PositiveDelta(t *testing.T) {
 	seedChargedAccounting(t, userID, channelID, tokenID, preConsumed, 1)
 
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	task.PrivateData.Execution = &model.TaskExecutionSnapshot{RequestID: "submit-settle"}
 
 	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("adaptor adjustment"))
 
@@ -1075,6 +1156,7 @@ func TestRecalculate_PositiveDelta(t *testing.T) {
 	// Log type should be Consume (additional charge)
 	log := getLastLog(t)
 	require.NotNil(t, log)
+	assert.Equal(t, "submit-settle", log.RequestId)
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
@@ -1114,6 +1196,7 @@ func TestRecalculate_NegativeDelta(t *testing.T) {
 	// Log type should be Refund
 	log := getLastLog(t)
 	require.NotNil(t, log)
+	assert.NotEmpty(t, log.RequestId)
 	assert.Equal(t, model.LogTypeRefund, log.Type)
 	assert.Equal(t, preConsumed-actualQuota, log.Quota)
 }

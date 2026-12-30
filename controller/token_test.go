@@ -736,7 +736,8 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				db, _ := newAuditTestDatabase(t, database.name, dsn)
 				model.DB = db
 				common.SetDatabaseTypes(database.typ, database.typ)
-				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}))
+				require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}, &model.Option{}))
+				require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()))
 				// Initialize production column quoting as well as the existing audit table.
 				require.NoError(t, model.InitLogDB())
 				if separateLog {
@@ -801,6 +802,10 @@ func verifyAPITokenAudit(t *testing.T) {
 		failWrite, rateLimit, usePAT     bool
 	}{
 		{name: "create", method: "POST", path: "/", body: `{"name":"created","expired_time":-1,"unlimited_quota":true}`, action: "token.create", success: true},
+		{name: "expiry beyond browser date range", method: "POST", path: "/", body: `{"name":"invalid-date","expired_time":8640000000001,"unlimited_quota":true}`, action: "token.create", params: `{"name":"invalid-date"}`},
+		{name: "invalid negative expiry", method: "POST", path: "/", body: `{"name":"invalid-date","expired_time":-2,"unlimited_quota":true}`, action: "token.create", params: `{"name":"invalid-date"}`},
+		{name: "last valid expiry", method: "PUT", path: "/", body: `{"id":$id,"name":"owned","expired_time":8640000000000,"remain_quota":100,"unlimited_quota":true,"group":"auto","cross_group_retry":true,"allow_ips":""}`, action: "token.update", success: true, params: `{"id":$id,"name":"owned","changed_fields":["expired_time"]}`},
+		{name: "invalid expiry update", method: "PUT", path: "/", body: `{"id":$id,"name":"owned","expired_time":9223372036854775807,"unlimited_quota":true}`, action: "token.update", params: `{"id":$id,"name":"owned"}`},
 		{name: "invalid create", method: "POST", path: "/", body: `{"name":"attempt","remain_quota":-1}`, action: "token.create", params: `{"name":"attempt"}`},
 		{name: "malformed body", method: "POST", path: "/", body: `{"key":"raw-body-secret"`, action: "token.create", params: `{}`},
 		{name: "validation error exceeds audit buffer", method: "POST", path: "/", body: `{"remain_quota":` + strings.Repeat("9", 64*1024) + `}`, action: "token.create", params: `{}`},

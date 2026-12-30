@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Crown, CalendarClock, Package } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -27,20 +28,37 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Separator } from '@/components/ui/separator'
-import { useSystemConfig } from '@/hooks/use-system-config'
-import { formatQuota } from '@/lib/format'
+import { submitPaymentForm } from '@/features/wallet/lib/payment'
+import { toIntlLocale } from '@/i18n/languages'
+import { getCurrencyDisplay } from '@/lib/currency'
+import { formatNumber, formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { DEFAULT_CURRENCY_CONFIG } from '@/stores/system-config-store'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
+import { statusQueryOptions } from '@/lib/status-query'
 
 import {
+  getSubscriptionQuotes,
   paySubscriptionStripe,
   paySubscriptionCreem,
   paySubscriptionEpay,
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
-import { formatDuration, formatResetPeriod } from '../../lib'
-import type { PlanRecord } from '../../types'
+import {
+  formatPlanPrice,
+  formatSettlementPrice,
+  formatDuration,
+  formatResetPeriod,
+} from '../../lib'
+import type {
+  PlanRecord,
+  SubscriptionProvider,
+  SubscriptionQuote,
+  SubscriptionQuoteRequest,
+} from '../../types'
 
 interface PaymentMethod {
   type: string
@@ -62,163 +80,194 @@ interface Props {
   onPurchaseSuccess?: () => void | Promise<void>
 }
 
+const payByProvider = {
+  stripe: paySubscriptionStripe,
+  balance: paySubscriptionBalance,
+  epay: paySubscriptionEpay,
+  creem: paySubscriptionCreem,
+  waffo_pancake: paySubscriptionWaffoPancake,
+}
+
 export function SubscriptionPurchaseDialog(props: Props) {
-  const { t } = useTranslation()
-  const { currency } = useSystemConfig()
+  if (!props.open || !props.plan) return null
+  return <PurchaseForm {...props} plan={props.plan} key={props.plan.plan.id} />
+}
+
+function PurchaseForm(props: Props & { plan: PlanRecord }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const listed = props.plan.plan
   const [paying, setPaying] = useState(false)
-  const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
-
-  useEffect(() => {
-    if (props.open && props.epayMethods && props.epayMethods.length > 0) {
-      setSelectedEpayMethod(props.epayMethods[0].type)
-    } else if (!props.open) {
-      setSelectedEpayMethod('')
-    }
-  }, [props.open, props.epayMethods])
-
-  const plan = props.plan?.plan
-  if (!plan) return null
-
-  const hasStripe = props.enableStripe && !!plan.stripe_price_id
-  const hasCreem = props.enableCreem && !!plan.creem_product_id
-  const hasWaffoPancake =
-    props.enableWaffoPancake && !!plan.waffo_pancake_product_id
-  const hasEpay =
-    props.enableOnlineTopUp && (props.epayMethods || []).length > 0
-  const hasAnyPayment = hasStripe || hasCreem || hasWaffoPancake || hasEpay
-  const totalAmount = Number(plan.total_amount || 0)
-  const price = Number(plan.price_amount || 0).toFixed(2)
-  const quotaPerUnit =
-    currency?.quotaPerUnit && currency.quotaPerUnit > 0
-      ? currency.quotaPerUnit
-      : DEFAULT_CURRENCY_CONFIG.quotaPerUnit
-  const balanceCost = Math.max(
-    0,
-    Math.ceil(Number(plan.price_amount || 0) * quotaPerUnit)
+  const [pendingWallet, setPendingWallet] = useState<{
+    request: SubscriptionQuoteRequest
+    quote: SubscriptionQuote
+  }>()
+  const [method, setMethod] = useState('')
+  const [currency, setCurrency] = useState('')
+  const [activation, setActivation] = useState<'immediate' | 'extend'>(
+    listed.activation_mode === 'extend' ? 'extend' : 'immediate'
   )
-  const userQuota = Math.max(0, Number(props.userQuota || 0))
-  const allowBalancePay = plan.allow_balance_pay !== false
-  const insufficientBalance = userQuota < balanceCost
   const limitReached =
-    (props.purchaseLimit || 0) > 0 &&
-    (props.purchaseCount || 0) >= (props.purchaseLimit || 0)
-
-  const handlePayStripe = async () => {
-    setPaying(true)
-    try {
-      const res = await paySubscriptionStripe({ plan_id: plan.id })
-      if (res.message === 'success' && res.data?.pay_link) {
-        window.open(res.data.pay_link, '_blank')
-        toast.success(t('Payment page opened'))
-        props.onOpenChange(false)
-      } else {
-        handleServerError(res, t('Payment request failed'))
-      }
-    } catch (error) {
-      handleServerError(error, t('Payment request failed'))
-    } finally {
-      setPaying(false)
-    }
+    !pendingWallet &&
+    (props.purchaseLimit ?? 0) > 0 &&
+    (props.purchaseCount ?? 0) >= (props.purchaseLimit ?? 0)
+  const userQuota = Math.max(0, Number(props.userQuota || 0))
+  const methods: {
+    value: string
+    label: string
+    provider: SubscriptionProvider
+    method: string
+  }[] = []
+  if (listed.allow_balance_pay !== false) {
+    methods.push({
+      provider: 'balance',
+      method: 'balance',
+      value: 'balance',
+      label: t('Pay with Balance'),
+    })
   }
-
-  const handlePayCreem = async () => {
-    setPaying(true)
-    try {
-      const res = await paySubscriptionCreem({ plan_id: plan.id })
-      if (res.message === 'success' && res.data?.checkout_url) {
-        window.open(res.data.checkout_url, '_blank')
-        toast.success(t('Payment page opened'))
-        props.onOpenChange(false)
-      } else {
-        handleServerError(res, t('Payment request failed'))
-      }
-    } catch (error) {
-      handleServerError(error, t('Payment request failed'))
-    } finally {
-      setPaying(false)
-    }
+  if (props.enableStripe && listed.stripe_price_id) {
+    methods.push({
+      provider: 'stripe',
+      method: 'stripe',
+      value: 'stripe',
+      label: 'Stripe',
+    })
   }
-
-  // In-tab redirect (not window.open) — user-gesture context is lost
-  // across the await, so a popup would be blocked. Same as the wallet hook.
-  const handlePayWaffoPancake = async () => {
-    setPaying(true)
-    try {
-      const res = await paySubscriptionWaffoPancake({ plan_id: plan.id })
-      if (res.message === 'success' && res.data?.checkout_url) {
-        toast.success(t('Redirecting to payment page...'))
-        window.location.href = res.data.checkout_url
-      } else {
-        handleServerError(res, t('Payment request failed'))
-      }
-    } catch (error) {
-      handleServerError(error, t('Payment request failed'))
-    } finally {
-      setPaying(false)
-    }
+  if (props.enableCreem && listed.creem_product_id) {
+    methods.push({
+      provider: 'creem',
+      method: 'creem',
+      value: 'creem',
+      label: 'Creem',
+    })
   }
-
-  const isSafari =
-    typeof navigator !== 'undefined' &&
-    /^((?!chrome|android).)*safari/i.test(navigator.userAgent)
-
-  const handlePayEpay = async () => {
-    if (!selectedEpayMethod) {
-      toast.error(t('Please select a payment method'))
-      return
-    }
-    setPaying(true)
-    try {
-      const res = await paySubscriptionEpay({
-        plan_id: plan.id,
-        payment_method: selectedEpayMethod,
+  if (props.enableWaffoPancake && listed.waffo_pancake_product_id) {
+    methods.push({
+      provider: 'waffo_pancake',
+      method: 'waffo_pancake',
+      value: 'waffo_pancake',
+      label: 'Waffo Pancake',
+    })
+  }
+  if (props.enableOnlineTopUp) {
+    for (const item of props.epayMethods ?? []) {
+      methods.push({
+        provider: 'epay',
+        method: item.type,
+        value: `epay/${item.type}`,
+        label: item.name || item.type,
       })
-      if (res.message === 'success' && res.url) {
-        const form = document.createElement('form')
-        form.action = res.url
-        form.method = 'POST'
-        if (!isSafari) {
-          form.target = '_blank'
-        }
-        Object.entries(res.data || {}).forEach(([key, value]) => {
-          const input = document.createElement('input')
-          input.type = 'hidden'
-          input.name = key
-          input.value = String(value)
-          form.appendChild(input)
-        })
-        document.body.appendChild(form)
-        form.submit()
-        document.body.removeChild(form)
-        toast.success(t('Payment initiated'))
-        props.onOpenChange(false)
-      } else {
-        handleServerError(res, t('Payment request failed'))
-      }
-    } catch (error) {
-      handleServerError(error, t('Payment request failed'))
-    } finally {
-      setPaying(false)
     }
   }
+  const selected = methods.find((entry) => entry.value === method) ?? methods[0]
+  const request: SubscriptionQuoteRequest | undefined =
+    pendingWallet?.request ??
+    (selected && {
+      plan_id: listed.id,
+      provider: selected.provider,
+      payment_method: selected.method,
+      activation,
+    })
+  const quotes = useQuery({
+    queryKey: ['subscription-quote', request],
+    queryFn: async ({ client }) => {
+      if (!request) return []
+      const { data } = requireServerSuccess(
+        await getSubscriptionQuotes(request)
+      )
+      const terms =
+        data?.filter((item) => item.plan?.id === request.plan_id) ?? []
+      // An open wallet tab can still have the previous rate after an admin edit.
+      const rate = terms.find((item) => item.usd_to_cny)?.usd_to_cny
+      if (
+        rate &&
+        Number(rate) !== getCurrencyDisplay().config.usdExchangeRate
+      ) {
+        await client.fetchQuery({
+          ...statusQueryOptions,
+          staleTime: 0,
+          retry: false,
+          meta: { errorToast: false, redirectOnServerError: false },
+        })
+        if (Number(rate) !== getCurrencyDisplay().config.usdExchangeRate) {
+          return []
+        }
+      }
+      return terms
+    },
+    enabled: !!request && !limitReached && !pendingWallet,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    meta: { errorToast: false, redirectOnServerError: false },
+  })
+  const quote =
+    pendingWallet?.quote ??
+    quotes.data?.find((item) => item.currency === currency) ??
+    quotes.data?.[0]
+  const plan = quote?.plan ?? listed
+  const canChoose =
+    plan.activation_mode === 'choice' && Boolean(props.purchaseCount)
+  const totalAmount = Number(plan.total_amount || 0)
+  const price = formatPlanPrice(plan)
+  const wallet = request?.provider === 'balance'
+  const insufficientBalance =
+    wallet && !pendingWallet && !!quote && userQuota < quote.wallet_quota
+  const canPay =
+    !limitReached &&
+    !paying &&
+    !!request &&
+    !!quote &&
+    !quotes.isFetching &&
+    !quotes.isError &&
+    !insufficientBalance
+  const handleOpenChange = (open: boolean) => {
+    if (!paying) props.onOpenChange(open)
+  }
 
-  const handlePayBalance = async () => {
-    if (!allowBalancePay) {
-      toast.error(t('This plan does not allow balance redemption'))
-      return
-    }
+  async function confirmPayment() {
+    if (!canPay || !quote || !request) return
     setPaying(true)
     try {
-      const res = await paySubscriptionBalance({ plan_id: plan.id })
-      if (res.success) {
+      const response = await payByProvider[request.provider]({
+        ...request,
+        currency: quote.currency,
+        quote_version: quote.quote_version,
+      })
+      if (wallet && response.success) {
         toast.success(t('Subscription purchased successfully'))
         void props.onPurchaseSuccess?.()
-        props.onOpenChange(false)
+      } else if (
+        response.message === 'success' &&
+        response.url &&
+        request.provider === 'epay'
+      ) {
+        submitPaymentForm(response.url, response.data ?? {})
+        toast.success(t('Payment initiated'))
+      } else if (
+        response.message === 'success' &&
+        (response.data?.pay_link || response.data?.checkout_url)
+      ) {
+        window.location.assign(
+          response.data.pay_link || response.data.checkout_url || ''
+        )
       } else {
-        handleServerError(res, t('Payment request failed'))
+        handleServerError(response, t('Payment request failed'))
+        setPendingWallet(undefined)
+        void quotes.refetch()
+        return
       }
+      props.onOpenChange(false)
     } catch (error) {
-      handleServerError(error, t('Payment request failed'))
+      if (wallet) {
+        // A lost response may follow a committed purchase. Retry that checkout ID.
+        setPendingWallet({ request, quote })
+      } else {
+        handleServerError(error, t('Payment request failed'))
+        void quotes.refetch()
+      }
     } finally {
       setPaying(false)
     }
@@ -227,7 +276,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
   return (
     <Dialog
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={handleOpenChange}
       title={
         <>
           <Crown className='h-5 w-5' />
@@ -275,6 +324,13 @@ export function SubscriptionPurchaseDialog(props: Props) {
               {totalAmount > 0 ? formatQuota(totalAmount) : t('Unlimited')}
             </span>
           </div>
+          {!!plan.concurrency_limit && (
+            <p className='text-muted-foreground text-sm'>
+              {t('Concurrent requests per account: {{limit}}', {
+                limit: formatNumber(plan.concurrency_limit, locale),
+              })}
+            </p>
+          )}
           {plan.upgrade_group && (
             <div className='flex items-center justify-between'>
               <span className='text-muted-foreground text-sm'>
@@ -285,11 +341,40 @@ export function SubscriptionPurchaseDialog(props: Props) {
           )}
           <Separator />
           <div className='flex items-center justify-between'>
-            <span className='text-sm font-medium'>{t('Amount Due')}</span>
-            <span className='text-primary text-lg font-bold'>${price}</span>
+            <span className='text-sm font-medium'>{t('Plan Price')}</span>
+            <span className='text-primary text-lg font-bold'>{price}</span>
           </div>
         </div>
-
+        {canChoose && (
+          <div className='space-y-2'>
+            <p className='text-sm font-medium'>{t('Repeat purchases')}</p>
+            <Combobox
+              aria-label={t('Repeat purchases')}
+              disabled={paying || !!pendingWallet}
+              value={activation}
+              options={[
+                { value: 'immediate', label: t('Start immediately') },
+                { value: 'extend', label: t('Start after the current term') },
+              ]}
+              onValueChange={(next) => {
+                if (next === 'immediate' || next === 'extend') {
+                  setActivation(next)
+                }
+              }}
+            />
+          </div>
+        )}
+        {Boolean(props.purchaseCount) && (
+          <p className='text-muted-foreground text-xs'>
+            {activation === 'extend'
+              ? t(
+                  'The new term starts after the last term of this plan. Quota and group benefits start then.'
+                )
+              : t(
+                  'Each purchase starts immediately. Existing subscriptions keep their original end dates.'
+                )}
+          </p>
+        )}
         {limitReached && (
           <Alert variant='destructive'>
             <AlertDescription>
@@ -299,100 +384,137 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </Alert>
         )}
 
-        <div className='flex flex-col gap-2 rounded-md border p-3'>
-          <div className='flex items-center justify-between gap-2 text-xs'>
-            <span className='text-muted-foreground'>{t('Required')}</span>
-            <span>{formatQuota(balanceCost)}</span>
-          </div>
-          <div className='flex items-center justify-between gap-2 text-xs'>
-            <span className='text-muted-foreground'>{t('Available')}</span>
-            <span>{formatQuota(userQuota)}</span>
-          </div>
-          {!allowBalancePay ? (
-            <Alert variant='destructive'>
+        {!limitReached &&
+          (methods.length ? (
+            <div className='space-y-3'>
+              <div className='space-y-1.5'>
+                <p className='text-sm font-medium'>
+                  {t('Select payment method')}
+                </p>
+                <Combobox
+                  options={methods}
+                  aria-label={t('Select payment method')}
+                  value={selected.value}
+                  disabled={paying || !!pendingWallet}
+                  onValueChange={(next) => {
+                    if (next) {
+                      setMethod(next)
+                      setCurrency('')
+                    }
+                  }}
+                />
+              </div>
+              {quotes.isFetching && (
+                <p role='status' className='text-muted-foreground text-sm'>
+                  {t('Checking the price…')}
+                </p>
+              )}
+              {!quotes.isFetching && (quotes.isError || !quote) && (
+                <Alert variant='destructive'>
+                  <AlertDescription>
+                    {getServerErrorMessage(
+                      quotes.error,
+                      t('Cannot verify the subscription product or price')
+                    )}
+                  </AlertDescription>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => void quotes.refetch()}
+                  >
+                    {t('Retry')}
+                  </Button>
+                </Alert>
+              )}
+              {!quotes.isFetching && !quotes.isError && quote && (
+                <>
+                  {quotes.data && quotes.data.length > 1 && (
+                    <div className='space-y-1.5'>
+                      <p className='text-sm font-medium'>
+                        {t('Payment currency')}
+                      </p>
+                      <Combobox
+                        aria-label={t('Payment currency')}
+                        value={quote.currency}
+                        disabled={paying || !!pendingWallet}
+                        options={quotes.data.map((item) => ({
+                          value: item.currency,
+                          label: item.currency,
+                        }))}
+                        onValueChange={(next: string | null) =>
+                          setCurrency(next ?? '')
+                        }
+                      />
+                    </div>
+                  )}
+                  {quote.recurring && (
+                    <Alert variant='destructive'>
+                      <AlertDescription>
+                        {t(
+                          'The provider may charge you again. Later charges do not automatically extend this plan.'
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {wallet && (
+                    <div className='text-muted-foreground space-y-1 text-xs'>
+                      <div className='flex justify-between'>
+                        <span>{t('Wallet quota required')}</span>
+                        <span>{formatQuota(quote.wallet_quota)}</span>
+                      </div>
+                      <div className='flex justify-between'>
+                        <span>{t('Available')}</span>
+                        <span>{formatQuota(userQuota)}</span>
+                      </div>
+                      {insufficientBalance && (
+                        <Alert variant='destructive'>
+                          <AlertDescription>
+                            {t('Insufficient balance')}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+                    </div>
+                  )}
+                  <div
+                    className='flex items-center justify-between'
+                    aria-live='polite'
+                  >
+                    <span className='text-sm font-medium'>
+                      {t('Amount Due')}
+                    </span>
+                    <span className='text-primary text-lg font-bold'>
+                      {formatSettlementPrice(
+                        Number(quote.amount),
+                        quote.currency
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
+              {pendingWallet && (
+                <Alert>
+                  <AlertDescription>
+                    {t(
+                      'Payment status is unknown. Check your subscriptions or retry here to confirm the same purchase.'
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+              <Button
+                className='w-full'
+                onClick={confirmPayment}
+                disabled={!canPay}
+              >
+                {pendingWallet ? t('Retry') : t('Confirm payment')}
+              </Button>
+            </div>
+          ) : (
+            <Alert>
               <AlertDescription>
-                {t('This plan does not allow balance redemption')}
+                {t('No payment methods available')}
               </AlertDescription>
             </Alert>
-          ) : (
-            insufficientBalance && (
-              <Alert variant='destructive'>
-                <AlertDescription>{t('Insufficient balance')}</AlertDescription>
-              </Alert>
-            )
-          )}
-          <Button
-            variant='outline'
-            onClick={handlePayBalance}
-            disabled={
-              paying || limitReached || !allowBalancePay || insufficientBalance
-            }
-          >
-            {t('Pay with Balance')}
-          </Button>
-        </div>
-
-        {hasAnyPayment && (
-          <div className='space-y-3'>
-            <p className='text-muted-foreground text-xs'>
-              {t('Select payment method')}
-            </p>
-            {(hasStripe || hasCreem || hasWaffoPancake) && (
-              <div className='grid grid-cols-2 gap-2 sm:flex'>
-                {hasStripe && (
-                  <Button
-                    variant='outline'
-                    className='flex-1'
-                    onClick={handlePayStripe}
-                    disabled={paying || limitReached}
-                  >
-                    Stripe
-                  </Button>
-                )}
-                {hasCreem && (
-                  <Button
-                    variant='outline'
-                    className='flex-1'
-                    onClick={handlePayCreem}
-                    disabled={paying || limitReached}
-                  >
-                    Creem
-                  </Button>
-                )}
-                {hasWaffoPancake && (
-                  <Button
-                    variant='outline'
-                    className='flex-1'
-                    onClick={handlePayWaffoPancake}
-                    disabled={paying || limitReached}
-                  >
-                    Waffo Pancake
-                  </Button>
-                )}
-              </div>
-            )}
-            {hasEpay && (
-              <div className='grid grid-cols-[minmax(0,1fr)_auto] gap-2'>
-                <Combobox
-                  options={(props.epayMethods || []).map((m) => ({
-                    value: m.type,
-                    label: m.name || m.type,
-                  }))}
-                  value={selectedEpayMethod}
-                  onValueChange={(v) => v !== null && setSelectedEpayMethod(v)}
-                  disabled={limitReached}
-                  className='flex-1'
-                />
-                <Button
-                  onClick={handlePayEpay}
-                  disabled={paying || !selectedEpayMethod || limitReached}
-                >
-                  {t('Pay')}
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
+          ))}
       </div>
     </Dialog>
   )

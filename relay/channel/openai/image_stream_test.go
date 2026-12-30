@@ -631,3 +631,23 @@ func TestOpenaiImageStreamHandlerRecordsUpstreamErrorEvent(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), `event: upstream_error`)
 	require.Contains(t, recorder.Body.String(), `stream ID 77`)
 }
+
+func TestOpenaiImageEditJSONStreamPreservesMetadataAndZeroUsage(t *testing.T) {
+	const zero = `{"input_tokens":0,"output_tokens":0,"total_tokens":0}`
+	for _, usageField := range []string{"", `,"usage":` + zero} {
+		body := `{"created":1710000000,"size":"1024x1024","quality":"low","background":"opaque","output_format":"png","data":[{"quality":"high","b64_json":"first"}]` + usageField + `}`
+		c, recorder, resp, info := newImageTestContext(t, body, "application/json", true)
+		info.RelayMode = relayconstant.RelayModeImagesEdits
+		usage, err := OpenaiImageStreamHandler(c, info, resp)
+		require.Nil(t, err)
+		require.NotNil(t, usage)
+		assert.Zero(t, usage.TotalTokens)
+		sse := recorder.Body.String()
+		assert.Contains(t, sse, "event: image_edit.completed")
+		assert.NotContains(t, sse, "image_generation.completed")
+		_, data, found := strings.Cut(sse, "data: ")
+		require.True(t, found)
+		data, _, _ = strings.Cut(data, "\n")
+		assert.JSONEq(t, `{"type":"image_edit.completed","created_at":1710000000,"size":"1024x1024","quality":"high","background":"opaque","output_format":"png","b64_json":"first"`+usageField+`}`, data)
+	}
+}

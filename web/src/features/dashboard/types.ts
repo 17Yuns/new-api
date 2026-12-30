@@ -41,6 +41,7 @@ export interface FlowQuotaDataItem {
   node_name?: string
   use_group?: string
   token_id?: number
+  token_source?: string
   token_name?: string
   channel_id?: number
   channel_name?: string
@@ -91,6 +92,7 @@ export interface FlowBuildOptions {
   // Resolves the label for a token whose record no longer exists (deleted).
   // Lets the caller inject a localized string such as "Deleted (123)".
   deletedTokenLabel?: (tokenId: number) => string
+  tokenSourceLabels?: Record<'channel_test' | 'playground' | 'other', string>
   otherNodeLabel?: (kind: FlowNodeKind) => string
 }
 

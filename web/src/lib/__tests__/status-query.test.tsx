@@ -25,6 +25,7 @@ import { useStatus } from '@/hooks/use-status'
 import { api } from '@/lib/api'
 import {
   getModuleAccessForGuard,
+  isSidebarModuleEnabled,
   type HeaderNavModule,
 } from '@/lib/nav-modules'
 import {
@@ -262,4 +263,26 @@ describe('module guard status freshness', () => {
       })
     }
   )
+})
+
+test('direct Playground navigation waits for refreshed admin sidebar flags', async () => {
+  const client = createQueryClient()
+  const check = () => isSidebarModuleEnabled(client, 'chat', 'playground')
+  client.setQueryData(STATUS_QUERY_KEY, { SidebarModulesAdmin: '' })
+  expect(await check()).toBe(true)
+  for (const chat of [{ enabled: false }, { playground: false }]) {
+    apiClient.get = async () => ({
+      data: {
+        success: true,
+        data: { SidebarModulesAdmin: JSON.stringify({ chat }) },
+      },
+    })
+    await client.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+    expect(await check()).toBe(false)
+  }
+  apiClient.get = async () => {
+    throw new Error('unavailable')
+  }
+  await client.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+  expect(await check()).toBe(false)
 })

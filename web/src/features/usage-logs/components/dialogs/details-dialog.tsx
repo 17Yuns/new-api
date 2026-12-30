@@ -69,13 +69,20 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatNumber,
+  formatLogQuota,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
+  logDurationSeconds,
+  cacheWriteTokenCount,
   parseLogOther,
   getParamOverrideActionLabel,
   parseAuditLine,
@@ -186,7 +193,6 @@ function BillingBreakdown(props: {
   const { t } = useTranslation()
   const { log, other, isAdmin } = props
   const isPerCall = isPerCallBilling(other.model_price)
-  const isClaude = other.claude === true
   // OpenAI 12-hour cache writes have their own price, listed like Claude's.
   const hasCacheWrite12h = (other.cache_creation_tokens_12h || 0) > 0
   const isTieredExpr = other.billing_mode === 'tiered_expr'
@@ -270,10 +276,11 @@ function BillingBreakdown(props: {
 
   if (
     !isTieredExpr &&
-    (isClaude || hasCacheWrite12h) &&
+    !isPerCall &&
+    other.model_ratio != null &&
     hasAnyCacheTokens(other)
   ) {
-    if (other.cache_ratio != null && other.cache_ratio !== 1) {
+    if ((other.cache_tokens ?? 0) > 0 && other.cache_ratio != null) {
       rows.push({
         label: t('Cache Read'),
         value: `${fmtPrice(baseInputUSD * other.cache_ratio)}/M`,
@@ -281,7 +288,10 @@ function BillingBreakdown(props: {
     }
     if (
       other.cache_creation_ratio != null &&
-      other.cache_creation_ratio !== 1
+      cacheWriteTokenCount(other) >
+        (other.cache_creation_tokens_5m ?? 0) +
+          (other.cache_creation_tokens_1h ?? 0) +
+          (other.cache_creation_tokens_12h ?? 0)
     ) {
       rows.push({
         label: hasCacheWrite12h ? t('Cache Write (30m)') : t('Cache Write'),
@@ -290,7 +300,7 @@ function BillingBreakdown(props: {
     }
     if (
       other.cache_creation_ratio_5m != null &&
-      other.cache_creation_ratio_5m !== 0
+      (other.cache_creation_tokens_5m ?? 0) > 0
     ) {
       rows.push({
         label: t('Cache Write (5m)'),
@@ -299,7 +309,7 @@ function BillingBreakdown(props: {
     }
     if (
       other.cache_creation_ratio_1h != null &&
-      other.cache_creation_ratio_1h !== 0
+      (other.cache_creation_tokens_1h ?? 0) > 0
     ) {
       rows.push({
         label: t('Cache Write (1h)'),
@@ -308,7 +318,7 @@ function BillingBreakdown(props: {
     }
     if (
       other.cache_creation_ratio_12h != null &&
-      other.cache_creation_ratio_12h !== 0
+      (other.cache_creation_tokens_12h ?? 0) > 0
     ) {
       rows.push({
         label: t('Cache Write (12h)'),
@@ -421,14 +431,15 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
   const cacheRead = other.cache_tokens || 0
-  const cacheWrite = other.cache_creation_tokens || 0
+  const cacheWrite = cacheWriteTokenCount(other)
   const cacheWrite5m = other.cache_creation_tokens_5m || 0
   const cacheWrite1h = other.cache_creation_tokens_1h || 0
   const cacheWrite12h = other.cache_creation_tokens_12h || 0
   // cache_creation_tokens counts OpenAI 30-minute and 12-hour writes together.
   const cacheWrite30m =
     cacheWrite12h > 0 ? Math.max(cacheWrite - cacheWrite12h, 0) : 0
-  const hasTokens = promptTokens > 0 || completionTokens > 0
+  const hasTokens =
+    promptTokens > 0 || completionTokens > 0 || hasAnyCacheTokens(other)
 
   if (!hasTokens) return null
 
@@ -442,70 +453,66 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 
   const rows: Array<{ label: string; value: string }> = []
 
-  rows.push({ label: t('Input Tokens'), value: promptTokens.toLocaleString() })
+  rows.push({ label: t('Input Tokens'), value: formatNumber(promptTokens) })
   rows.push({
     label: t('Output Tokens'),
-    value: completionTokens.toLocaleString(),
+    value: formatNumber(completionTokens),
   })
 
   if (cacheRead > 0) {
     rows.push({
       label: t('Cache Read'),
-      value: cacheRead.toLocaleString(),
+      value: formatNumber(cacheRead),
     })
   }
 
   if (other.image_cache_tokens !== undefined) {
     rows.push({
       label: t('Image Cache'),
-      value: other.image_cache_tokens.toLocaleString(),
+      value: formatNumber(other.image_cache_tokens),
     })
   }
 
-  if (
-    cacheWrite > 0 &&
-    cacheWrite5m === 0 &&
-    cacheWrite1h === 0 &&
-    cacheWrite12h === 0
-  ) {
+  const unclassifiedWrites = cacheWrite - cacheWrite5m - cacheWrite1h
+  if (unclassifiedWrites > 0 && cacheWrite12h === 0) {
     rows.push({
       label: t('Cache Write'),
-      value: cacheWrite.toLocaleString(),
+      value: formatNumber(unclassifiedWrites),
     })
   }
 
   if (cacheWrite5m > 0) {
     rows.push({
       label: t('Cache Write (5m)'),
-      value: cacheWrite5m.toLocaleString(),
+      value: formatNumber(cacheWrite5m),
     })
   }
 
   if (cacheWrite1h > 0) {
     rows.push({
       label: t('Cache Write (1h)'),
-      value: cacheWrite1h.toLocaleString(),
+      value: formatNumber(cacheWrite1h),
     })
   }
 
   if (cacheWrite30m > 0) {
     rows.push({
       label: t('Cache Write (30m)'),
-      value: cacheWrite30m.toLocaleString(),
+      value: formatNumber(cacheWrite30m),
     })
   }
 
   if (cacheWrite12h > 0) {
     rows.push({
       label: t('Cache Write (12h)'),
-      value: cacheWrite12h.toLocaleString(),
+      value: formatNumber(cacheWrite12h),
     })
   }
 
   if (other.image && other.image_output) {
     rows.push({
       label: t('Image Tokens'),
-      value: other.image_output.toLocaleString(),
+      value: formatNumber(other.image_output),
     })
   }
 
@@ -553,6 +560,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
+  const useTime = logDurationSeconds(props.log.use_time, other)
   const typeConfig = getLogTypeConfig(props.log.type, other)
 
   const isViolation = isViolationFeeLog(other)
@@ -826,7 +834,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-          {showTiming && props.log.use_time > 0 && (
+          {showTiming && useTime > 0 && (
             <DetailRow
               label={t('Response Time')}
               value={
@@ -834,14 +842,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   className={cn(
                     'font-medium',
                     timingTextColorClass(
-                      getResponseTimeColor(
-                        props.log.use_time,
-                        props.log.completion_tokens
-                      )
+                      getResponseTimeColor(useTime, props.log.completion_tokens)
                     )
                   )}
                 >
-                  {formatUseTime(props.log.use_time)}
+                  {formatUseTime(useTime)}
                   {props.log.is_stream &&
                     other?.frt != null &&
                     other.frt > 0 && (
@@ -945,6 +950,35 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           </DetailSection>
         )}
+
+        {props.isAdmin &&
+          adminInfo?.claude_refusal &&
+          (adminInfo.refusal_billing === 'platform' ||
+            adminInfo.refusal_billing === 'official') &&
+          adminInfo.waived_quota != null && (
+            <DetailSection
+              icon={<Info className='size-3.5' aria-hidden='true' />}
+              label={t('Claude refusal before output')}
+            >
+              <DetailRow
+                label={t('Category')}
+                value={adminInfo.claude_refusal}
+                mono
+              />
+              <DetailRow
+                label={t('Billing Mode')}
+                value={
+                  adminInfo.refusal_billing === 'official'
+                    ? t('Follow Anthropic pricing')
+                    : t('Platform covers the cost')
+                }
+              />
+              <DetailRow
+                label={t('Amount waived')}
+                value={formatLogQuota(adminInfo.waived_quota)}
+              />
+            </DetailSection>
+          )}
 
         {/* Reject reason (admin only) */}
         {props.isAdmin && adminInfo?.reject_reason && (
@@ -1431,6 +1465,14 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 mono
               />
             )}
+            {other.wallet_quota_deducted != null &&
+              other.wallet_quota_deducted > 0 && (
+                <DetailRow
+                  label={t('Wallet')}
+                  value={formatLogQuota(other.wallet_quota_deducted)}
+                  mono
+                />
+              )}
             {other.subscription_remain != null && (
               <DetailRow
                 label={t('Remaining')}

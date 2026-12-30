@@ -40,6 +40,11 @@ type PolicyEvent struct {
 // read the decision flow in the log details. Channel selection and the retry
 // decision stay in the relay flows; this state only records them.
 type RequestPolicyState struct {
+	snapshot          *model.RequestPolicySnapshot
+	priorityCursor    model.ChannelPriorityCursor
+	pendingError      *model.RelayErrorLog
+	retryPlanned      bool
+	allowSameRetry    bool
 	FinalLogged       bool
 	StartedAt         time.Time
 	Attempts          int
@@ -59,11 +64,22 @@ func RequestPolicy(c *gin.Context) *RequestPolicyState {
 			return value.(*RequestPolicyState)
 		}
 	}
-	state := &RequestPolicyState{StartedAt: time.Now()}
+	state := &RequestPolicyState{StartedAt: time.Now(), snapshot: model.CurrentRequestPolicy()}
 	if c != nil {
 		c.Set(requestPolicyContextKey, state)
 	}
 	return state
+}
+
+func (s *RequestPolicyState) Schedule(name, group string) *model.SchedulingPolicy {
+	if s.snapshot == nil {
+		s.snapshot = model.CurrentRequestPolicy()
+	}
+	return s.snapshot.Schedule(name, group)
+}
+
+func (s *RequestPolicyState) AllowsSameChannelRetry() bool {
+	return s.allowSameRetry
 }
 
 func (s *RequestPolicyState) AddEvent(event PolicyEvent) {
@@ -85,6 +101,17 @@ func (s *RequestPolicyState) Events() []PolicyEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.events)
+}
+
+// FlushPendingError records a channel failure only after its visibility is
+// known. A selection or preflight failure before the next attempt starts
+// leaves the last upstream error visible to the requester.
+func (s *RequestPolicyState) FlushPendingError(c *gin.Context, retried bool) {
+	s.retryPlanned = false
+	if s.pendingError != nil {
+		s.pendingError.Write(c, retried)
+		s.pendingError = nil
+	}
 }
 
 func (s *RequestPolicyState) BeginAttempt(channel *model.Channel, group string) {
@@ -132,6 +159,7 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	}
 	source := RelayErrorSource(err)
 	state := RequestPolicy(c)
+	state.retryPlanned = decision.Action == "retry"
 	event := PolicyEvent{ChannelID: channelID, Status: err.StatusCode, ErrorCode: string(err.GetErrorCode()), ErrorSource: source, Decision: PolicyDecision{Action: "failure", Reason: "upstream_failure", Source: source}}
 	if source == "local" {
 		event.Decision.Reason = "local_rejection"

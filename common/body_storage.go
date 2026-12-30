@@ -105,6 +105,9 @@ func (m *memoryStorage) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if atomic.CompareAndSwapInt32(&m.closed, 0, 1) {
+		// Readers already handed to the transport own their own cursors.
+		m.data = nil
+		m.reader = nil
 		DecrementMemoryBuffers(m.size)
 	}
 	return nil

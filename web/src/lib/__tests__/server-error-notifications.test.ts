@@ -23,12 +23,14 @@ import {
   AxiosHeaders,
   CanceledError,
   type AxiosAdapter,
+  type InternalAxiosRequestConfig,
 } from 'axios'
 import { createElement, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { saveModelPricing } from '@/features/model-pricing/api'
+import { sendChatCompletion } from '@/features/playground/api'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { handleServerError } from '@/lib/handle-server-error'
 import { api } from '@/lib/http-client'
@@ -97,7 +99,7 @@ it('keeps unsuccessful business responses resolved and silent until a caller han
     headers: {},
     config,
   })
-  const response = await api.patch('/api/option/model_pricing', {})
+  const response = await api.post('/api/option/model_pricing', {})
   expect(response.data).toEqual(payload)
   expect(notify).not.toHaveBeenCalled()
   handleServerError(response.data)
@@ -277,6 +279,28 @@ it('handles circular error causes and prioritizes translated stable error codes'
   expect(notify).toHaveBeenCalledTimes(1)
 })
 
+it('leaves the dashboard session intact on a playground provider 401', async () => {
+  const auth = useAuthStore.getState().auth
+  auth.setUser({ id: 42, username: 'viewer', role: 1 })
+  const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
+  const send = vi.fn(async (config: InternalAxiosRequestConfig) => {
+    throw new AxiosError('HTTP 401', 'ERR_BAD_REQUEST', config, undefined, {
+      data: { error: { message: 'Provider denied the request' } },
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: {},
+      config,
+    })
+  })
+  api.defaults.adapter = send
+  await expect(
+    sendChatCompletion({ model: 'example', messages: [], stream: false })
+  ).rejects.toMatchObject({ response: { status: 401 } })
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(open).not.toHaveBeenCalled()
+  expect(useAuthStore.getState().auth.user?.id).toBe(42)
+})
+
 it.each([200, 401])(
   'refreshes a 401 through the real auth client and only reports a terminal failure (refresh HTTP %i)',
   async (refreshStatus) => {
@@ -304,23 +328,23 @@ it.each([200, 401])(
       access_expires_at: 2_000_000_000,
     }
     const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
-    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(
-      function (this: XMLHttpRequest) {
-        Object.defineProperties(this, {
-          status: { value: refreshStatus, configurable: true },
-          statusText: { value: 'Refresh response', configurable: true },
-          responseText: {
-            value: JSON.stringify({
-              success: refreshStatus === 200,
-              data: fresh,
-            }),
-            configurable: true,
-          },
-          readyState: { value: 4, configurable: true },
-        })
-        this.onloadend?.(new ProgressEvent('loadend'))
-      }
-    )
+    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      Object.defineProperties(this, {
+        status: { value: refreshStatus, configurable: true },
+        statusText: { value: 'Refresh response', configurable: true },
+        responseText: {
+          value: JSON.stringify({
+            success: refreshStatus === 200,
+            data: fresh,
+          }),
+          configurable: true,
+        },
+        readyState: { value: 4, configurable: true },
+      })
+      this.onloadend?.(new ProgressEvent('loadend'))
+    })
     let requests = 0
     api.defaults.adapter = async (config) => {
       requests++

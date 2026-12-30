@@ -2,7 +2,6 @@ package volcengine
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	channelconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,7 @@ const (
 )
 
 type Adaptor struct {
+	multimodalEmbedding bool
 }
 
 func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeminiChatRequest) (any, error) {
@@ -86,7 +88,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 
 	if len(request.Metadata) > 0 {
-		if err = json.Unmarshal(request.Metadata, &volcRequest); err != nil {
+		if err = common.Unmarshal(request.Metadata, &volcRequest); err != nil {
 			return nil, fmt.Errorf("error unmarshalling metadata to volcengine request: %w", err)
 		}
 	}
@@ -97,7 +99,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 		info.IsStream = true
 	}
 
-	jsonData, err := json.Marshal(volcRequest)
+	jsonData, err := common.Marshal(volcRequest)
 	if err != nil {
 		return nil, fmt.Errorf("error marshalling volcengine request: %w", err)
 	}
@@ -263,6 +265,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			}
 			return fmt.Sprintf("%s/api/v3/chat/completions", baseUrl), nil
 		case constant.RelayModeEmbeddings:
+			if a.multimodalEmbedding {
+				return fmt.Sprintf("%s/api/v3/embeddings/multimodal", baseUrl), nil
+			}
 			return fmt.Sprintf("%s/api/v3/embeddings", baseUrl), nil
 		//豆包的图生图也走generations接口: https://www.volcengine.com/docs/82379/1824121
 		case constant.RelayModeImagesGenerations, constant.RelayModeImagesEdits:
@@ -307,13 +312,18 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.New("request is nil")
 	}
 
+	if strings.HasPrefix(info.UpstreamModelName, "doubao-seed-2-0-pro") || strings.HasPrefix(info.OriginModelName, "seed_2.0_pro") {
+		for i := range request.Messages {
+			request.Messages[i].CollapsePlainText()
+		}
+	}
 	if !model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) &&
 		!model_setting.ShouldPreserveThinkingSuffix(info.UpstreamModelName) &&
 		strings.HasSuffix(info.UpstreamModelName, "-thinking") &&
 		strings.HasPrefix(info.UpstreamModelName, "deepseek") {
 		info.UpstreamModelName = strings.TrimSuffix(info.UpstreamModelName, "-thinking")
 		request.Model = info.UpstreamModelName
-		request.THINKING = json.RawMessage(`{"type": "enabled"}`)
+		request.THINKING = common.RawMessage(`{"type": "enabled"}`)
 	}
 	return request, nil
 }
@@ -323,6 +333,35 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 }
 
 func (a *Adaptor) ConvertEmbeddingRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.EmbeddingRequest) (any, error) {
+	a.multimodalEmbedding = strings.Contains(info.OriginModelName, "embedding-vision") || strings.Contains(request.Model, "embedding-vision")
+	if parts, ok := request.Input.([]any); ok && len(parts) > 0 {
+		var structured, texts int
+		for _, part := range parts {
+			switch value := part.(type) {
+			case map[string]any:
+				if kind, ok := value["type"].(string); !ok || kind == "" {
+					return nil, types.NewErrorWithStatusCode(errors.New("embedding parts require a type"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				structured++
+			case string:
+				texts++
+			}
+		}
+		if structured == len(parts) {
+			a.multimodalEmbedding = true
+			return request, nil
+		}
+		if structured > 0 || texts > 0 && texts != len(parts) {
+			return nil, types.NewErrorWithStatusCode(errors.New("embedding inputs must use a consistent format"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if a.multimodalEmbedding {
+		texts := request.ParseInput()
+		if len(texts) != 1 {
+			return nil, types.NewErrorWithStatusCode(errors.New("multimodal embeddings require one text or a list of typed parts"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		request.Input = []map[string]string{{"type": "text", "text": texts[0]}}
+	}
 	return request, nil
 }
 
@@ -347,6 +386,30 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info.RelayMode == constant.RelayModeEmbeddings && a.multimodalEmbedding {
+		defer service.CloseResponseBodyGracefully(resp)
+		var result struct {
+			Data  map[string]common.RawMessage `json:"data"`
+			Usage dto.Usage                    `json:"usage"`
+		}
+		if err := common.DecodeJson(resp.Body, &result); err != nil {
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		if len(result.Data["embedding"]) == 0 || string(result.Data["embedding"]) == "null" {
+			return nil, types.NewOpenAIError(errors.New("missing multimodal embedding"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		result.Data["index"] = common.RawMessage("0")
+		result.Data["object"] = common.RawMessage(`"embedding"`)
+		if result.Usage.PromptTokens <= 0 {
+			result.Usage.PromptTokens = max(0, result.Usage.TotalTokens, result.Usage.InputTokens)
+		}
+		if result.Usage.PromptTokens == 0 {
+			result.Usage.PromptTokens = info.GetEstimatePromptTokens()
+		}
+		result.Usage.TotalTokens = result.Usage.PromptTokens
+		c.JSON(http.StatusOK, gin.H{"object": "list", "model": info.UpstreamModelName, "data": []map[string]common.RawMessage{result.Data}, "usage": result.Usage})
+		return &result.Usage, nil
+	}
 	if info.RelayFormat == types.RelayFormatClaude {
 		if _, ok := channelconstant.ChannelSpecialBases[info.ChannelBaseUrl]; ok {
 			adaptor := claude.Adaptor{}

@@ -43,8 +43,10 @@ func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, res
 		}
 	case constant.ChannelTypeOpenAI:
 		if usage.PromptTokensDetails.CachedTokens == 0 {
-			if cachedTokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok {
+			if cachedTokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok && cachedTokens > 0 {
 				usage.PromptTokensDetails.CachedTokens = cachedTokens
+			} else if cached, ok := extractCachedTokensFromBody(responseBody); ok && cached > 0 && cached <= usage.PromptTokens {
+				usage.PromptTokensDetails.CachedTokens = cached
 			}
 		}
 	}

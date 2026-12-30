@@ -22,24 +22,36 @@ import (
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
+	// Preserve the client's explicit generation limit even when the local
+	// tokenizer is off. Image estimates have their own reservation policy.
+	var limit uint
+	switch request := info.Request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		limit = max(lo.FromPtr(request.MaxTokens), lo.FromPtr(request.MaxCompletionTokens))
+	case *dto.OpenAIResponsesRequest:
+		limit = lo.FromPtr(request.MaxOutputTokens)
+	case *dto.ClaudeRequest:
+		limit = max(lo.FromPtr(request.MaxTokens), lo.FromPtr(request.MaxTokensToSample))
+	case *dto.GeminiChatRequest:
+		limit = lo.FromPtr(request.GenerationConfig.MaxOutputTokens)
+	}
+	if helper.ExceedsMaxTokensLimit(&limit) {
+		return types.NewErrorWithStatusCode(errors.New("invalid output token limit"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	info.WalletOutputTokenLimit = int(limit)
 	if info.Request != nil && constant.CountToken {
 		meta = info.Request.GetTokenCountMeta()
+	} else if request, ok := info.Request.(*dto.ImageRequest); ok {
+		meta = request.GetTokenCountMeta()
 	} else {
-		// Avoid building CombineText when only the pricing quantities are needed.
-		switch request := info.Request.(type) {
-		case *dto.GeneralOpenAIRequest:
-			meta.MaxTokens = int(max(lo.FromPtr(request.MaxTokens), lo.FromPtr(request.MaxCompletionTokens)))
-		case *dto.OpenAIResponsesRequest:
-			meta.MaxTokens = int(lo.FromPtr(request.MaxOutputTokens))
-		case *dto.ClaudeRequest:
-			meta.MaxTokens = int(lo.FromPtr(request.MaxTokens))
-		case *dto.ImageRequest:
-			meta = request.GetTokenCountMeta()
-		}
+		meta.MaxTokens = int(limit)
 	}
 
 	tokens, err := service.EstimateRequestToken(c, meta, info)
 	if err != nil {
+		if service.IsMediaInputError(err) {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
+		}
 		return types.NewError(err, types.ErrorCodeCountTokenFailed)
 	}
 	info.SetEstimatePromptTokens(tokens)
@@ -69,14 +81,8 @@ func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, api
 	return apiErr
 }
 
-// WaiveEmptyStreamFailure turns a stream the upstream ended without a single
-// event into a failed attempt when the channel does not charge such failures,
-// so the reserved quota is refunded and the attempt is logged as an error.
-// The error carries what the upstream sent instead, if anything. With the
-// switch off the stream settles on the estimate as before. When the handler
-// already ended the client's stream with its own final chunk, another
-// channel's answer would arrive after that end, so the attempt is not
-// retried.
+// WaiveEmptyStreamFailure 只保留上游一条 SSE 事件都未发送时原有的报错和重试逻辑。
+// 收到过事件但无输出的请求仍须正常响应，由 service.settleUsageQuota 判断是否免扣费。
 func WaiveEmptyStreamFailure(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	if !info.ChannelSetting.NoChargeEmptyFailure || !info.StreamStatus.EndedWithoutEvent() {
 		return nil

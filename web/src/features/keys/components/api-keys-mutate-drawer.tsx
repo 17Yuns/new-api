@@ -26,6 +26,7 @@ import { toast } from 'sonner'
 
 import { DateTimePicker } from '@/components/datetime-picker'
 import { Dialog } from '@/components/dialog'
+import { ErrorState } from '@/components/error-state'
 import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import {
@@ -49,8 +50,9 @@ import { ModelLogo } from '@/features/dashboard/components/model-logo'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
-import { getUserModels, getUserGroups } from '@/lib/api'
+import { getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 import { formatGroupAccessUnmetReason } from '@/lib/group-access-rule'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
@@ -65,8 +67,13 @@ import {
   updateApiKey,
   getApiKey,
   getTokenAutoGroups,
+  getApiKeyModels,
 } from '../api'
-import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
+import {
+  ERROR_MESSAGES,
+  INLINE_KEY_QUERY_OPTIONS,
+  SUCCESS_MESSAGES,
+} from '../constants'
 import {
   getApiKeyFormSchema,
   type ApiKeyFormValues,
@@ -74,7 +81,7 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
-import type { ApiKey } from '../types'
+import { apiKeySchema, type ApiKey } from '../types'
 import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
@@ -117,77 +124,82 @@ export function ApiKeysMutateDrawer({
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [rawQuota, setRawQuota] = useState(false)
   const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset>('never')
   const initializedTargetRef = useRef<string | null>(null)
   const currency = useSystemConfigStore((state) => state.config.currency)
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
-  // Fetch models
-  const { data: modelsData } = useQuery({
-    queryKey: ['user-models'],
-    queryFn: async () => requireServerSuccess(await getUserModels()),
-    enabled: open,
-    staleTime: 0,
-  })
-
-  // Fetch groups
-  const {
-    data: groupsData,
-    isFetched: groupsFetched,
-    isFetching: groupsFetching,
-  } = useQuery({
+  const groupsQuery = useQuery({
+    ...INLINE_KEY_QUERY_OPTIONS,
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
     enabled: open,
     staleTime: 0,
   })
 
-  const {
-    data: apiKeyData,
-    isFetched: apiKeyFetched,
-    isFetching: apiKeyFetching,
-  } = useQuery({
+  const apiKeyQuery = useQuery({
+    ...INLINE_KEY_QUERY_OPTIONS,
     queryKey: ['api-key', currentRowId],
-    queryFn: async () =>
-      requireServerSuccess(await getApiKey(currentRowId ?? 0)),
+    queryFn: async () => {
+      const result = requireServerSuccess(await getApiKey(currentRowId ?? 0))
+      const detail = apiKeySchema.safeParse(result.data)
+      if (
+        !result.success ||
+        !detail.success ||
+        detail.data.id !== currentRowId
+      ) {
+        throw new Error(t(ERROR_MESSAGES.LOAD_FAILED))
+      }
+      return detail.data
+    },
     enabled: open && isUpdate && currentRowId !== undefined,
     staleTime: 0,
   })
 
-  const {
-    data: autoGroupsData,
-    isFetched: autoGroupsFetched,
-    isFetching: autoGroupsFetching,
-  } = useQuery({
+  const autoGroupsQuery = useQuery({
+    ...INLINE_KEY_QUERY_OPTIONS,
     queryKey: ['token-auto-groups'],
-    queryFn: async () => requireServerSuccess(await getTokenAutoGroups()),
+    queryFn: async () => {
+      const result = requireServerSuccess(await getTokenAutoGroups())
+      const groups = result.data?.groups
+      if (
+        !result.success ||
+        !result.data ||
+        (groups != null && !Array.isArray(groups))
+      ) {
+        throw new Error(t('Unable to load groups'))
+      }
+      return result
+    },
     enabled: open,
     staleTime: 0,
   })
 
-  const modelOptions = useMemo(
-    () =>
-      (modelsData?.data || []).map((m) => ({
-        label: m,
-        value: m,
-        icon: <ModelLogo modelName={m} size={16} />,
-      })),
-    [modelsData]
-  )
+  const { data: groupsData } = groupsQuery
+  const { data: apiKeyData } = apiKeyQuery
+  const { data: autoGroupsData } = autoGroupsQuery
+  const failedQuery = [
+    groupsQuery,
+    autoGroupsQuery,
+    isUpdate && apiKeyQuery,
+  ].find((query) => query && query.isError)
   const defaultGroup = groupsData?.default_group ?? 'default'
   const groups = useMemo<ApiKeyGroupOption[]>(() => {
     void currency
-    return Object.entries(groupsData?.data || {}).map(([key, info]) => ({
-      value: key,
-      label: key,
-      desc: info.desc ? translateServerText(t, info.desc) : undefined,
-      ratio: info.ratio,
-      icon: info.icon,
-      locked: key !== 'auto' && Boolean(info.locked),
-      lockReason:
-        formatGroupAccessUnmetReason(info.access_status, locale, t) ??
-        undefined,
-    }))
+    return Object.entries(groupsData?.data || {})
+      .filter(([, info]) => !!info)
+      .map(([key, info]) => ({
+        value: key,
+        label: key,
+        desc: info.desc ? translateServerText(t, info.desc) : undefined,
+        ratio: info.ratio,
+        icon: info.icon,
+        locked: key !== 'auto' && Boolean(info.locked),
+        lockReason:
+          formatGroupAccessUnmetReason(info.access_status, locale, t) ??
+          undefined,
+      }))
   }, [groupsData, locale, t, currency])
   const backendHasAuto = groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
@@ -212,9 +224,12 @@ export function ApiKeysMutateDrawer({
     Number(autoGroupsData?.data?.max_count) > 0
       ? Number(autoGroupsData?.data?.max_count)
       : 5
+  const remainingTokens = isUpdate
+    ? 1
+    : (autoGroupsData?.data?.remaining_tokens ?? 1000)
   const schema = useMemo(
-    () => getApiKeyFormSchema(t, maxAutoGroups),
-    [t, maxAutoGroups]
+    () => getApiKeyFormSchema(t, maxAutoGroups, remainingTokens),
+    [t, maxAutoGroups, remainingTokens]
   )
 
   const form = useForm<ApiKeyFormValues>({
@@ -226,16 +241,11 @@ export function ApiKeysMutateDrawer({
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   const isFormInitialized =
     open &&
+    !failedQuery &&
     Boolean(groupsData?.success && autoGroupsData?.success) &&
-    groupsFetched &&
-    !groupsFetching &&
-    autoGroupsFetched &&
-    !autoGroupsFetching &&
-    (isUpdate
-      ? apiKeyFetched &&
-        !apiKeyFetching &&
-        Boolean(apiKeyData?.success && apiKeyData.data)
-      : !statusLoading)
+    !groupsQuery.isFetching &&
+    !autoGroupsQuery.isFetching &&
+    (isUpdate ? Boolean(apiKeyData) && !apiKeyQuery.isFetching : !statusLoading)
 
   // Load existing data when updating
   useEffect(() => {
@@ -248,11 +258,12 @@ export function ApiKeysMutateDrawer({
     }
     if (!isFormInitialized) return
     if (initializedTargetRef.current === formTarget) return
+    setRawQuota(false)
     if (isUpdate && currentRow) {
-      if (apiKeyData?.success && apiKeyData.data) {
+      if (apiKeyData) {
         form.reset(
           transformApiKeyToFormDefaults(
-            apiKeyData.data,
+            apiKeyData,
             availableAutoGroupNames,
             maxAutoGroups
           )
@@ -262,10 +273,14 @@ export function ApiKeysMutateDrawer({
     } else {
       const available = groups.filter((g) => !g.locked && g.value !== 'auto')
       const inherit = globalAutoGroupOptions.some((g) => !g.locked)
-      const defaults = getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto && inherit)
+      const defaults = getApiKeyFormDefaultValues(
+        defaultUseAutoGroup && backendHasAuto && inherit
+      )
       if (!defaults.group && !available.some((g) => g.value === defaultGroup)) {
-        defaults.group = available.find((g) => g.value === 'default')?.value ??
-          available[0]?.value ?? ''
+        defaults.group =
+          available.find((g) => g.value === 'default')?.value ??
+          available[0]?.value ??
+          ''
       }
       form.reset(defaults)
       initializedTargetRef.current = formTarget
@@ -289,18 +304,53 @@ export function ApiKeysMutateDrawer({
 
   const selectedGroup = useWatch({ control: form.control, name: 'group' })
 
-  const selectedGroupOption = groups.find((g) => g.value === (selectedGroup || defaultGroup))
+  const selectedGroupOption = groups.find(
+    (g) => g.value === (selectedGroup || defaultGroup)
+  )
   const order = useWatch({ control: form.control, name: 'auto_groups' })
-  const autoGroupsMode = useWatch({ control: form.control, name: 'auto_groups_mode' })
-  const original = isUpdate ? apiKeyData?.data : undefined
+  const autoGroupsMode = useWatch({
+    control: form.control,
+    name: 'auto_groups_mode',
+  })
+  const modelGroup = selectedGroup || defaultGroup
+  const modelAutoGroups =
+    modelGroup === 'auto' && autoGroupsMode === 'custom' ? order : undefined
+  const {
+    data: modelsData,
+    isError: modelsFailed,
+    refetch: reloadModels,
+  } = useQuery({
+    ...INLINE_KEY_QUERY_OPTIONS,
+    queryKey: ['api-key-models', modelGroup, modelAutoGroups],
+    queryFn: () => getApiKeyModels(modelGroup, modelAutoGroups),
+    enabled: isFormInitialized && advancedOpen,
+    staleTime: 0,
+  })
+  const modelOptions = useMemo(
+    () =>
+      (modelsData || []).map((m) => ({
+        label: m,
+        value: m,
+        icon: <ModelLogo modelName={m} size={16} />,
+      })),
+    [modelsData]
+  )
+  const original = isUpdate ? apiKeyData : undefined
   const unchanged = original != null && (original.group ?? '') === selectedGroup
-  let blocked = !unchanged && (!selectedGroupOption || !!selectedGroupOption.locked)
+  let blocked =
+    !unchanged && (!selectedGroupOption || !!selectedGroupOption.locked)
   if (selectedGroup === 'auto' && autoGroupsMode === 'custom') {
-    blocked = blocked || order.some((name) =>
-      !original?.auto_groups?.includes(name) &&
-      !groups.some((g) => g.value === name && !g.locked)
-    )
-  } else if (selectedGroup === 'auto' && (!unchanged || original?.auto_groups?.length)) {
+    blocked =
+      blocked ||
+      order.some(
+        (name) =>
+          !original?.auto_groups?.includes(name) &&
+          !groups.some((g) => g.value === name && !g.locked)
+      )
+  } else if (
+    selectedGroup === 'auto' &&
+    (!unchanged || original?.auto_groups?.length)
+  ) {
     blocked = blocked || !globalAutoGroupOptions.some((g) => !g.locked)
   }
 
@@ -324,7 +374,7 @@ export function ApiKeysMutateDrawer({
         }
       } else {
         // Create mode - handle batch creation
-        const count = data.tokenCount || 1
+        const count = data.tokenCount
         let successCount = 0
 
         for (let i = 0; i < count; i++) {
@@ -382,8 +432,11 @@ export function ApiKeysMutateDrawer({
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
-  const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
-  const quotaPlaceholder = tokensOnly
+  const showUnits = rawQuota || tokensOnly
+  const moneyLabel = t('Quota ({{currency}})', { currency: currencyLabel })
+  const quotaLabel =
+    rawQuota && !tokensOnly ? t('Remaining quota units') : moneyLabel
+  const quotaPlaceholder = showUnits
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
   const unlimitedQuota = useWatch({
@@ -398,6 +451,10 @@ export function ApiKeysMutateDrawer({
     control: form.control,
     name: 'expired_time',
   })
+  const invalidExpiry =
+    expiredTimeValue != null &&
+    (!Number.isFinite(expiredTimeValue.getTime()) ||
+      expiredTimeValue.getTime() < 0)
   const remainQuotaDollars = useWatch({
     control: form.control,
     name: 'remain_quota_dollars',
@@ -453,7 +510,9 @@ export function ApiKeysMutateDrawer({
           <Button
             type='button'
             onClick={form.handleSubmit(onSubmit, onInvalid)}
-            disabled={!isFormInitialized || isSubmitting || blocked}
+            disabled={
+              !isFormInitialized || isSubmitting || blocked || invalidExpiry
+            }
             className='h-9 w-full px-4 text-[13px] sm:w-auto'
           >
             {isSubmitting ? t('Saving...') : t('Save changes')}
@@ -461,11 +520,23 @@ export function ApiKeysMutateDrawer({
         </>
       }
     >
+      {failedQuery && (
+        <ErrorState
+          className='min-h-0'
+          title={
+            failedQuery === apiKeyQuery
+              ? t(ERROR_MESSAGES.LOAD_FAILED)
+              : t('Unable to load groups')
+          }
+          onRetry={() => void failedQuery.refetch()}
+        />
+      )}
       <Form {...form}>
         <form
           id='api-key-form'
           onSubmit={form.handleSubmit(onSubmit, onInvalid)}
-          aria-busy={!isFormInitialized}
+          hidden={Boolean(failedQuery)}
+          aria-busy={!isFormInitialized && !failedQuery}
           inert={!isFormInitialized || isSubmitting ? true : undefined}
           className='flex flex-col gap-4'
         >
@@ -510,13 +581,12 @@ export function ApiKeysMutateDrawer({
                         {...field}
                         type='number'
                         min='1'
+                        max={remainingTokens}
+                        step='1'
                         placeholder='1'
                         className='h-10 rounded-lg text-[13.5px] tabular-nums shadow-none'
-                        onChange={(e) =>
-                          field.onChange(
-                            Number.parseInt(e.target.value, 10) || 1
-                          )
-                        }
+                        value={Number.isFinite(field.value) ? field.value : ''}
+                        onChange={(e) => field.onChange(e.target.valueAsNumber)}
                       />
                     </FormControl>
                     <FormMessage />
@@ -698,17 +768,29 @@ export function ApiKeysMutateDrawer({
                     </div>
                     <FormControl>
                       <DateTimePicker
-                        value={field.value ?? undefined}
+                        value={
+                          invalidExpiry ? undefined : (field.value ?? undefined)
+                        }
                         onChange={(date) => {
                           setExpiryPreset(date ? 'custom' : 'never')
                           field.onChange(date ?? null)
                         }}
-                        placeholder={t('Never expires')}
+                        placeholder={
+                          invalidExpiry ? t('Select date') : t('Never expires')
+                        }
                         className='min-w-0 [&_button]:h-9 [&_button]:rounded-lg [&_button]:text-[13px] [&_button]:shadow-none [&_input]:h-9 [&_input]:rounded-lg [&_input]:text-[13px] [&_input]:tabular-nums [&_input]:shadow-none [&_input[type=time]]:w-28 sm:[&_input[type=time]]:w-32'
                       />
                     </FormControl>
                   </div>
-                  <FormMessage />
+                  {invalidExpiry ? (
+                    <FormMessage role='alert'>
+                      {t(
+                        'Invalid expiration time. Choose a date or select Never.'
+                      )}
+                    </FormMessage>
+                  ) : (
+                    <FormMessage />
+                  )}
                 </FormItem>
               )
             }}
@@ -750,6 +832,16 @@ export function ApiKeysMutateDrawer({
                         {quotaLabel}
                       </FormLabel>
                       {!tokensOnly && (
+                        <Button
+                          type='button'
+                          variant='outline'
+                          size='sm'
+                          onClick={() => setRawQuota((value) => !value)}
+                        >
+                          {rawQuota ? moneyLabel : t('Remaining quota units')}
+                        </Button>
+                      )}
+                      {!showUnits && (
                         <div className='flex items-center gap-1'>
                           {QUICK_QUOTA_AMOUNTS.map((amount) => {
                             const active = remainQuotaDollars === amount
@@ -777,12 +869,26 @@ export function ApiKeysMutateDrawer({
                       <Input
                         {...field}
                         type='number'
-                        step={tokensOnly ? 1 : 0.01}
+                        min={0}
+                        step={showUnits ? 1 : 'any'}
+                        value={
+                          showUnits && field.value != null
+                            ? parseQuotaFromDollars(field.value)
+                            : (field.value ?? '')
+                        }
                         placeholder={quotaPlaceholder}
                         className='bg-background h-9 rounded-lg text-[13px] tabular-nums shadow-none'
-                        onChange={(e) =>
-                          field.onChange(Number.parseFloat(e.target.value) || 0)
-                        }
+                        onChange={(e) => {
+                          const amount = e.target.valueAsNumber
+                          if (Number.isNaN(amount)) {
+                            field.onChange(undefined)
+                            return
+                          }
+                          if (showUnits && !Number.isSafeInteger(amount)) return
+                          field.onChange(
+                            showUnits ? quotaUnitsToDollars(amount) : amount
+                          )
+                        }}
                       />
                     </FormControl>
                     <FormMessage />
@@ -840,16 +946,24 @@ export function ApiKeysMutateDrawer({
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>{t('Model Limits')}</FormLabel>
-                        <FormControl>
-                          <MultiSelect
-                            options={modelOptions}
-                            selected={field.value}
-                            onChange={field.onChange}
-                            placeholder={t(
-                              'Select models (empty for allow all)'
-                            )}
+                        {modelsFailed ? (
+                          <ErrorState
+                            className='min-h-0'
+                            title={t('Failed to load models')}
+                            onRetry={() => void reloadModels()}
                           />
-                        </FormControl>
+                        ) : (
+                          <FormControl>
+                            <MultiSelect
+                              options={modelOptions}
+                              selected={field.value}
+                              onChange={field.onChange}
+                              placeholder={t(
+                                'Select models (empty for allow all)'
+                              )}
+                            />
+                          </FormControl>
+                        )}
                         <FormDescription className='text-xs'>
                           {t('Limit which models can be used with this key')}
                         </FormDescription>

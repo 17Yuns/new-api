@@ -109,7 +109,7 @@ func TestBuildMessageDeltaPatchUsage(t *testing.T) {
 		require.EqualValues(t, 6, usage.CacheCreationInputTokens)
 	})
 
-	t.Run("default aggregate cache creation to 5m when split missing", func(t *testing.T) {
+	t.Run("leave the cache lifetime unspecified when only the total is known", func(t *testing.T) {
 		claudeResponse := &dto.ClaudeResponse{Usage: &dto.ClaudeUsage{
 			OutputTokens:             53,
 			CacheCreationInputTokens: 50,
@@ -122,8 +122,32 @@ func TestBuildMessageDeltaPatchUsage(t *testing.T) {
 
 		usage := buildMessageDeltaPatchUsage(claudeResponse, claudeInfo)
 		require.NotNil(t, usage)
-		require.NotNil(t, usage.CacheCreation)
-		require.EqualValues(t, 50, usage.CacheCreation.Ephemeral5mInputTokens)
-		require.EqualValues(t, 0, usage.CacheCreation.Ephemeral1hInputTokens)
+		assert.Equal(t, 50, usage.CacheCreationInputTokens)
+		assert.Nil(t, usage.CacheCreation)
 	})
+}
+
+func TestClaudeCumulativeCacheWriteBreakdown(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		split               *dto.ClaudeCacheCreationUsage
+		wantShort, wantLong int
+	}{
+		{"replace both buckets", &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 17383}, 17383, 0},
+		{"preserve when absent", nil, 8691, 8692},
+		{"replace with long only", &dto.ClaudeCacheCreationUsage{Ephemeral1hInputTokens: 17383}, 0, 17383},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &ClaudeResponseInfo{Usage: &dto.Usage{PromptTokensDetails: dto.InputTokenDetails{CachedCreationTokens: 17383}, ClaudeCacheCreation5mTokens: 8691, ClaudeCacheCreation1hTokens: 8692}}
+			delta := &dto.ClaudeResponse{Type: "message_delta", Usage: &dto.ClaudeUsage{OutputTokens: 9, CacheCreationInputTokens: 17383, CacheCreation: tc.split}}
+			FormatClaudeResponseInfo(delta, nil, info)
+			require.NotNil(t, info.Usage.BillingUsage)
+			canonical, ok := info.Usage.BillingUsage.CanonicalUsage()
+			require.True(t, ok)
+			for _, usage := range []*dto.Usage{info.Usage, canonical} {
+				assert.Equal(t, tc.wantShort, usage.ClaudeCacheCreation5mTokens)
+				assert.Equal(t, tc.wantLong, usage.ClaudeCacheCreation1hTokens)
+			}
+		})
+	}
 }

@@ -841,3 +841,92 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
 }
+
+func TestStreamScannerForwardsHeartbeatOnlyAfterOutput(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, disabled := range []bool{true, false} {
+		c, resp, info := setupStreamTest(t, strings.NewReader(": first\n\ndata: hello\n\n: internal\n\ndata: [DONE]\n\n"))
+		info.DisablePing = disabled
+		rec := httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		var frames []string
+		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+			frames = append(frames, data)
+			if err := StringData(c, data); err != nil {
+				sr.Stop(err)
+			}
+		})
+		assert.Equal(t, []string{"hello"}, frames)
+		want := "data: hello\n\n"
+		if !disabled {
+			want += ": PING\n\n"
+		}
+		assert.Equal(t, want, rec.Body.String())
+	}
+}
+
+func TestCloseStreamOnCancelInterruptsBlockedProvider(t *testing.T) {
+	r, w := io.Pipe()
+	defer w.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cleanup := CloseStreamOnCancel(ctx, r)
+	defer cleanup()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Read(make([]byte, 1))
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked provider read did not return")
+	}
+	cleanup()
+}
+
+func TestPolicyHeartbeatFirstFrameAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		immediate, disconnect bool
+	}{
+		{"immediate", true, false}, {"first data before delay", false, false}, {"client gone", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+			if tc.disconnect {
+				cancel()
+			}
+			wait := time.Hour
+			if tc.immediate {
+				wait = 0
+			}
+			stop := StartDelayedStreamKeepAlive(c, wait, time.Hour)
+			defer stop()
+			if tc.disconnect {
+				assert.False(t, c.Writer.Written())
+				return
+			}
+			if !tc.immediate {
+				assert.False(t, c.Writer.Written())
+				c.Writer.WriteHeader(http.StatusTooManyRequests)
+				c.Writer.WriteHeaderNow()
+				assert.Equal(t, 429, w.Code)
+				assert.Empty(t, w.Body.String())
+			} else {
+				assert.True(t, c.Writer.Written())
+				require.NoError(t, StringData(c, "hello"))
+				assert.Equal(t, 1, strings.Count(w.Body.String(), ": PING"))
+				assert.Contains(t, w.Body.String(), "hello")
+			}
+		})
+	}
+}

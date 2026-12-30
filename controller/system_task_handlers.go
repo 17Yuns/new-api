@@ -19,6 +19,7 @@ import (
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
+	service.RegisterSystemTaskHandler(miniMaxBalanceTask{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
@@ -109,8 +110,17 @@ func (channelBalanceHandler) Interval() time.Duration {
 
 func (channelBalanceHandler) NewPayload() any { return nil }
 
+type channelBalanceTaskPayload struct {
+	Manual bool `json:"manual,omitempty"`
+}
+
 func (channelBalanceHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	summary, err := updateAllChannelsBalance(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
+	var payload channelBalanceTaskPayload
+	if err := task.DecodePayload(&payload); err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		return
+	}
+	summary, err := updateAllChannelsBalance(ctx, payload.Manual, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
 		return
@@ -128,6 +138,10 @@ func (modelUpdateHandler) Enabled() bool {
 }
 
 func (modelUpdateHandler) Interval() time.Duration {
+	return min(time.Minute, defaultModelUpdateInterval())
+}
+
+func defaultModelUpdateInterval() time.Duration {
 	intervalMinutes := common.GetEnvOrDefault(
 		"CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_INTERVAL_MINUTES",
 		channelUpstreamModelUpdateTaskDefaultIntervalMinutes,
@@ -156,7 +170,11 @@ func (modelUpdateHandler) Run(ctx context.Context, task *model.SystemTask, runne
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return
 	}
-	summary := runChannelUpstreamModelUpdateTaskOnce(ctx, payload.Manual, !payload.Manual, service.NewSystemTaskProgressReporter(task, runnerID))
+	summary, err := runChannelUpstreamModelUpdateTaskOnce(ctx, payload.Manual, !payload.Manual, service.NewSystemTaskProgressReporter(task, runnerID))
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
+		return
+	}
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
 

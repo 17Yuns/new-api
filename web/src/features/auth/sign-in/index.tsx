@@ -27,7 +27,7 @@ import { UserAuthForm } from './components/user-auth-form'
 
 export function SignIn() {
   const { t } = useTranslation()
-  const { redirect } = useSearch({ from: '/(auth)/sign-in' })
+  const { redirect, provider_logout } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
 
   const showSignUp =
@@ -51,6 +51,11 @@ export function SignIn() {
           </p>
         </div>
 
+        {provider_logout === 'incomplete' && (
+          <p role='alert' className='text-muted-foreground text-sm'>
+            {t('Signed out here. Provider sign-out could not be confirmed.')}
+          </p>
+        )}
         <UserAuthForm redirectTo={redirect} />
 
         {showSignUp || hasTerms ? (

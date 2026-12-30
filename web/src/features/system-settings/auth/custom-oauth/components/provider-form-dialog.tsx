@@ -99,6 +99,9 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
       authorization_endpoint: '',
       token_endpoint: '',
       user_info_endpoint: '',
+      select_account: false,
+      end_session_endpoint: '',
+      provider_logout: false,
       scopes: '',
       user_id_field: '',
       username_field: '',
@@ -130,6 +133,9 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
         authorization_endpoint: props.provider.authorization_endpoint,
         token_endpoint: props.provider.token_endpoint,
         user_info_endpoint: props.provider.user_info_endpoint,
+        select_account: props.provider.select_account ?? false,
+        end_session_endpoint: props.provider.end_session_endpoint ?? '',
+        provider_logout: props.provider.provider_logout ?? false,
         scopes: props.provider.scopes || '',
         user_id_field: props.provider.user_id_field,
         username_field: props.provider.username_field || '',
@@ -151,6 +157,9 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
         authorization_endpoint: '',
         token_endpoint: '',
         user_info_endpoint: '',
+        select_account: false,
+        end_session_endpoint: '',
+        provider_logout: false,
         scopes: '',
         user_id_field: '',
         username_field: '',
@@ -303,7 +312,11 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
                   <FormItem>
                     <FormLabel>{t('Slug')}</FormLabel>
                     <FormControl>
-                      <Input placeholder={t('e.g. my-gitlab')} {...field} />
+                      <Input
+                        placeholder={t('e.g. my-gitlab')}
+                        maxLength={64}
+                        {...field}
+                      />
                     </FormControl>
                     <FormDescription>
                       {t('Used in URLs and API routes')}
@@ -504,6 +517,64 @@ export function ProviderFormDialog(props: ProviderFormDialogProps) {
               )}
             />
 
+            <FormField
+              control={form.control}
+              name='select_account'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Allow account switching')}</FormLabel>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='provider_logout'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Allow provider sign-out')}</FormLabel>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='end_session_endpoint'
+              render={({ field }) => (
+                <FormItem className='lg:col-span-2'>
+                  <FormLabel>{t('OIDC end session endpoint')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      type='url'
+                      placeholder='https://id.example.com/logout'
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Register this sign-out return URL with the provider.')}{' '}
+                    <code className='break-all'>
+                      {props.serverAddress.replace(/\/+$/, '')}
+                      /api/user/auth/oidc-logout-return
+                    </code>
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
             <FormField
               control={form.control}
               name='scopes'

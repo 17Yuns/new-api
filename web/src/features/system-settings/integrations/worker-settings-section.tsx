@@ -17,10 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useForm } from 'react-hook-form'
+import { useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   Form,
   FormControl,
@@ -52,6 +55,7 @@ const createWorkerSchema = (t: (key: string) => string) =>
       return /^https?:\/\//.test(trimmed)
     }, t('Provide a valid URL starting with http:// or https://')),
     WorkerValidKey: z.string(),
+    WorkerRequiredEnabled: z.boolean(),
     WorkerAllowHttpImageRequestEnabled: z.boolean(),
   })
 
@@ -75,7 +79,17 @@ export function WorkerSettingsSection({
 
   useResetForm(form, defaultValues)
 
-  const onSubmit = async (values: WorkerFormValues) => {
+  const [confirmDirect, setConfirmDirect] = useState(false)
+  const url = useWatch({ control: form.control, name: 'WorkerUrl' })
+  const required = useWatch({
+    control: form.control,
+    name: 'WorkerRequiredEnabled',
+  })
+  const directWarning = t(
+    'Without a Worker, remote media and Webhook, Bark and Gotify notifications connect directly from this server. Destinations can see its public IP address.'
+  )
+
+  const save = async (values: WorkerFormValues) => {
     const sanitizedUrl = removeTrailingSlash(values.WorkerUrl)
     const sanitizedKey = values.WorkerValidKey.trim()
     const initialUrl = removeTrailingSlash(defaultValues.WorkerUrl)
@@ -83,11 +97,16 @@ export function WorkerSettingsSection({
 
     const updates: Array<{ key: string; value: string | boolean }> = []
 
+    // Block direct requests before removing the proxy. Lift a block only
+    // after a replacement proxy has been configured successfully.
+    if (values.WorkerRequiredEnabled && !defaultValues.WorkerRequiredEnabled) {
+      updates.push({ key: 'WorkerRequiredEnabled', value: true })
+    }
     if (sanitizedUrl !== initialUrl) {
       updates.push({ key: 'WorkerUrl', value: sanitizedUrl })
     }
 
-    if (sanitizedKey !== initialKey || sanitizedUrl === '') {
+    if (sanitizedKey !== initialKey || (initialUrl && !sanitizedUrl)) {
       updates.push({ key: 'WorkerValidKey', value: sanitizedKey })
     }
 
@@ -101,9 +120,30 @@ export function WorkerSettingsSection({
       })
     }
 
-    for (const update of updates) {
-      await updateOption.mutateAsync(update)
+    if (!values.WorkerRequiredEnabled && defaultValues.WorkerRequiredEnabled) {
+      updates.push({ key: 'WorkerRequiredEnabled', value: false })
     }
+    try {
+      for (const update of updates) {
+        await updateOption.mutateAsync(update)
+      }
+      setConfirmDirect(false)
+    } catch {
+      // useUpdateOption reports the failed step. Do not apply later changes.
+    }
+  }
+
+  const onSubmit = (values: WorkerFormValues) => {
+    if (
+      !values.WorkerRequiredEnabled &&
+      !removeTrailingSlash(values.WorkerUrl) &&
+      (defaultValues.WorkerRequiredEnabled ||
+        removeTrailingSlash(defaultValues.WorkerUrl))
+    ) {
+      setConfirmDirect(true)
+      return
+    }
+    return save(values)
   }
 
   return (
@@ -114,6 +154,38 @@ export function WorkerSettingsSection({
             onSave={form.handleSubmit(onSubmit)}
             isSaving={updateOption.isPending}
             saveLabel='Save Worker settings'
+          />
+          {!url.trim() && (
+            <Alert className='border-warning/50 bg-warning/5'>
+              <AlertDescription>
+                {required
+                  ? t(
+                      'Remote media and URL notifications are blocked until a Worker is configured.'
+                    )
+                  : directWarning}
+              </AlertDescription>
+            </Alert>
+          )}
+          <FormField
+            control={form.control}
+            name='WorkerRequiredEnabled'
+            render={({ field }) => (
+              <SettingsSwitchItem>
+                <SettingsSwitchContent>
+                  <FormLabel>
+                    {t(
+                      'Require a Worker for remote media and URL notifications'
+                    )}
+                  </FormLabel>
+                </SettingsSwitchContent>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </SettingsSwitchItem>
+            )}
           />
           <FormField
             control={form.control}
@@ -172,10 +244,14 @@ export function WorkerSettingsSection({
             render={({ field }) => (
               <SettingsSwitchItem>
                 <SettingsSwitchContent>
-                  <FormLabel>{t('Allow HTTP image requests')}</FormLabel>
+                  <FormLabel>
+                    {t(
+                      'Allow unencrypted HTTP destinations through the Worker'
+                    )}
+                  </FormLabel>
                   <FormDescription>
                     {t(
-                      'Enable when proxying workers that fetch images over HTTP.'
+                      'HTTPS is always allowed by this switch. Direct requests are controlled separately.'
                     )}
                   </FormDescription>
                 </SettingsSwitchContent>
@@ -190,6 +266,14 @@ export function WorkerSettingsSection({
           />
         </SettingsForm>
       </Form>
+      <ConfirmDialog
+        open={confirmDirect}
+        onOpenChange={setConfirmDirect}
+        title={t('Allow direct connections?')}
+        desc={directWarning}
+        isLoading={updateOption.isPending}
+        handleConfirm={form.handleSubmit(save)}
+      />
     </SettingsSection>
   )
 }

@@ -260,12 +260,14 @@ func Register(c *gin.Context) {
 		return
 	}
 	verifiedEmail := ""
+	var registrationCode *model.AccountEmailCode
 	if requireEmail {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
 			return
 		}
-		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
+		registrationCode, err = model.VerifyAccountEmailCode(user.Email, user.VerificationCode, model.AuthFlowPurposeRegistration)
+		if err != nil {
 			common.ApiErrorT(c, "Verification code is incorrect or has expired")
 			return
 		}
@@ -290,7 +292,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	// Allow correcting a taken username, then claim the code atomically before insertion.
-	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
+	if requireEmail && registrationCode.Consume() != nil {
 		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
@@ -464,25 +466,12 @@ func TransferAffQuota(c *gin.Context) {
 }
 
 func GetAffCode(c *gin.Context) {
-	id := c.GetInt("id")
-	user, err := model.GetUserById(id, true)
+	code, err := model.EnsureAffiliateCode(c.GetInt("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if user.AffCode == "" {
-		user.AffCode = common.GetRandomString(4)
-		if err := user.Update(false); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    user.AffCode,
-	})
-	return
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": code})
 }
 
 func GetSelf(c *gin.Context) {

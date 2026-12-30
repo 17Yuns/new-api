@@ -18,6 +18,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func TestDeleteRedemptionBatch(t *testing.T) {
@@ -54,7 +55,11 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 				logDriver = postgres.Open(logDSN)
 				dbType = common.DatabaseTypePostgreSQL
 			}
-			db, err := gorm.Open(driver, &gorm.Config{})
+			// Other suites sharing the test DSN can already have a users table.
+			// The separate log connection must keep the audit writer's table name.
+			db, err := gorm.Open(driver, &gorm.Config{
+				NamingStrategy: schema.NamingStrategy{TablePrefix: "redemption_batch_"},
+			})
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
@@ -85,14 +90,15 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 				common.SetDatabaseTypes(previousMain, previousLog)
 				common.RedisEnabled = previousRedis
 			})
-			for _, table := range []any{&model.User{}, &model.Redemption{}} {
-				require.False(t, db.Migrator().HasTable(table), "use an empty test database")
+			for _, table := range []any{&model.User{}, &model.Redemption{}, &model.Option{}} {
+				require.False(t, db.Migrator().HasTable(table), "batch redemption test tables must be unused")
 				require.NoError(t, db.AutoMigrate(table))
 				t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(table)) })
 			}
 			require.False(t, logDB.Migrator().HasTable(&model.AuditLog{}), "use an empty test log database")
 			require.NoError(t, logDB.AutoMigrate(&model.AuditLog{}))
 			t.Cleanup(func() { require.NoError(t, logDB.Migrator().DropTable(&model.AuditLog{})) })
+			require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()))
 			token := "redemption-audit-test-token"
 			admin := model.User{Username: "redemption-audit-admin", Password: "unused", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default", AccessToken: &token}
 			require.NoError(t, db.Create(&admin).Error)

@@ -96,6 +96,14 @@ func (l *InMemoryRateLimiter) Init(expirationDuration time.Duration) {
 	}
 }
 
+// ExtendExpiration keeps idle cleanup from evicting an active window when
+// several groups share a limiter with different durations.
+func (l *InMemoryRateLimiter) ExtendExpiration(window time.Duration) {
+	l.mutex.Lock()
+	l.expirationDuration = max(l.expirationDuration, window)
+	l.mutex.Unlock()
+}
+
 // clearExpiredItems periodically removes expired entries from the LRU tail.
 func (l *InMemoryRateLimiter) clearExpiredItems(ticks <-chan time.Time) {
 	for now := range ticks {
@@ -105,12 +113,11 @@ func (l *InMemoryRateLimiter) clearExpiredItems(ticks <-chan time.Time) {
 
 // deleteExpiredEntries walks only the oldest LRU entries and stops at the first active key.
 func (l *InMemoryRateLimiter) deleteExpiredEntries(now time.Time) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
 	if l.expirationDuration <= 0 {
 		return
 	}
-
-	l.mutex.Lock()
-	defer l.mutex.Unlock()
 
 	for {
 		oldest := l.lru.Back()

@@ -322,7 +322,11 @@ export async function handleTestChannel(
       onTestComplete?.(true, responseTime)
     } else {
       const errorMsg =
-        getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)
+        response.error_code === 'minimax_1004'
+          ? i18next.t(
+              'MiniMax 1004. Check that the API key and endpoint use the same region. If they match, contact MiniMax.'
+            )
+          : getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)
       if (!options?.silent) {
         handleServerError(response, undefined, {
           title: i18next.t('{{target}} test failed', { target }),

@@ -39,6 +39,21 @@ import (
 const responsesWSEventTypeResponseCreate = "response.create"
 const responsesWSWriteTimeout = 30 * time.Second
 
+// responsesWSEventStartsOutput reports whether an upstream Responses
+// WebSocket event starts the response's output rather than only announcing
+// its lifecycle. The created/in-progress events arrive before prefill completes
+// and must not be recorded as TTFT-like first response time.
+func responsesWSEventStartsOutput(eventType string) bool {
+	switch eventType {
+	case "", "error",
+		"response.created", "response.in_progress",
+		"response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+		return false
+	default:
+		return true
+	}
+}
+
 // ResponsesWSRequestRunner executes the existing authentication and rate-limit
 // middleware around one complete request, without a second HTTP connection.
 type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *types.NewAPIError) *types.NewAPIError
@@ -244,6 +259,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 
 func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState, create responsesWSCreateRequest) (apiErr *types.NewAPIError) {
 	policy := service.RequestPolicy(c)
+	defer policy.FlushPendingError(c, false)
 	modelName := create.Request.Model
 	started := time.Now()
 	var info *relaycommon.RelayInfo
@@ -263,11 +279,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 		}
 		perfmetrics.RecordRelayResult(c.Request.Context(), info, apiErr)
-		// Settlement already marks the request policy successful, and nothing
-		// reads a termination decision after this point on the WebSocket path,
-		// so neither policy record belongs here.
 		if info != nil && billingPrepared {
 			apiErr = RefundFailedRequestBilling(c, info, apiErr)
+		}
+		if apiErr == nil && stopErr == nil && info != nil && info.StreamStatus != nil {
+			service.MarkRequestPolicySuccess(c, info.StreamStatus)
+			service.RecordChannelAffinity(c, s.lockedChannelID)
 		}
 		// The request plugins' report hooks get the response once it settled.
 		requestplugin.Report(c, types.RelayFormatOpenAIResponses, info, ingressRecord, cmp.Or(apiErr, stopErr))
@@ -311,6 +328,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return apiErr
 		}
 		billingPrepared = true
+		release, capacityErr := service.AcquireRelayCapacity(c, info)
+		if capacityErr != nil {
+			return capacityErr
+		}
+		defer release()
 		var payload []byte
 		payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 		if apiErr != nil {
@@ -323,7 +345,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		}
 	} else {
 		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
-		for ; retry.GetRetry() <= common.RetryTimes; retry.IncreaseRetry() {
+		// Resolve auto-group overrides before taking the first attempt budget.
+		for ; retry.CanAttempt(); retry.IncreaseRetry() {
 			var channel *appmodel.Channel
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
 			if apiErr != nil {
@@ -345,8 +368,23 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					return apiErr
 				}
 			}
-			info.RetryIndex = retry.GetRetry()
+			retry.BindSchedule(info.UsingGroup)
+			if !retry.CanAttempt() {
+				return info.LastError
+			}
+			info.RetryIndex = retry.Attempt
+			retry.Attempt++
+			policy.FlushPendingError(c, true)
 			policy.BeginAttempt(channel, info.UsingGroup)
+			release, capacityErr := service.AcquireRelayCapacity(c, info)
+			if capacityErr != nil {
+				if retry.SwitchBusyChannel(channel.Id, capacityErr) {
+					info.LastError = capacityErr
+					continue
+				}
+				return capacityErr
+			}
+			defer release()
 			var payload []byte
 			payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 			if apiErr != nil {
@@ -360,10 +398,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 				info.LastError = apiErr
-				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
+				decision := service.DecideRelayRetry(c, apiErr, retry.Remaining())
+				decision = retry.PlanRetry(channel.Id, apiErr.StatusCode, decision, false, false)
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
 				if decision.Action == "retry" {
+					release()
 					continue
 				}
 				return apiErr
@@ -462,7 +502,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
-			info.SetFirstResponseTime()
 			var event struct {
 				dto.ResponsesStreamResponse
 				StreamID string `json:"stream_id"`
@@ -535,19 +574,17 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					return rejected
 				}
 				if strings.HasPrefix(event.Type, "response.") {
-					if !accepted {
-						// Like HTTP, bind the session only once upstream accepted the request.
-						service.RecordChannelAffinity(c, s.lockedChannelID)
-					}
 					accepted = true
 					if event.Response != nil && event.Response.ID != "" {
 						responseID = event.Response.ID
 					}
 				}
+				if info.IsFirstResponsePending() && responsesWSEventStartsOutput(event.Type) {
+					info.SetFirstResponseTime()
+				}
 				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}
-			switch event.Type {
-			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+			if event.IsTerminal() {
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}

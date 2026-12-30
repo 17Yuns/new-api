@@ -426,3 +426,30 @@ func TestMergeUsageNonZeroCacheCreationInputTokensReplacesWithoutAdding(t *testi
 	assert.Equal(t, 300, overlaid.InputTokensDetails.CacheCreationTokensTotal())
 	assert.Zero(t, overlaid.PromptTokensDetails.CacheCreationTokensTotal())
 }
+
+func TestRealtimeUsageFieldAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name, details         string
+		wantInput, wantOutput int
+	}{
+		{"plural details", `"input_tokens_details":{"text_tokens":228,"audio_tokens":108},"output_tokens_details":{"text_tokens":9,"audio_tokens":32}`, 108, 32},
+		{"singular details", `"input_token_details":{"audio_tokens":108},"output_token_details":{"audio_tokens":32}`, 108, 32},
+		{"canonical zero wins", `"input_token_details":{"audio_tokens":0},"input_tokens_details":{"audio_tokens":108},"output_tokens_details":{"audio_tokens":32}`, 0, 32},
+		{"no double counting", `"input_tokens_details":{"audio_tokens":108},"input_token_details":{"audio_tokens":108},"output_token_details":{"audio_tokens":32},"output_tokens_details":{"audio_tokens":32}`, 108, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var event RealtimeEvent
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{"type":"response.done","response":{"usage":{"total_tokens":377,"input_tokens":336,"output_tokens":41,`+tc.details+`}}}`, &event))
+			require.NotNil(t, event.Response)
+			usage := event.Response.Usage
+			require.NotNil(t, usage)
+			assert.Equal(t, 377, usage.TotalTokens)
+			assert.Equal(t, tc.wantInput, usage.InputTokenDetails.AudioTokens)
+			assert.Equal(t, tc.wantOutput, usage.OutputTokenDetails.AudioTokens)
+			if tc.name == "plural details" {
+				assert.Equal(t, 228, usage.InputTokenDetails.TextTokens)
+				assert.Equal(t, 9, usage.OutputTokenDetails.TextTokens)
+			}
+		})
+	}
+}

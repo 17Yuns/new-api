@@ -64,7 +64,13 @@ const schema = z.object({
   GroupIcons: z.string().optional(),
   GroupAccessRules: z.string().optional(),
   GroupGroupRatio: z.string(),
-  AutoGroups: z.string(),
+  AutoGroups: z.string().refine((value) => {
+    try {
+      return Array.isArray(JSON.parse(value))
+    } catch {
+      return false
+    }
+  }, 'Expected a JSON array of group identifiers'),
   MaxTokenAutoGroups: positiveIntegerSchema('Enter a positive integer'),
   DefaultUseAutoGroup: z.boolean(),
   GroupSpecialUsableGroup: z.string(),
@@ -115,6 +121,18 @@ describe('group settings workspace', () => {
       expect(summary).toMatch(/1[.,]000002/)
     }
   )
+
+  it('opens the JSON editor when a hidden group setting prevents saving', async () => {
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture initial={{ AutoGroups: '{}' }} onSave={onSave} />)
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: 'Save group settings' }))
+    expect(
+      await screen.findByText('Expected a JSON array of group identifiers')
+    ).toBeVisible()
+    expect(onSave).not.toHaveBeenCalled()
+  })
 
   it('requires an explicit zero to make a discount free', async () => {
     const user = userEvent.setup()
@@ -240,6 +258,27 @@ describe('group settings workspace', () => {
     expect(screen.getAllByRole('spinbutton', { name: 'Ratio' })[2]).toHaveValue(
       0.6
     )
+  })
+
+  it('keeps the fractional part while editing a small base ratio', async () => {
+    const user = userEvent.setup()
+    const onSave = vi.fn(async (_values: FixtureValues) => {})
+    render(<Fixture onSave={onSave} />)
+    const ratio = screen.getAllByRole<HTMLInputElement>('spinbutton', {
+      name: 'Ratio',
+    })[1]
+    await user.clear(ratio)
+    await user.type(ratio, '0.05')
+    expect(ratio).toHaveValue(0.05)
+
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    expect(JSON.parse(onSave.mock.calls[0][0].GroupRatio)).toEqual({
+      default: 1,
+      vip: 0.05,
+    })
   })
 
   it('prepends consecutive new groups and saves them without changing existing settings', async () => {
@@ -636,9 +675,15 @@ describe('group settings workspace', () => {
   })
 
   it('blocks invalid rule JSON before changing modes or saving', () => {
-    render(<Fixture initial={{ GroupAccessRules: '{"vip":{"enabled":true}}' }} />)
-    expect(screen.getByRole('button', { name: 'Save group settings' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Switch to Visual' })).toBeDisabled()
+    render(
+      <Fixture initial={{ GroupAccessRules: '{"vip":{"enabled":true}}' }} />
+    )
+    expect(
+      screen.getByRole('button', { name: 'Save group settings' })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Switch to Visual' })
+    ).toBeDisabled()
   })
 
   it('keeps a large token threshold attached to a renamed pricing group', async () => {
@@ -648,18 +693,30 @@ describe('group settings workspace', () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async (_values: FixtureValues) => {})
     render(<Fixture onSave={onSave} />)
-    await user.click(screen.getByRole('button', { name: 'Configure access rule: vip' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Configure access rule: vip' })
+    )
     await user.click(screen.getByRole('switch', { name: 'Enable access rule' }))
-    fireEvent.change(screen.getByRole('spinbutton', { name: /Minimum balance/ }), {
-      target: { value: '1500000000' },
-    })
+    fireEvent.change(
+      screen.getByRole('spinbutton', { name: /Minimum balance/ }),
+      {
+        target: { value: '1500000000' },
+      }
+    )
     await user.keyboard('{Escape}')
-    fireEvent.change(screen.getAllByRole('textbox', { name: 'Group name' })[1], {
-      target: { value: 'plus' },
-    })
-    await user.click(screen.getByRole('button', { name: 'Save group settings' }))
+    fireEvent.change(
+      screen.getAllByRole('textbox', { name: 'Group name' })[1],
+      {
+        target: { value: 'plus' },
+      }
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Save group settings' })
+    )
     await waitFor(() => expect(onSave).toHaveBeenCalled())
-    expect(JSON.parse(onSave.mock.calls[0][0].GroupAccessRules ?? '{}')).toEqual({
+    expect(
+      JSON.parse(onSave.mock.calls[0][0].GroupAccessRules ?? '{}')
+    ).toEqual({
       plus: expect.objectContaining({ min_balance: 3000 }),
     })
   })

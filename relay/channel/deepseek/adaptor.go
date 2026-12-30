@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	channelconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
@@ -73,25 +74,26 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	fimBaseUrl := info.ChannelBaseUrl
+	root := relaycommon.VendorAPIBase(info.ChannelBaseUrl, channelconstant.ChannelTypeDeepSeek)
+	fimBaseUrl := root
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:
-		return fmt.Sprintf("%s/anthropic/v1/messages", info.ChannelBaseUrl), nil
+		return fmt.Sprintf("%s/anthropic/v1/messages", root), nil
 	default:
-		if !strings.HasSuffix(info.ChannelBaseUrl, "/beta") {
+		if !strings.HasSuffix(root, "/beta") {
 			fimBaseUrl += "/beta"
 		}
 		switch info.RelayMode {
 		case constant.RelayModeCompletions:
 			return fmt.Sprintf("%s/completions", fimBaseUrl), nil
 		case constant.RelayModeResponses:
-			return fmt.Sprintf("%s/responses", info.ChannelBaseUrl), nil
+			return fmt.Sprintf("%s/responses", root), nil
 		case constant.RelayModeToolsSearch:
-			return fmt.Sprintf("%s/v1/tools/search", info.ChannelBaseUrl), nil
+			return fmt.Sprintf("%s/v1/tools/search", root), nil
 		case constant.RelayModeToolsFetch:
-			return fmt.Sprintf("%s/v1/tools/fetch", info.ChannelBaseUrl), nil
+			return fmt.Sprintf("%s/v1/tools/fetch", root), nil
 		default:
-			return fmt.Sprintf("%s/v1/chat/completions", info.ChannelBaseUrl), nil
+			return fmt.Sprintf("%s/v1/chat/completions", root), nil
 		}
 	}
 }

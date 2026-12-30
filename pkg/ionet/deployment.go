@@ -1,9 +1,10 @@
 package ionet
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/QuantumNous/new-api/common"
 
 	"github.com/samber/lo"
 )
@@ -21,7 +22,7 @@ func (c *Client) DeployContainer(req *DeploymentRequest) (*DeploymentResponse, e
 	if len(req.LocationIDs) == 0 {
 		return nil, fmt.Errorf("location_ids is required")
 	}
-	if req.HardwareID <= 0 {
+	if req.HardwareID.value == nil {
 		return nil, fmt.Errorf("hardware_id is required")
 	}
 	if req.RegistryConfig.ImageURL == "" {
@@ -37,7 +38,15 @@ func (c *Client) DeployContainer(req *DeploymentRequest) (*DeploymentResponse, e
 		return nil, fmt.Errorf("container_config.replica_count must be at least 1")
 	}
 
-	resp, err := c.makeRequest("POST", "/deploy", req)
+	if len(req.LocationIDs) != 1 {
+		return nil, fmt.Errorf("IO.NET requires one deployment location")
+	}
+	// The duration form must not silently start a pay-as-you-go deployment.
+	payload := struct {
+		*DeploymentRequest
+		BillingModel string `json:"billing_model"`
+	}{req, "duration"}
+	resp, err := c.makeRequest("POST", "/deploy", payload)
 	if err != nil {
 		return nil, fmt.Errorf("failed to deploy container: %w", err)
 	}
@@ -45,7 +54,7 @@ func (c *Client) DeployContainer(req *DeploymentRequest) (*DeploymentResponse, e
 	// API returns direct format:
 	// {"status": "string", "deployment_id": "..."}
 	var deployResp DeploymentResponse
-	if err := json.Unmarshal(resp.Body, &deployResp); err != nil {
+	if err := common.Unmarshal(resp.Body, &deployResp); err != nil {
 		return nil, fmt.Errorf("failed to parse deployment response: %w", err)
 	}
 
@@ -54,7 +63,7 @@ func (c *Client) DeployContainer(req *DeploymentRequest) (*DeploymentResponse, e
 
 // ListDeployments retrieves a list of deployments with optional filtering
 func (c *Client) ListDeployments(opts *ListDeploymentsOptions) (*DeploymentList, error) {
-	params := make(map[string]interface{})
+	params := make(map[string]any)
 
 	if opts != nil {
 		params["status"] = opts.Status
@@ -126,7 +135,7 @@ func (c *Client) UpdateDeployment(deploymentID string, req *UpdateDeploymentRequ
 	// API returns direct format:
 	// {"status": "string", "deployment_id": "..."}
 	var updateResp UpdateDeploymentResponse
-	if err := json.Unmarshal(resp.Body, &updateResp); err != nil {
+	if err := common.Unmarshal(resp.Body, &updateResp); err != nil {
 		return nil, fmt.Errorf("failed to parse update deployment response: %w", err)
 	}
 
@@ -176,7 +185,7 @@ func (c *Client) DeleteDeployment(deploymentID string) (*UpdateDeploymentRespons
 	// API returns direct format:
 	// {"status": "string", "deployment_id": "..."}
 	var deleteResp UpdateDeploymentResponse
-	if err := json.Unmarshal(resp.Body, &deleteResp); err != nil {
+	if err := common.Unmarshal(resp.Body, &deleteResp); err != nil {
 		return nil, fmt.Errorf("failed to parse delete deployment response: %w", err)
 	}
 
@@ -193,7 +202,7 @@ func (c *Client) GetPriceEstimation(req *PriceEstimationRequest) (*PriceEstimati
 	if len(req.LocationIDs) == 0 {
 		return nil, fmt.Errorf("location_ids is required")
 	}
-	if req.HardwareID == 0 {
+	if req.HardwareID.value == nil {
 		return nil, fmt.Errorf("hardware_id is required")
 	}
 	if req.ReplicaCount < 1 {
@@ -254,9 +263,9 @@ func (c *Client) GetPriceEstimation(req *PriceEstimationRequest) (*PriceEstimati
 		apiDurationType = "hourly"
 	}
 
-	params := map[string]interface{}{
+	params := map[string]any{
 		"location_ids":       req.LocationIDs,
-		"hardware_id":        req.HardwareID,
+		"hardware_id":        req.HardwareID.String(),
 		"hardware_qty":       hardwareQty,
 		"gpus_per_container": req.GPUsPerContainer,
 		"duration_type":      apiDurationType,
@@ -288,21 +297,25 @@ func (c *Client) GetPriceEstimation(req *PriceEstimationRequest) (*PriceEstimati
 	//   }
 	// }
 	var pricingData struct {
-		ReplicaCount                 int     `json:"replica_count"`
-		GPUsPerContainer             int     `json:"gpus_per_container"`
-		AvailableReplicaCount        []int   `json:"available_replica_count"`
-		Discount                     float64 `json:"discount"`
-		IonetFee                     float64 `json:"ionet_fee"`
-		IonetFeePercent              float64 `json:"ionet_fee_percent"`
-		CurrencyConversionFee        float64 `json:"currency_conversion_fee"`
-		CurrencyConversionFeePercent float64 `json:"currency_conversion_fee_percent"`
-		TotalCostUSDC                float64 `json:"total_cost_usdc"`
+		ReplicaCount                 int      `json:"replica_count"`
+		GPUsPerContainer             int      `json:"gpus_per_container"`
+		AvailableReplicaCount        []int    `json:"available_replica_count"`
+		Discount                     float64  `json:"discount"`
+		IonetFee                     float64  `json:"ionet_fee"`
+		IonetFeePercent              float64  `json:"ionet_fee_percent"`
+		CurrencyConversionFee        float64  `json:"currency_conversion_fee"`
+		CurrencyConversionFeePercent float64  `json:"currency_conversion_fee_percent"`
+		TotalCostUSDC                *float64 `json:"total_cost_usdc"`
 	}
 
 	if err := decodeData(resp.Body, &pricingData); err != nil {
 		return nil, fmt.Errorf("failed to parse price estimation response: %w", err)
 	}
 
+	if pricingData.TotalCostUSDC == nil || *pricingData.TotalCostUSDC < 0 {
+		return nil, fmt.Errorf("missing or invalid IO.NET price estimate")
+	}
+	total := *pricingData.TotalCostUSDC
 	// Convert to our internal format
 	durationHoursFloat := float64(durationHoursForRate)
 	if durationHoursFloat <= 0 {
@@ -310,13 +323,13 @@ func (c *Client) GetPriceEstimation(req *PriceEstimationRequest) (*PriceEstimati
 	}
 
 	priceResp := &PriceEstimationResponse{
-		EstimatedCost:   pricingData.TotalCostUSDC,
-		Currency:        strings.ToUpper(currency),
+		EstimatedCost:   total,
+		Currency:        "USDC",
 		EstimationValid: true,
 		PriceBreakdown: PriceBreakdown{
-			ComputeCost: pricingData.TotalCostUSDC - pricingData.IonetFee - pricingData.CurrencyConversionFee,
-			TotalCost:   pricingData.TotalCostUSDC,
-			HourlyRate:  pricingData.TotalCostUSDC / durationHoursFloat,
+			ComputeCost: total - pricingData.IonetFee - pricingData.CurrencyConversionFee,
+			TotalCost:   total,
+			HourlyRate:  total / durationHoursFloat,
 		},
 	}
 
@@ -329,7 +342,7 @@ func (c *Client) CheckClusterNameAvailability(clusterName string) (bool, error) 
 		return false, fmt.Errorf("cluster name cannot be empty")
 	}
 
-	params := map[string]interface{}{
+	params := map[string]any{
 		"cluster_name": clusterName,
 	}
 
@@ -341,7 +354,7 @@ func (c *Client) CheckClusterNameAvailability(clusterName string) (bool, error) 
 	}
 
 	var availabilityResp bool
-	if err := json.Unmarshal(resp.Body, &availabilityResp); err != nil {
+	if err := common.Unmarshal(resp.Body, &availabilityResp); err != nil {
 		return false, fmt.Errorf("failed to parse cluster name availability response: %w", err)
 	}
 
@@ -369,7 +382,7 @@ func (c *Client) UpdateClusterName(clusterID string, req *UpdateClusterNameReque
 
 	// Parse the response directly without data wrapper based on API docs
 	var updateResp UpdateClusterNameResponse
-	if err := json.Unmarshal(resp.Body, &updateResp); err != nil {
+	if err := common.Unmarshal(resp.Body, &updateResp); err != nil {
 		return nil, fmt.Errorf("failed to parse update cluster name response: %w", err)
 	}
 

@@ -114,13 +114,9 @@ export function SidebarModulesSection({
         title: `${t('Console Audit')} / ${t('API Access Logs')}`,
         description: t('Login, security and access records'),
       },
-      midjourney: {
-        title: t('MjProxy'),
-        description: t('History of MjProxy-style image tasks.'),
-      },
       task: {
         title: t('Media Tasks'),
-        description: t('System task records'),
+        description: `${t('System task records')} / ${t('MjProxy')}`,
       },
     },
     personal: {
@@ -210,7 +206,9 @@ export function SidebarModulesSection({
               description: t('Custom sidebar section'),
             }
             const modules = Object.entries(sectionConfig).filter(
-              ([moduleKey]) => moduleKey !== 'enabled'
+              ([moduleKey]) =>
+                moduleKey !== 'enabled' &&
+                !(sectionKey === 'console' && moduleKey === 'midjourney')
             )
 
             return (
@@ -239,6 +237,9 @@ export function SidebarModulesSection({
 
                 <SettingsControlChildren className='grid gap-3 md:grid-cols-2'>
                   {modules.map(([moduleKey]) => {
+                    // Legacy drawing and task routes now share one Media Tasks page.
+                    const media =
+                      sectionKey === 'console' && moduleKey === 'task'
                     const moduleInfo = moduleMeta[sectionKey]?.[moduleKey] ?? {
                       title: toTitleCase(moduleKey),
                       description: t('Custom module'),
@@ -259,8 +260,19 @@ export function SidebarModulesSection({
                             </SettingsSwitchContent>
                             <FormControl>
                               <Switch
-                                checked={Boolean(field.value)}
-                                onCheckedChange={field.onChange}
+                                checked={Boolean(
+                                  field.value ||
+                                  (media &&
+                                    modulesBySection.console?.midjourney)
+                                )}
+                                onCheckedChange={(value) => {
+                                  field.onChange(value)
+                                  if (media) {
+                                    form.setValue('console.midjourney', value, {
+                                      shouldDirty: true,
+                                    })
+                                  }
+                                }}
                                 disabled={
                                   !modulesBySection[sectionKey]?.enabled
                                 }

@@ -53,6 +53,9 @@ type UserGroupAutoPromote struct {
 // UserGroupConfig defines a user membership / tier group completely decoupled
 // from channel/pricing groups.
 type UserGroupConfig struct {
+	WalletConcurrency     int                   `json:"wallet_concurrency,omitempty"`
+	RequestLimit          int                   `json:"request_limit,omitempty"`
+	RequestWindowMinutes  int                   `json:"request_window_minutes,omitempty"`
 	Description           string                `json:"description"`
 	DiscountRatio         float64               `json:"discount_ratio"`
 	TopupRatio            float64               `json:"topup_ratio"`
@@ -367,6 +370,9 @@ func ValidateUserGroupsJSON(jsonStr string, checkPricingGroupExists bool) (map[s
 
 // Copy nested values before normalization so callers retain ownership of the input.
 func (cfg *UserGroupConfig) normalizeMembership(name string) error {
+	if cfg.WalletConcurrency < 0 || cfg.RequestLimit < 0 || cfg.RequestWindowMinutes < 0 || cfg.RequestWindowMinutes > math.MaxInt64/60000000000 || (cfg.RequestLimit > 0 && cfg.RequestWindowMinutes == 0) {
+		return fmt.Errorf("invalid account limits for group %q", name)
+	}
 	if cfg.Badge != nil {
 		b := *cfg.Badge
 		b.Label = strings.TrimSpace(b.Label)

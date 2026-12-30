@@ -23,9 +23,12 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Checkbox } from '@/components/ui/checkbox'
 import { logout } from '@/features/auth/api'
+import { useStatus } from '@/hooks/use-status'
 import { clearAuthenticatedClientState } from '@/lib/auth-session'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 interface SignOutDialogProps {
   open: boolean
@@ -38,17 +41,44 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
   const queryClient = useQueryClient()
   const [isSigningOut, setIsSigningOut] = useState(false)
 
+  const session = useAuthStore((state) => state.auth.session)
+  const { status } = useStatus()
+  const [providerSID, setProviderSID] = useState<string>()
+  const slug = session?.login_method.startsWith('oauth:')
+    ? session.login_method.slice(6)
+    : ''
+  const canLogout = Boolean(
+    slug && status?.oidc_logout_providers?.includes(slug)
+  )
+  const includeProvider = Boolean(
+    canLogout && session && session.sid === providerSID
+  )
   const handleSignOut = async () => {
     setIsSigningOut(true)
     try {
-      const response = await logout()
+      const response = await logout(includeProvider ? slug : undefined)
       if (!response.success) {
         handleServerError(response, t('Failed to sign out session'))
         return
       }
 
       clearAuthenticatedClientState(queryClient)
-      toast.success(t('Signed out'))
+      if (includeProvider) {
+        const target = (
+          response.data as { provider_logout_url?: string } | undefined
+        )?.provider_logout_url
+        if (
+          target &&
+          URL.canParse(target) &&
+          new URL(target).protocol === 'https:'
+        ) {
+          window.location.replace(target)
+          return
+        }
+        toast.warning(
+          t('Signed out here. Provider sign-out could not be confirmed.')
+        )
+      } else toast.success(t('Signed out'))
       void navigate({ to: '/sign-in', replace: true })
     } catch (error: unknown) {
       handleServerError(error, t('Failed to sign out session'))
@@ -60,7 +90,10 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
   return (
     <ConfirmDialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        setProviderSID(undefined)
+        onOpenChange(next)
+      }}
       title={t('Sign out')}
       desc={t(
         'Are you sure you want to sign out? You will need to sign in again to access your account.'
@@ -69,6 +102,21 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
       handleConfirm={handleSignOut}
       isLoading={isSigningOut}
       className='sm:max-w-sm'
-    />
+    >
+      {canLogout && (
+        <label className='flex items-start gap-2 text-sm'>
+          <Checkbox
+            checked={includeProvider}
+            disabled={isSigningOut}
+            onCheckedChange={(value) =>
+              setProviderSID(value ? session?.sid : undefined)
+            }
+          />
+          {t(
+            'Also sign out of the identity provider. This can affect other apps.'
+          )}
+        </label>
+      )}
+    </ConfirmDialog>
   )
 }

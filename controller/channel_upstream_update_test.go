@@ -524,8 +524,8 @@ func TestCollectPendingUpstreamModelChangesFromModels_WithModelMapping(t *testin
 func TestCollectPendingUpstreamModelChangesFromModels_WithIgnoredRegexPatterns(t *testing.T) {
 	pendingAddModels, pendingRemoveModels := collectPendingUpstreamModelChangesFromModels(
 		[]string{"gpt-4o"},
-		[]string{"gpt-4o", "claude-3-5-sonnet", "sora-video", "gpt-4.1"},
-		[]string{"regex:^sora-.*$", "gpt-4.1"},
+		[]string{"gpt-4o", "claude-3-5-sonnet", "sora-video", "gpt-4.1", "gemini-next"},
+		[]string{"regex: ^sora-.*$", "gpt-4.1", "re:^gemini-", "re:("},
 		nil,
 	)
 
@@ -574,24 +574,29 @@ func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *
 	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{"Count": 2}))
 }
 
-func TestShouldSendUpstreamModelUpdateNotification(t *testing.T) {
-	channelUpstreamModelUpdateNotifyState.Lock()
-	channelUpstreamModelUpdateNotifyState.lastNotifiedAt = 0
-	channelUpstreamModelUpdateNotifyState.lastChangedChannels = 0
-	channelUpstreamModelUpdateNotifyState.lastFailedChannels = 0
-	channelUpstreamModelUpdateNotifyState.Unlock()
-
-	baseTime := int64(2000000)
-
-	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime, 6, 0))
-	require.False(t, shouldSendUpstreamModelUpdateNotification(baseTime+3600, 6, 0))
-	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+3600, 7, 0))
-	require.False(t, shouldSendUpstreamModelUpdateNotification(baseTime+7200, 7, 0))
-	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+8000, 0, 3))
-	require.False(t, shouldSendUpstreamModelUpdateNotification(baseTime+9000, 0, 3))
-	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+10000, 0, 4))
-	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+90000, 7, 0))
-	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+90001, 0, 0))
+func TestUpstreamModelNoticeDeduplication(t *testing.T) {
+	state := &channelUpstreamModelUpdateNotifyState
+	state.Lock()
+	original := state.sent
+	state.sent = map[modelChangeKey]int64{}
+	state.Unlock()
+	t.Cleanup(func() { state.Lock(); state.sent = original; state.Unlock() })
+	now := int64(100000)
+	changes := []modelChangeNotice{{10, "channel A", "paused", []string{"m1", "m2"}}}
+	require.Len(t, freshModelChanges(now, changes), 1)
+	assert.Empty(t, freshModelChanges(now+30, changes))
+	different := []modelChangeNotice{
+		{10, "channel A", "paused", []string{"m1", "m3"}},
+		{11, "channel B", "paused", []string{"m1"}},
+		{10, "channel A", "resumed", []string{"m1"}},
+	}
+	fresh := freshModelChanges(now+60, different)
+	require.Len(t, fresh, 3)
+	assert.Equal(t, []string{"m3"}, fresh[0].Models)
+	again := freshModelChanges(now+70, changes)
+	require.Len(t, again, 1)
+	assert.Equal(t, []string{"m1"}, again[0].Models)
+	assert.Len(t, freshModelChanges(now+90000, changes), 1)
 }
 
 func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testing.T) {
@@ -610,4 +615,143 @@ func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testin
 	require.Equal(t, http.StatusConflict, recorder.Code)
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A model update task is already running or queued")
+}
+
+func TestOpenCodeModelDiscovery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var gotMethod, gotPath, gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"deepseek-v4.1-flash"},{"id":"bge-m3"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	requestBody, err := common.Marshal(map[string]any{
+		"type":     constant.ChannelTypeOpenCode,
+		"base_url": upstream.URL,
+		"key":      "test-opencode-key",
+	})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(requestBody))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	FetchModels(c)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Success bool     `json:"success"`
+		Message string   `json:"message"`
+		Data    []string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success, response.Message)
+	assert.Equal(t, []string{"deepseek-v4.1-flash", "bge-m3"}, response.Data)
+	assert.Equal(t, http.MethodGet, gotMethod)
+	assert.Equal(t, "/v1/models", gotPath)
+	assert.Equal(t, "Bearer test-opencode-key", gotAuth)
+}
+
+func TestUpstreamMissingModelLifecycle(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.Channel{}, &model.Ability{})
+	oldDB, oldMain, oldLog := model.DB, common.MainDatabaseType(), common.LogDatabaseType()
+	model.DB = db
+	common.SetDatabaseTypes(dialect, dialect)
+	t.Cleanup(func() { model.DB = oldDB; common.SetDatabaseTypes(oldMain, oldLog) })
+	response := `{"data":[{"id":"online"}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(response))
+	}))
+	defer server.Close()
+	channel := newAdvancedCustomModelListChannel(server.URL, "sample", "/v1/models", nil)
+	channel.Models = "online,manual,alias,gone"
+	mapping := `{"alias":"remote"}`
+	channel.ModelMapping = &mapping
+	channel.Group = "default"
+	channel.Status = common.ChannelStatusEnabled
+	s := channel.GetOtherSettings()
+	s.UpstreamModelUpdateCheckEnabled = true
+	s.ModelDiscovery = dto.ModelDiscoveryPolicy{Action: "pause", Consecutive: 2, MaxMissingPercent: 60, Managed: []string{"online", "gone", "alias"}, Notify: new(false)}
+	channel.SetOtherSettings(s)
+	require.NoError(t, db.Create(channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
+	check := func(wantChanged bool) {
+		t.Helper()
+		changed, _, err := checkAndPersistChannelUpstreamModelUpdates(channel, &s, true, true)
+		require.NoError(t, err)
+		assert.Equal(t, wantChanged, changed)
+	}
+	check(false)
+	response = `{"data":[]}`
+	_, _, err := checkAndPersistChannelUpstreamModelUpdates(channel, &s, true, true)
+	require.Error(t, err)
+	assert.Empty(t, s.ModelDiscovery.Paused)
+	response = `{"data":[{"id":"online"}]}`
+	check(true)
+	assert.Equal(t, []string{"gone"}, s.ModelDiscovery.Paused)
+	assert.Equal(t, []string{"online", "manual", "alias"}, channel.RoutableModels())
+	var count int64
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", channel.Id, "gone").Count(&count).Error)
+	assert.Zero(t, count)
+	response = `{"data":[{"id":"online"},{"id":"gone"}]}`
+	check(true)
+	assert.Empty(t, s.ModelDiscovery.Paused)
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", channel.Id, "gone").Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	s.ModelDiscovery.Action = "remove"
+	s.ModelDiscovery.Consecutive = 1
+	response = `{"data":[{"id":"new"}]}`
+	check(false)
+	assert.Equal(t, "online,manual,alias,gone", channel.Models)
+	response = `{"data":[{"id":"online"}]}`
+	check(true)
+	assert.Equal(t, "online,manual,alias", channel.Models)
+	assert.NotContains(t, s.ModelDiscovery.Managed, "gone")
+	// Manual checks can detect a new model early but must not apply it.
+	s.ModelDiscovery.IntervalMinutes = 60
+	s.UpstreamModelUpdateAutoSyncEnabled = true
+	channel.SetOtherSettings(s)
+	require.NoError(t, db.Model(channel).Update("settings", channel.OtherSettings).Error)
+	response = `{"data":[{"id":"online"},{"id":"manual"},{"id":"new"}]}`
+	summary, err := runChannelUpstreamModelUpdateTaskOnce(t.Context(), false, true, nil)
+	require.NoError(t, err)
+	assert.Zero(t, summary.CheckedChannels)
+	summary, err = runChannelUpstreamModelUpdateTaskOnce(t.Context(), true, false, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.CheckedChannels)
+	assert.Equal(t, 1, summary.DetectedAddModels)
+	assert.Zero(t, summary.AutoAddedModels)
+	require.NoError(t, db.First(channel, channel.Id).Error)
+	assert.Equal(t, "online,manual,alias", channel.Models)
+	s = channel.GetOtherSettings()
+	require.Equal(t, []string{"new"}, s.UpstreamModelUpdateLastDetectedModels)
+	s.UpstreamModelUpdateLastCheckTime = 0
+	channel.SetOtherSettings(s)
+	require.NoError(t, db.Model(channel).Update("settings", channel.OtherSettings).Error)
+	response = `{"data":[{"id":"online"},{"id":"manual"}]}`
+	summary, err = runChannelUpstreamModelUpdateTaskOnce(t.Context(), false, true, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.CheckedChannels)
+	assert.Zero(t, summary.FailedChannels)
+	require.NoError(t, db.First(channel, channel.Id).Error)
+	s = channel.GetOtherSettings()
+	assert.Empty(t, s.UpstreamModelUpdateLastDetectedModels)
+	// A stale poll must not put back a channel an operator just disabled.
+	require.NoError(t, db.Model(channel).Where("id = ?", channel.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	channel.Status = common.ChannelStatusEnabled
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", channel.Id).Update("enabled", false).Error)
+	s.UpstreamModelUpdateAutoSyncEnabled = true
+	response = `{"data":[{"id":"online"},{"id":"new"}]}`
+	_, _, err = checkAndPersistChannelUpstreamModelUpdates(channel, &s, true, true)
+	require.ErrorContains(t, err, "Channel changed during model discovery")
+	require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Count(&count).Error)
+	assert.Zero(t, count)
+	var current model.Channel
+	require.NoError(t, db.First(&current, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, current.Status)
+	assert.Equal(t, "online,manual,alias", current.Models)
 }

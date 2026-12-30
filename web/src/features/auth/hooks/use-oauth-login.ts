@@ -49,14 +49,12 @@ export function useOAuthLogin(
   const githubTimeoutRef = useRef<NodeJS.Timeout | null>(null)
 
   useEffect(() => {
-    setGithubButtonText(t('Continue with GitHub'))
-
     return () => {
       if (githubTimeoutRef.current) {
         clearTimeout(githubTimeoutRef.current)
       }
     }
-  }, [t])
+  }, [])
 
   const resetSession = async () => {
     const response = await logout()
@@ -101,7 +99,7 @@ export function useOAuthLogin(
         clearTimeout(githubTimeoutRef.current)
       }
       setIsLoading(false)
-      setGithubButtonText(t('Continue with GitHub'))
+      setGithubButtonText('')
       setGithubButtonDisabled(false)
     }
   }
@@ -126,7 +124,7 @@ export function useOAuthLogin(
     }
   }
 
-  const handleOIDCLogin = async () => {
+  const handleOIDCLogin = async (switchAccount = false) => {
     if (!status?.oidc_authorization_endpoint || !status?.oidc_client_id) return
 
     setIsLoading(true)
@@ -140,7 +138,11 @@ export function useOAuthLogin(
         status.oidc_client_id,
         state
       )
-      window.open(url, '_self')
+      const target = new URL(url)
+      if (switchAccount && status.oidc_switch_providers?.includes('oidc')) {
+        target.searchParams.set('prompt', 'select_account')
+      }
+      window.open(target.toString(), '_self')
     } catch (error) {
       handleServerError(
         AuthOperationError.from(error, t('Failed to start OIDC login'))
@@ -195,7 +197,10 @@ export function useOAuthLogin(
     }
   }
 
-  const handleCustomOAuthLogin = async (provider: CustomOAuthProviderInfo) => {
+  const handleCustomOAuthLogin = async (
+    provider: CustomOAuthProviderInfo,
+    switchAccount = false
+  ) => {
     if (!provider.authorization_endpoint || !provider.client_id) return
 
     setIsLoading(true)
@@ -210,6 +215,12 @@ export function useOAuthLogin(
       url.searchParams.set('redirect_uri', redirectUri)
       url.searchParams.set('response_type', 'code')
       url.searchParams.set('state', state)
+      if (
+        switchAccount &&
+        status?.oidc_switch_providers?.includes(provider.slug)
+      ) {
+        url.searchParams.set('prompt', 'select_account')
+      }
       if (provider.scopes) {
         url.searchParams.set('scope', provider.scopes)
       }
@@ -229,7 +240,7 @@ export function useOAuthLogin(
 
   return {
     isLoading,
-    githubButtonText,
+    githubButtonText: githubButtonText || t('Continue with GitHub'),
     githubButtonDisabled,
     handleGitHubLogin,
     handleDiscordLogin,

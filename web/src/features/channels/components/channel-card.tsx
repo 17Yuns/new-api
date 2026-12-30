@@ -92,8 +92,14 @@ function ChannelCardComponent({
         className='flex min-w-0 flex-col gap-3'
       >
         {/* Row 1: selection + type, with status badge + actions menu */}
-        <div className='flex items-center justify-between gap-2'>
-          <div className='flex min-w-0 flex-1 items-center gap-2'>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <div
+            className={
+              isTagRow
+                ? 'flex min-w-0 items-center [&_[data-slot=status-badge]]:ml-0'
+                : 'flex min-w-0 flex-1 items-center gap-2'
+            }
+          >
             {reorderCell}
             {!isTagRow && selectCell && (
               <span className='shrink-0'>{selectCell}</span>

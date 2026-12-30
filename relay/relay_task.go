@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +33,63 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// structuredTaskUpstreamError projects only fields the native presenter may
+// see. Free-form upstream text must never enter a TaskError or its logs.
+func structuredTaskUpstreamError(resp *http.Response) *dto.TaskUpstreamError {
+	if resp == nil {
+		return nil
+	}
+	upstream := &dto.TaskUpstreamError{Status: resp.StatusCode}
+	if values := resp.Header.Values("Retry-After"); len(values) == 1 {
+		value := strings.Trim(values[0], " \t")
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+			upstream.RetryAfter = strconv.FormatUint(seconds, 10)
+		} else if date, err := http.ParseTime(value); err == nil {
+			upstream.RetryAfter = date.UTC().Format(http.TimeFormat)
+		}
+	}
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
+		return upstream
+	}
+	if resp.Body == nil {
+		return upstream
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, jsplugin.MaxRejectedBodyBytes+1))
+	if err != nil || len(body) > jsplugin.MaxRejectedBodyBytes {
+		return upstream
+	}
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(body, &fields) != nil {
+		return upstream
+	}
+	raw, present := fields["code"]
+	if !present {
+		var nested map[string]json.RawMessage
+		if common.Unmarshal(fields["error"], &nested) != nil {
+			return upstream
+		}
+		raw = nested["code"]
+	}
+	// An arbitrary identifier can itself be a credential. Only accept
+	// signed 32-bit integers and a fixed vocabulary of public error names.
+	if code, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 32); err == nil {
+		upstream.Code = int32(code)
+	} else {
+		var name string
+		if common.Unmarshal(raw, &name) == nil {
+			switch name {
+			case "invalid_request_error", "invalid_parameter", "invalid_value", "content_policy_violation":
+				upstream.Code = name
+			}
+		}
+	}
+	return upstream
+}
+
 type TaskSubmitResult struct {
+	DirectVideo    *service.InlineVideo
+	VideoJob       *service.GatewayVideoJob
 	UpstreamTaskID string
 	TaskData       []byte
 	ClientResponse any
@@ -102,21 +159,18 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 	info.LockedChannel = ch
 
-	if originTask.ChannelId != info.ChannelId {
-		key, _, newAPIError := ch.GetNextEnabledKey()
-		if newAPIError != nil {
-			return service.TaskErrorWrapper(newAPIError, "channel_no_available_key", newAPIError.StatusCode, common.UpstreamAddresses(c)...)
+	// Task metadata is normally initialized by RelayTaskSubmit, after this
+	// lookup. A remix can reach us without any prior channel selection.
+	if common.GetContextKeyInt(c, constant.ContextKeyChannelId) != ch.Id ||
+		common.GetContextKeyString(c, constant.ContextKeyChannelKey) == "" {
+		if setupErr := middleware.SetupContextForSelectedChannel(c, ch, info.OriginModelName); setupErr != nil {
+			return service.TaskErrorWrapperLocal(setupErr, "setup_locked_channel_failed", setupErr.StatusCode)
 		}
-		common.SetContextKey(c, constant.ContextKeyChannelKey, key)
-		common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
-		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, ch.GetBaseURL())
-		common.SetContextKey(c, constant.ContextKeyChannelId, originTask.ChannelId)
-
-		info.ChannelBaseUrl = ch.GetBaseURL()
-		info.ChannelId = originTask.ChannelId
-		info.ChannelType = ch.Type
-		info.ApiKey = key
 	}
+	info.InitChannelMeta(c)
+	// The client-facing ID has already been checked against the task owner.
+	// Only the provider's ID belongs in the outbound request.
+	info.OriginTaskID = originTask.GetUpstreamTaskID()
 
 	// 提取 remix 参数（时长、分辨率 → OtherRatios）
 	if info.Action == constant.TaskActionRemix {
@@ -218,6 +272,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	platform := constant.TaskPlatform(c.GetString("platform"))
 	if platform == "" {
 		platform = GetTaskPlatform(c)
+	}
+	if info.ChannelType == constant.ChannelTypeVLLM && info.ChannelSetting.VideoDelivery != nil &&
+		(c.Request.URL.Path == "/v1/videos" || c.Request.URL.Path == "/v1/video/generations") {
+		platform = "sora"
 	}
 	platform, adaptor := getTaskAdaptorForRequest(c, platform)
 	if adaptor == nil {
@@ -382,6 +440,53 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, requestplugin.TaskError(apiErr)
 	}
 
+	// Only the two host video submission endpoints opt into inline media.
+	// Native task routes and other protocols keep their plugin's response.
+	video := info.ChannelSetting.VideoDelivery
+	path := c.Request.URL.Path
+	if video != nil && (path == "/v1/videos" || path == "/v1/video/generations") {
+		if err := video.Validate(); err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "video_settings_invalid", http.StatusBadRequest)
+		}
+		preparer, ok := adaptor.(interface {
+			PrepareSubmission(*gin.Context, *relaycommon.RelayInfo, io.Reader) (*http.Request, error)
+		})
+		if !ok {
+			return nil, service.TaskErrorWrapperLocal(errors.New("unsupported video adaptor"), "video_submit_failed", http.StatusBadRequest)
+		}
+		req, err := preparer.PrepareSubmission(c, info, requestBody)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(errors.New("failed to prepare video"), "video_submit_failed", http.StatusInternalServerError)
+		}
+		job, apiErr := service.NewGatewayVideoJob(c, info, req)
+		if apiErr != nil {
+			return nil, service.TaskErrorFromAPIError(apiErr)
+		}
+		result := &TaskSubmitResult{Platform: platform, Quota: info.PriceData.Quota}
+		if video.Mode == "gateway" {
+			result.VideoJob = job
+			return result, nil
+		}
+		defer job.Close()
+		output, err := job.Generate()
+		if err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+			failure := service.TaskErrorWrapperLocal(err, "video_generation_failed", status)
+			failure.NoRetry = true
+			return nil, failure
+		}
+		result.Immediate = &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: taskcommon.ProgressComplete}
+		result.DirectVideo = output
+		return result, nil
+	}
+	release, capacityErr := service.AcquireRelayCapacity(c, info)
+	if capacityErr != nil {
+		return nil, service.TaskErrorFromAPIError(capacityErr)
+	}
+	defer release()
 	// 9. 发送请求
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
@@ -394,8 +499,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if resp.StatusCode/100 != 2 {
+		pinned, _ := common.GetContextKeyType[jsplugin.PinnedRoute](c, jsplugin.ContextKeyPinnedRoute)
+		if pinned.Route.Type == jsplugin.RouteTypeSubmit && pinned.Route.UpstreamError == jsplugin.RouteUpstreamErrorStructured {
+			return nil, &dto.TaskError{
+				Code: "fail_to_fetch_task", StatusCode: resp.StatusCode,
+				Error:    fmt.Errorf("task submission returned HTTP %d", resp.StatusCode),
+				Upstream: structuredTaskUpstreamError(resp),
+			}
+		}
 		responseBody, _ := io.ReadAll(resp.Body)
-		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
+		return nil, service.TaskErrorWrapper(errors.New(string(responseBody)), "fail_to_fetch_task", resp.StatusCode, common.UpstreamAddresses(c)...)
 	}
 
 	// 10. Parse only. The controller presents the response after the durable
@@ -483,7 +596,7 @@ var fetchRespBuilders = map[int]func(c *gin.Context) (respBody []byte, taskResp 
 func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *dto.TaskError) {
 	respBuilder, ok := fetchRespBuilders[relayMode]
 	if !ok {
-		taskResp = service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
+		return service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
 	}
 
 	respBody, taskErr := respBuilder(c)
@@ -522,12 +635,21 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
 
-	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
-		respBody = realtimeResp
+	if originTask.PrivateData.Video != nil && isOpenAIVideoAPI {
+		respBody, err = common.Marshal(originTask.ToOpenAIVideo())
+		if err != nil {
+			taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
+		}
 		return
 	}
 
+	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
+	if originTask.PrivateData.Video == nil {
+		if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
+			respBody = realtimeResp
+			return
+		}
+	}
 	// OpenAI Video API 格式: 走各 adaptor 的 ConvertToOpenAIVideo
 	if isOpenAIVideoAPI {
 		adaptor := GetTaskAdaptor(originTask.Platform)
@@ -697,28 +819,33 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 }
 
 func TaskModel2Dto(task *model.Task) *dto.TaskDto {
+	var expiresAt int64
+	if task.PrivateData.Video != nil {
+		expiresAt = task.PrivateData.Video.ExpiresAt
+	}
 	return &dto.TaskDto{
-		ID:         task.ID,
-		CreatedAt:  task.CreatedAt,
-		UpdatedAt:  task.UpdatedAt,
-		TaskID:     task.TaskID,
-		Platform:   string(task.Platform),
-		UserId:     task.UserId,
-		Group:      task.Group,
-		ChannelId:  task.ChannelId,
-		Quota:      task.Quota,
-		Action:     constant.NormalizeTaskAction(task.Action),
-		MediaType:  task.EffectiveMediaType(),
-		Sync:       task.PrivateData.Sync || task.PrivateData.ResultDiscarded,
-		Status:     string(task.Status),
-		FailReason: task.PublicFailReason(),
-		ResultURL:  task.GetResultURL(),
-		SubmitTime: task.SubmitTime,
-		StartTime:  task.StartTime,
-		FinishTime: task.FinishTime,
-		Progress:   task.Progress,
-		Properties: task.Properties,
-		Username:   task.Username,
-		Data:       task.PublicData(),
+		VideoExpiresAt: expiresAt,
+		ID:             task.ID,
+		CreatedAt:      task.CreatedAt,
+		UpdatedAt:      task.UpdatedAt,
+		TaskID:         task.TaskID,
+		Platform:       string(task.Platform),
+		UserId:         task.UserId,
+		Group:          task.Group,
+		ChannelId:      task.ChannelId,
+		Quota:          task.Quota,
+		Action:         constant.NormalizeTaskAction(task.Action),
+		MediaType:      task.EffectiveMediaType(),
+		Sync:           task.PrivateData.Sync || task.PrivateData.ResultDiscarded,
+		Status:         string(task.Status),
+		FailReason:     task.PublicFailReason(),
+		ResultURL:      task.GetResultURL(),
+		SubmitTime:     task.SubmitTime,
+		StartTime:      task.StartTime,
+		FinishTime:     task.FinishTime,
+		Progress:       task.Progress,
+		Properties:     task.Properties,
+		Username:       task.Username,
+		Data:           task.PublicData(),
 	}
 }

@@ -1,8 +1,9 @@
 package setting
 
 import (
-	"fmt"
+	"errors"
 	"math"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -36,12 +37,39 @@ func ModelRequestRateLimitGroup2JSONString() string {
 	return string(jsonBytes)
 }
 
-func UpdateModelRequestRateLimitGroupByJSONString(jsonStr string) error {
-	ModelRequestRateLimitMutex.RLock()
-	defer ModelRequestRateLimitMutex.RUnlock()
+// Decode variable-length arrays first. Decoding into [2]int directly would
+// accept truncated or padded records and null values as zero.
+func parseModelRequestRateLimitGroups(value string) (map[string][2]int, error) {
+	var entries map[string][]*int
+	if err := common.UnmarshalJsonStr(value, &entries); err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		return nil, errors.New("expected a pricing group limit map")
+	}
+	groups := make(map[string][2]int, len(entries))
+	for group, pair := range entries {
+		if group == "" || group != strings.TrimSpace(group) || len(pair) != 2 || pair[0] == nil || pair[1] == nil {
+			return nil, errors.New("expected a group name and two request limits")
+		}
+		total, success := *pair[0], *pair[1]
+		if total < 0 || success < 1 || int64(total) > maxModelRequestRateLimitCount || int64(success) > maxModelRequestRateLimitCount {
+			return nil, errors.New("pricing group limits out of range")
+		}
+		groups[group] = [2]int{total, success}
+	}
+	return groups, nil
+}
 
-	ModelRequestRateLimitGroup = make(map[string][2]int)
-	return common.Unmarshal([]byte(jsonStr), &ModelRequestRateLimitGroup)
+func UpdateModelRequestRateLimitGroupByJSONString(jsonStr string) error {
+	groups, err := parseModelRequestRateLimitGroups(jsonStr)
+	if err != nil {
+		return err
+	}
+	ModelRequestRateLimitMutex.Lock()
+	ModelRequestRateLimitGroup = groups
+	ModelRequestRateLimitMutex.Unlock()
+	return nil
 }
 
 func GetGroupRateLimit(group string) (totalCount, successCount int, found bool) {
@@ -60,19 +88,6 @@ func GetGroupRateLimit(group string) (totalCount, successCount int, found bool) 
 }
 
 func CheckModelRequestRateLimitGroup(jsonStr string) error {
-	checkModelRequestRateLimitGroup := make(map[string][2]int)
-	err := common.Unmarshal([]byte(jsonStr), &checkModelRequestRateLimitGroup)
-	if err != nil {
-		return err
-	}
-	for group, limits := range checkModelRequestRateLimitGroup {
-		if limits[0] < 0 || limits[1] < 1 {
-			return fmt.Errorf("group %s has negative rate limit values: [%d, %d]", group, limits[0], limits[1])
-		}
-		if int64(limits[0]) > maxModelRequestRateLimitCount || int64(limits[1]) > maxModelRequestRateLimitCount {
-			return fmt.Errorf("group %s [%d, %d] exceeds max rate limit %d", group, limits[0], limits[1], maxModelRequestRateLimitCount)
-		}
-	}
-
-	return nil
+	_, err := parseModelRequestRateLimitGroups(jsonStr)
+	return err
 }

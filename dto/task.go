@@ -6,13 +6,14 @@ import (
 
 type TaskError struct {
 	// NoRetry prevents duplicate upstream work after a response has been accepted.
-	NoRetry    bool   `json:"-"`
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Data       any    `json:"data"`
-	StatusCode int    `json:"-"`
-	LocalError bool   `json:"-"`
-	Error      error  `json:"-"`
+	NoRetry    bool               `json:"-"`
+	Code       string             `json:"code"`
+	Message    string             `json:"message"`
+	Data       any                `json:"data"`
+	StatusCode int                `json:"-"`
+	LocalError bool               `json:"-"`
+	Error      error              `json:"-"`
+	Upstream   *TaskUpstreamError `json:"-"`
 }
 
 type TaskData interface {
@@ -32,6 +33,7 @@ func (t *TaskResponse[T]) IsSuccess() bool {
 }
 
 type TaskDto struct {
+	VideoExpiresAt       int64  `json:"video_expires_at,omitempty"`
 	ID                   int64  `json:"id"`
 	CreatedAt            int64  `json:"created_at"`
 	UpdatedAt            int64  `json:"updated_at"`

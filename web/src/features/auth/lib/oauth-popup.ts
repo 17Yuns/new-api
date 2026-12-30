@@ -61,11 +61,15 @@ export function openOAuthPopup(
     let state = ''
     let received = false
     let finished = false
+    let channel: BroadcastChannel | undefined
+    let viaChannel = false
     let stopCloseWatcher: () => void = () => undefined
 
     const cleanup = () => {
       window.removeEventListener('message', onMessage)
       options.signal.removeEventListener('abort', onAbort)
+      channel?.removeEventListener('message', onMessage)
+      channel?.close()
       stopCloseWatcher()
       clearTimeout(deadline)
     }
@@ -82,28 +86,33 @@ export function openOAuthPopup(
     const finish: OAuthPopupExchange['finish'] = (result) => {
       if (finished) return
       finished = true
-      cleanup()
-      if (!popup.closed) {
-        popup.postMessage(
-          {
-            type: OAUTH_POPUP_RESULT_MESSAGE,
-            intent: options.intent,
-            provider: options.provider,
-            state,
-            ...result,
-          },
-          window.location.origin
-        )
-        popup.close()
+      const response = {
+        type: OAUTH_POPUP_RESULT_MESSAGE,
+        intent: options.intent,
+        provider: options.provider,
+        state,
+        success: result.success,
+        message: result.message,
+      }
+      try {
+        if (viaChannel) {
+          channel?.postMessage(response)
+        } else if (!popup.closed) {
+          popup.postMessage(response, window.location.origin)
+          popup.close()
+        }
+      } finally {
+        cleanup()
       }
     }
     const onMessage = (event: MessageEvent<unknown>) => {
+      const broadcast = channel !== undefined && event.currentTarget === channel
       if (
         received ||
         finished ||
         !state ||
         event.origin !== window.location.origin ||
-        event.source !== popup
+        (!broadcast && event.source !== popup)
       ) {
         return
       }
@@ -125,6 +134,7 @@ export function openOAuthPopup(
       ) {
         return
       }
+      viaChannel = broadcast
       received = true
       stopCloseWatcher()
       clearTimeout(deadline)
@@ -169,16 +179,31 @@ export function openOAuthPopup(
       .then((authorization) => {
         if (finished || popup.closed) return
         state = authorization.state
+        try {
+          const random = window.crypto.getRandomValues(new Uint8Array(16))
+          const nonce = Array.from(random, (byte) =>
+            byte.toString(16).padStart(2, '0')
+          ).join('')
+          channel = new window.BroadcastChannel(`oauth-popup:${nonce}`)
+          channel.addEventListener('message', onMessage)
+        } catch {
+          // Older browsers and restricted storage contexts use postMessage.
+          channel = undefined
+        }
         if (
           !markOAuthPopup(
             getOAuthSessionStorage(popup),
             options.provider,
             state,
-            options.intent
+            options.intent,
+            channel?.name
           )
         ) {
           throw new AuthOperationError('OAuth popup storage is unavailable.')
         }
+        // Once a COOP provider loads, popup.closed may become true while
+        // authorization is still in progress. Abort and timeout remain active.
+        if (channel) stopCloseWatcher()
         popup.location.replace(authorization.url)
       })
       .catch(fail)

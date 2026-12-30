@@ -3,77 +3,33 @@ package controller
 import (
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v81"
 )
 
-type SubscriptionStripePayRequest struct {
-	PlanId int `json:"plan_id"`
-}
-
 func SubscriptionRequestStripePay(c *gin.Context) {
-	if !requirePaymentCompliance(c) {
+	quote, ok := confirmedSubscriptionQuote(c, model.PaymentProviderStripe)
+	if !ok {
 		return
 	}
-
-	var req SubscriptionStripePayRequest
-	if err := c.ShouldBindJSON(&req); err != nil || req.PlanId <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-
-	plan, err := model.GetSubscriptionPlanById(req.PlanId)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if !plan.Enabled {
-		common.ApiErrorT(c, "Subscription plan is not enabled")
-		return
-	}
-	if plan.StripePriceId == "" {
-		common.ApiErrorT(c, "StripePriceId is not configured for this plan")
-		return
-	}
-	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
-		common.ApiErrorT(c, "Stripe is not configured or key is invalid")
-		return
-	}
-	if setting.StripeWebhookSecret == "" {
-		common.ApiErrorT(c, "Stripe webhook is not configured")
-		return
-	}
-
-	userId := c.GetInt("id")
+	userId := quote.UserID
 	user, err := model.GetUserById(userId, false)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if user == nil {
+	if err != nil || user == nil {
 		common.ApiErrorT(c, "User does not exist")
 		return
 	}
-
-	if plan.MaxPurchasePerUser > 0 {
-		count, err := model.CountUserSubscriptionsByPlan(userId, plan.Id)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		if count >= int64(plan.MaxPurchasePerUser) {
-			common.ApiErrorT(c, "Purchase limit for this plan has been reached")
-			return
-		}
+	plan := &quote.Plan
+	mode := stripe.CheckoutSessionModePayment
+	if quote.Recurring {
+		mode = stripe.CheckoutSessionModeSubscription
 	}
-
 	params := &stripe.CheckoutSessionParams{
+		Currency:   stripe.String(strings.ToLower(quote.Currency)),
+		Metadata:   map[string]string{"subscription_price": quote.Product},
 		SuccessURL: stripe.String(paymentReturnPath("/wallet")),
 		CancelURL:  stripe.String(paymentReturnPath("/wallet")),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
@@ -82,8 +38,9 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 				Quantity: stripe.Int64(1),
 			},
 		},
-		Mode: stripe.String(string(stripe.CheckoutSessionModeSubscription)),
+		Mode: stripe.String(string(mode)),
 	}
+	params.Context = c.Request.Context()
 	checkout, err := createStripeCheckoutSession(params, user.StripeCustomer, user.Email)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create subscription payment link user_id=%d plan_id=%d error=%q", userId, plan.Id, err.Error()))
@@ -91,21 +48,19 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		return
 	}
 
-	order := &model.SubscriptionOrder{
-		UserId:          userId,
-		PlanId:          plan.Id,
-		Money:           plan.PriceAmount,
-		TradeNo:         stripeTradeNo(checkout.ID),
-		PaymentMethod:   model.PaymentMethodStripe,
-		PaymentProvider: model.PaymentProviderStripe,
-		CreateTime:      time.Now().Unix(),
-		Status:          common.TopUpStatusPending,
+	if checkout.Status != stripe.CheckoutSessionStatusOpen || checkout.Mode != mode ||
+		checkout.AmountTotal != quote.Minor || !strings.EqualFold(string(checkout.Currency), quote.Currency) {
+		err = common.NewMessage("Cannot verify the subscription product or price")
+	} else {
+		err = quote.CreateOrder(stripeTradeNo(checkout.ID))
 	}
-	if err := order.Insert(); err != nil {
-		paymentError(c, common.NewMessage("Failed to create order"))
+	if err != nil {
+		if expireErr := expireStripeCheckout(c.Request.Context(), checkout); expireErr != nil {
+			logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create subscription payment link user_id=%d plan_id=%d error=%q", userId, plan.Id, expireErr.Error()))
+		}
+		common.ApiError(c, err)
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
 		"data": gin.H{

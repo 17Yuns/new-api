@@ -154,10 +154,16 @@ export function getTextContent(content: string | ContentPart[]): string {
  */
 export function formatMessageForAPI(message: Message): ChatCompletionMessage {
   const currentVersion = getCurrentVersion(message)
-  return {
-    role: message.from,
-    content: currentVersion.content,
+  let content = currentVersion.content
+  if (message.from === MESSAGE_ROLES.ASSISTANT) {
+    // Image generators embed output in Markdown. Replaying the encoded
+    // bytes as plain text pollutes the next turn, even on a text-only model.
+    content = content.replaceAll(
+      /!\[[^\]\r\n]*\]\(\s*data:image\/[\w.+-]+;base64,[a-z0-9+/=\r\n]+\s*\)/gi,
+      '[image]'
+    )
   }
+  return { role: message.from, content }
 }
 
 /**

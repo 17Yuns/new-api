@@ -45,6 +45,7 @@ import {
   useDataTableViewMode,
   useDebouncedColumnFilter,
 } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -60,7 +61,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
-import { createServerError } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerErrorMessage,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getApiKeys, searchApiKeys } from '../api'
@@ -69,8 +73,9 @@ import {
   API_KEY_STATUS_OPTIONS,
   API_KEY_STATUSES,
   ERROR_MESSAGES,
+  INLINE_KEY_QUERY_OPTIONS,
 } from '../constants'
-import type { ApiKey } from '../types'
+import { apiKeySchema, type ApiKey } from '../types'
 import { ApiKeyQuotaCell } from './api-key-quota-cell'
 import { ApiKeyActivityCell } from './api-key-timestamp-cell'
 import {
@@ -78,7 +83,7 @@ import {
   ModelLimitsCell,
   IpRestrictionsCell,
 } from './api-keys-cells'
-import { useApiKeysColumns } from './api-keys-columns'
+import { getApiKeyDisplayStatus, useApiKeysColumns } from './api-keys-columns'
 import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -91,14 +96,15 @@ const API_KEYS_MOBILE_SKELETON_IDS = Array.from(
   (_, index) => `api-key-mobile-skeleton-${index + 1}`
 )
 
-function isDisabledApiKeyRow(apiKey: ApiKey) {
-  return apiKey.status !== API_KEY_STATUS.ENABLED
+function isDisabledApiKeyRow(apiKey: ApiKey, now: number) {
+  return getApiKeyDisplayStatus(apiKey, now) !== API_KEY_STATUS.ENABLED
 }
 
 function ApiKeyDesktopCard(props: { row: Row<ApiKey>; now: number }) {
   const { t } = useTranslation()
   const apiKey = props.row.original
-  const statusConfig = API_KEY_STATUSES[apiKey.status]
+  const statusConfig =
+    API_KEY_STATUSES[getApiKeyDisplayStatus(apiKey, props.now)]
   const groupCell = props.row
     .getAllCells()
     .find((cell) => cell.column.id === 'group')
@@ -110,7 +116,7 @@ function ApiKeyDesktopCard(props: { row: Row<ApiKey>; now: number }) {
     <div
       className={cn(
         'bg-card border-border flex h-full min-w-0 flex-col justify-between gap-3 rounded-xl border p-4 transition-colors hover:border-foreground/20',
-        isDisabledApiKeyRow(apiKey) && DISABLED_ROW_MOBILE
+        isDisabledApiKeyRow(apiKey, props.now) && DISABLED_ROW_MOBILE
       )}
     >
       <div className='space-y-3'>
@@ -241,7 +247,8 @@ function ApiKeysMobileList({
     <div className='min-w-0 space-y-3'>
       {rows.map((row) => {
         const apiKey = row.original
-        const statusConfig = API_KEY_STATUSES[apiKey.status]
+        const statusConfig =
+          API_KEY_STATUSES[getApiKeyDisplayStatus(apiKey, now)]
         const groupCell = row
           .getAllCells()
           .find((cell) => cell.column.id === 'group')
@@ -254,7 +261,7 @@ function ApiKeysMobileList({
             key={row.id}
             className={cn(
               'border-border/60 bg-card min-w-0 space-y-2 rounded-xl border p-3.5 text-xs leading-4',
-              isDisabledApiKeyRow(apiKey) && DISABLED_ROW_MOBILE
+              isDisabledApiKeyRow(apiKey, now) && DISABLED_ROW_MOBILE
             )}
           >
             <div className='flex items-start justify-between gap-3'>
@@ -367,17 +374,27 @@ export function ApiKeysTable() {
     columnId: '_tokenSearch',
     onColumnFiltersChange,
   })
-  const shouldSearch = Boolean(globalFilter?.trim() || tokenFilter.trim())
+  const selectedStatus = columnFilters.find(
+    (filter) => filter.id === 'status'
+  )?.value
+  const status = Array.isArray(selectedStatus)
+    ? (selectedStatus[0] as string | undefined)
+    : undefined
+  const shouldSearch = Boolean(
+    globalFilter?.trim() || tokenFilter.trim() || status
+  )
 
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
+    ...INLINE_KEY_QUERY_OPTIONS,
     queryKey: [
       'keys',
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
       tokenFilter,
+      status,
       refreshTrigger,
     ],
     queryFn: async () => {
@@ -385,6 +402,7 @@ export function ApiKeysTable() {
         ? await searchApiKeys({
             keyword: globalFilter,
             token: tokenFilter,
+            status,
             p: pagination.pageIndex + 1,
             size: pagination.pageSize,
           })
@@ -404,20 +422,29 @@ export function ApiKeysTable() {
         )
       }
 
-      return {
-        items: result.data?.items || [],
-        total: result.data?.total || 0,
+      const items = apiKeySchema.array().safeParse(result.data?.items)
+      const total = result.data?.total
+      if (
+        !items.success ||
+        typeof total !== 'number' ||
+        !Number.isSafeInteger(total) ||
+        total < 0
+      ) {
+        throw new Error(t(ERROR_MESSAGES.UNEXPECTED))
       }
+      return { items: items.data, total }
     },
     placeholderData: (previousData) => previousData,
   })
 
+  const errorTitle = t(
+    shouldSearch ? ERROR_MESSAGES.SEARCH_FAILED : ERROR_MESSAGES.LOAD_FAILED
+  )
+  const detail = error?.cause ? getServerErrorMessage(error.cause, '') : ''
   const apiKeys = data?.items || []
   const totalCount = data?.total || 0
   const activeKeyCount = apiKeys.filter(
-    (item) =>
-      item.status === API_KEY_STATUS.ENABLED &&
-      (item.expired_time === -1 || item.expired_time * 1000 > now)
+    (item) => !isDisabledApiKeyRow(item, now)
   ).length
   const inactiveKeyCount = apiKeys.length - activeKeyCount
   const activeRate =
@@ -497,8 +524,8 @@ export function ApiKeysTable() {
     onGlobalFilterChange,
     onColumnFiltersChange,
     manualPagination: true,
-    totalCount: data?.total || 0,
-    ensurePageInRange,
+    totalCount,
+    ensurePageInRange: data && !isError ? ensurePageInRange : undefined,
   })
 
   const columnVisibility = table.getState().columnVisibility
@@ -520,69 +547,74 @@ export function ApiKeysTable() {
 
   return (
     <div className='space-y-4'>
-      <div className='grid gap-3 sm:grid-cols-3'>
-        {summaryCards.map((card) => {
-          const Icon = card.icon
-          return (
-            <div
-              key={card.key}
-              className={cn(
-                'flex min-w-0 items-start justify-between gap-3 rounded-xl border px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors',
-                card.cardClass
-              )}
-            >
-              <div className='min-w-0 flex-1'>
-                <span
-                  className={cn(
-                    'flex items-center gap-1.5 truncate text-xs font-medium',
-                    card.titleClass
-                  )}
-                >
+      {!isError && (
+        <div className='grid gap-3 sm:grid-cols-3'>
+          {summaryCards.map((card) => {
+            const Icon = card.icon
+            return (
+              <div
+                key={card.key}
+                className={cn(
+                  'flex min-w-0 items-start justify-between gap-3 rounded-xl border px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors',
+                  card.cardClass
+                )}
+              >
+                <div className='min-w-0 flex-1'>
                   <span
                     className={cn(
-                      'size-1.5 shrink-0 rounded-full',
-                      card.dotClass
+                      'flex items-center gap-1.5 truncate text-xs font-medium',
+                      card.titleClass
                     )}
-                    aria-hidden='true'
-                  />
-                  <span className='truncate'>{card.title}</span>
-                </span>
-                {isLoading ? (
-                  <>
-                    <Skeleton className='mt-2.5 h-7 w-16' />
-                    <Skeleton className='mt-2 h-3.5 w-28' />
-                  </>
-                ) : (
-                  <>
-                    <div
+                  >
+                    <span
                       className={cn(
-                        'mt-2 truncate text-[26px] leading-none font-semibold tracking-[-0.03em] tabular-nums',
-                        card.valueClass
+                        'size-1.5 shrink-0 rounded-full',
+                        card.dotClass
                       )}
-                    >
-                      {card.value}
-                    </div>
-                    <p
-                      className={cn('mt-2 truncate text-xs', card.captionClass)}
-                    >
-                      {card.caption}
-                    </p>
-                  </>
-                )}
+                      aria-hidden='true'
+                    />
+                    <span className='truncate'>{card.title}</span>
+                  </span>
+                  {isLoading ? (
+                    <>
+                      <Skeleton className='mt-2.5 h-7 w-16' />
+                      <Skeleton className='mt-2 h-3.5 w-28' />
+                    </>
+                  ) : (
+                    <>
+                      <div
+                        className={cn(
+                          'mt-2 truncate text-[26px] leading-none font-semibold tracking-[-0.03em] tabular-nums',
+                          card.valueClass
+                        )}
+                      >
+                        {card.value}
+                      </div>
+                      <p
+                        className={cn(
+                          'mt-2 truncate text-xs',
+                          card.captionClass
+                        )}
+                      >
+                        {card.caption}
+                      </p>
+                    </>
+                  )}
+                </div>
+                <span
+                  className={cn(
+                    'flex size-9 shrink-0 items-center justify-center rounded-lg',
+                    card.iconBoxClass
+                  )}
+                  aria-hidden='true'
+                >
+                  <Icon className='size-4 stroke-[1.8]' />
+                </span>
               </div>
-              <span
-                className={cn(
-                  'flex size-9 shrink-0 items-center justify-center rounded-lg',
-                  card.iconBoxClass
-                )}
-                aria-hidden='true'
-              >
-                <Icon className='size-4 stroke-[1.8]' />
-              </span>
-            </div>
-          )
-        })}
-      </div>
+            )
+          })}
+        </div>
+      )}
 
       {/* Unified Claude Console card combining toolbar, table/card body, and pagination */}
       <div className='bg-card border-border overflow-hidden rounded-xl border'>
@@ -644,56 +676,64 @@ export function ApiKeysTable() {
           />
         </div>
 
-        <DataTablePage
-          table={table}
-          columns={columns}
-          isLoading={isLoading}
-          isFetching={isFetching}
-          fixedHeight={false}
-          showPagination={false}
-          toolbar={null}
-          enableCardView
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-          cardGridClassName='grid grid-cols-1 gap-3.5 p-4 lg:grid-cols-2 2xl:grid-cols-3'
-          renderCard={(row) => <ApiKeyDesktopCard row={row} now={now} />}
-          tableClassName='rounded-none border-0'
-          tableHeaderClassName='bg-muted/30 [&_th]:h-10 [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-foreground'
-          emptyTitle={t('No API Keys Found')}
-          emptyDescription={t(
-            'No API keys available. Create your first API key to get started.'
-          )}
-          emptyAction={
-            <Button
-              size='sm'
-              className='mt-2 h-8 rounded-lg'
-              onClick={() => setOpen('create')}
-            >
-              <Plus className='h-4 w-4' aria-hidden='true' />
-              {t('Create API Key')}
-            </Button>
-          }
-          skeletonKeyPrefix='api-keys-skeleton'
-          applyHeaderSize
-          mobile={
-            <div className='p-3'>
-              <ApiKeysMobileList
-                table={table}
-                isLoading={isLoading}
-                now={now}
-              />
-            </div>
-          }
-          getRowClassName={(row) =>
-            cn(
-              '[&_td]:py-3.5 transition-colors hover:bg-muted/30',
-              isDisabledApiKeyRow(row.original) && DISABLED_ROW_DESKTOP
-            )
-          }
-          bulkActions={<DataTableBulkActions table={table} />}
-        />
+        {isError ? (
+          <ErrorState
+            title={errorTitle}
+            description={detail && detail !== errorTitle ? detail : undefined}
+            onRetry={() => void refetch()}
+          />
+        ) : (
+          <DataTablePage
+            table={table}
+            columns={columns}
+            isLoading={isLoading}
+            isFetching={isFetching}
+            fixedHeight={false}
+            showPagination={false}
+            toolbar={null}
+            enableCardView
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            cardGridClassName='grid grid-cols-1 gap-3.5 p-4 lg:grid-cols-2 2xl:grid-cols-3'
+            renderCard={(row) => <ApiKeyDesktopCard row={row} now={now} />}
+            tableClassName='rounded-none border-0'
+            tableHeaderClassName='bg-muted/30 [&_th]:h-10 [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-foreground'
+            emptyTitle={t('No API Keys Found')}
+            emptyDescription={t(
+              'No API keys available. Create your first API key to get started.'
+            )}
+            emptyAction={
+              <Button
+                size='sm'
+                className='mt-2 h-8 rounded-lg'
+                onClick={() => setOpen('create')}
+              >
+                <Plus className='h-4 w-4' aria-hidden='true' />
+                {t('Create API Key')}
+              </Button>
+            }
+            skeletonKeyPrefix='api-keys-skeleton'
+            applyHeaderSize
+            mobile={
+              <div className='p-3'>
+                <ApiKeysMobileList
+                  table={table}
+                  isLoading={isLoading}
+                  now={now}
+                />
+              </div>
+            }
+            getRowClassName={(row) =>
+              cn(
+                '[&_td]:py-3.5 transition-colors hover:bg-muted/30',
+                isDisabledApiKeyRow(row.original, now) && DISABLED_ROW_DESKTOP
+              )
+            }
+            bulkActions={<DataTableBulkActions table={table} />}
+          />
+        )}
 
-        {!isLoading && (apiKeys.length > 0 || totalCount > 0) && (
+        {!isError && !isLoading && (apiKeys.length > 0 || totalCount > 0) && (
           <div className='border-border/70 bg-muted/15 border-t px-4 py-2.5'>
             <DataTablePagination table={table} />
           </div>

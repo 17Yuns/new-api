@@ -545,3 +545,34 @@ func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestPricingTaskProtocolScopedByModel(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	registerModelTestPlugin(t, `
+export const meta = {apiVersion:1, key:"%KEY%", name:"Task video",version:"1.0.0",author:{name:"Test"},
+ models:["video-demo","other-demo"], fetchMode:"per_task",
+ protocols:[{name:"openai_video",models:["video-demo"]}]};
+export function buildSubmitRequest(ctx) {return {url:ctx.baseUrl+"/submit"};}
+export function parseSubmitResponse() {return {taskId:"task"};}
+export function buildQueryRequest(ctx) {return {url:ctx.baseUrl+"/query"};}
+export function parseTaskResult() {return {status:"SUCCESS"};}
+export function listArtifacts(){return [];}
+export function buildContentRequest(ctx){return {url:ctx.baseUrl+"/content"};}
+export const protocols = {openai_video:{
+ decodeRequest(ctx){return {kind:"submit",model:ctx.model,requestBody:ctx.body.value};},
+ render(){return {};}
+}};
+`, "pricing-video")
+	setting := `{"task_plugin_key":"pricing-video"}`
+	require.NoError(t, DB.Create(&Channel{Id: 970012, Type: constant.ChannelTypeTaskPlugin, Key: "k", Name: "video", Status: common.ChannelStatusEnabled, Setting: &setting}).Error)
+	insertPricingEndpointAbility(t, 970012, "video-demo")
+	insertPricingEndpointAbility(t, 970012, "other-demo")
+	for _, cached := range []bool{true, false} {
+		common.MemoryCacheEnabled = cached
+		InvalidatePricingCache()
+		types := pricingEndpointTypesByModel(t)
+		assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, types["video-demo"])
+		assert.NotContains(t, types["other-demo"], constant.EndpointTypeOpenAIVideo)
+		assert.Equal(t, "/v1/videos", GetSupportedEndpointMap()[string(constant.EndpointTypeOpenAIVideo)].Path)
+	}
+}

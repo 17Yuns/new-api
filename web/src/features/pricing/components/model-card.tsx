@@ -78,7 +78,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const usdExchangeRate = props.usdExchangeRate ?? 1
   const showRechargePrice = props.showRechargePrice ?? false
   // Prices summarise the model-level price when ordinary requests pay it.
-  const model = useMemo(() => withBasePricing(props.model), [props.model])
+  const model = useMemo(
+    () => withBasePricing(props.model, props.selectedGroup),
+    [props.model, props.selectedGroup]
+  )
   const isTokenBased = isTokenBasedModel(model)
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const tags = parseTags(props.model.tags)
@@ -364,7 +367,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   } else if (isUnconfiguredTaskUsage) {
     priceSummary = (
       <div className='text-muted-foreground mt-2.5 text-xs'>
-        {t('Usage-based billing · price not configured')}
+        {model.price_unavailable
+          ? t('No available price')
+          : t('Usage-based billing · price not configured')}
       </div>
     )
   } else if (isTokenBased) {
@@ -603,7 +608,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         >
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <ModelBillingModeBadge
-              model={props.model}
+              model={model}
               appearance='caption'
               className='text-[11px] font-medium opacity-85'
             />

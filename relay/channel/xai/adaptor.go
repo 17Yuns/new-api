@@ -20,6 +20,7 @@ import (
 )
 
 type Adaptor struct {
+	convertedImageEdit bool
 }
 
 func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeminiChatRequest) (any, error) {
@@ -38,19 +39,9 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	return nil, errors.New("not available")
 }
 
-func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
-	xaiRequest := ImageRequest{
-		Model:          request.Model,
-		Prompt:         request.Prompt,
-		N:              int(lo.FromPtrOr(request.N, uint(1))),
-		ResponseFormat: request.ResponseFormat,
-	}
-	return xaiRequest, nil
-}
-
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
-	if info.RelayMode == constant.RelayModeResponses {
-		info.VendorToolUsage = xaiResponsesToolUsage
+	if info.RelayMode == constant.RelayModeResponses || info.RelayMode == constant.RelayModeChatCompletions {
+		info.VendorToolUsage = new(xaiToolUsage).counts
 	}
 }
 
@@ -60,6 +51,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
+	if a.convertedImageEdit {
+		req.Set("Content-Type", "application/json")
+	}
 	req.Set("Authorization", "Bearer "+info.ApiKey)
 	return nil
 }

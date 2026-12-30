@@ -33,7 +33,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import type { Channel } from '../../types'
-import { ChannelsProvider } from '../channels-provider'
+import { ChannelsProvider, useChannels } from '../channels-provider'
 import { ChannelsTable } from '../channels-table'
 
 const i18n = createInstance()
@@ -85,14 +85,35 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderChannelsPage(searchGate: () => Promise<void>) {
+function BatchControl() {
+  const { setBatchMode } = useChannels()
+  return (
+    <button type='button' onClick={() => setBatchMode(true)}>
+      Batch mode
+    </button>
+  )
+}
+
+async function renderChannelsPage(
+  searchGate: () => Promise<void>,
+  tagged = false
+) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/channel/search') {
       await searchGate()
       return {
         data: {
           success: true,
-          data: { items: [channel('prod')], total: 1, type_counts: {} },
+          data: {
+            items: tagged
+              ? [
+                  { ...channel('prod'), tag: 'team' },
+                  { ...channel('other'), tag: 'team', id: 4 },
+                ]
+              : [channel('prod')],
+            total: 1,
+            type_counts: {},
+          },
         },
       }
     }
@@ -109,6 +130,7 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
     path: 'channels/',
     component: () => (
       <ChannelsProvider>
+        <BatchControl />
         <ChannelsTable />
       </ChannelsProvider>
     ),
@@ -127,7 +149,9 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  expect((await screen.findAllByText('prod')).length).toBeGreaterThan(0)
+  if (!tagged) {
+    expect((await screen.findAllByText('prod')).length).toBeGreaterThan(0)
+  }
   return get
 }
 
@@ -152,4 +176,35 @@ it('refetches the channel list with the current filters and marks Refresh busy w
   expect(refresh).toHaveAttribute('aria-busy', 'true')
   release()
   await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+})
+
+it('counts nested channels and only submits the checked channel under a tag', async () => {
+  const user = userEvent.setup()
+  localStorage.setItem('enable-tag-mode', 'true')
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  await renderChannelsPage(async () => {}, true)
+  await user.click(await screen.findByRole('button', { name: 'Batch mode' }))
+  await user.click(await screen.findByRole('button', { name: 'Tag team' }))
+  const boxes = await screen.findAllByRole('checkbox', { name: 'Select row' })
+  expect(boxes).toHaveLength(2)
+  await user.click(boxes[0])
+  expect(
+    await screen.findByRole('toolbar', {
+      name: 'Bulk actions for 1 selected records',
+    })
+  ).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Set tag for selected channels' })
+  )
+  await user.type(await screen.findByLabelText('Tag'), 'new')
+  await user.click(screen.getByRole('button', { name: 'Set Tag' }))
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/batch/tag',
+      { ids: [3], tag: 'new' },
+      expect.anything()
+    )
+  )
 })

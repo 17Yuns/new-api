@@ -144,6 +144,17 @@ func GetStatus(c *gin.Context) {
 		data["faq"] = console_setting.GetFAQ()
 	}
 
+	var switchProviders, logoutProviders []string
+	addSessionPolicy := func(slug string) {
+		policy := oidcPolicy(slug)
+		if policy.selectAccount {
+			switchProviders = append(switchProviders, slug)
+		}
+		if policy.logout {
+			logoutProviders = append(logoutProviders, slug)
+		}
+	}
+	addSessionPolicy("oidc")
 	// Add enabled custom OAuth providers
 	customProviders := oauth.GetEnabledCustomProviders()
 	if len(customProviders) > 0 {
@@ -159,6 +170,7 @@ func GetStatus(c *gin.Context) {
 		providersInfo := make([]CustomOAuthInfo, 0, len(customProviders))
 		for _, p := range customProviders {
 			config := p.GetConfig()
+			addSessionPolicy(config.Slug)
 			providersInfo = append(providersInfo, CustomOAuthInfo{
 				Id:                    config.Id,
 				Name:                  config.Name,
@@ -170,6 +182,12 @@ func GetStatus(c *gin.Context) {
 			})
 		}
 		data["custom_oauth_providers"] = providersInfo
+	}
+	if len(switchProviders) > 0 {
+		data["oidc_switch_providers"] = switchProviders
+	}
+	if len(logoutProviders) > 0 {
+		data["oidc_logout_providers"] = logoutProviders
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -216,8 +234,9 @@ func GetMidjourney(c *gin.Context) {
 func GetHomePageContent(c *gin.Context) {
 	common.OptionMapRWMutex.RLock()
 	homePageContent := common.OptionMap["HomePageContent"]
+	origin := trustedHomeOrigin(common.OptionMap["TrustedHomeOrigin"], homePageContent, system_setting.ServerAddress)
 	common.OptionMapRWMutex.RUnlock()
-	serveRevalidatedJSON(c, homePageContent)
+	servePublicContent(c, homePageContent, origin)
 }
 
 // Limit anonymous email work independently of the per-IP request limits.
@@ -294,10 +313,16 @@ func deliverRegistrationEmail(email, lang, requestID string) {
 		i18n.Translate(lang, i18n.MsgEmailVerificationGreeting, systemName),
 		i18n.Translate(lang, i18n.MsgEmailVerificationCode, map[string]any{"Code": code}),
 		i18n.Translate(lang, i18n.MsgEmailVerificationValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
-	common.RegisterVerificationCodeWithKey(email, code, common.EmailVerificationPurpose)
+	issued, err := model.IssueAccountEmailCode(email, code, model.AuthFlowPurposeRegistration, nil)
+	if err != nil {
+		common.SysError(common.LogText("Account email verification storage failed (request %s)", requestID))
+		return
+	}
 	if err := common.SendEmail(subject, email, content); err != nil {
 		// A later delivery may already have replaced this code.
-		common.ConsumeCodeWithKey(email, code, common.EmailVerificationPurpose)
+		if revokeErr := issued.Revoke(); revokeErr != nil {
+			common.SysError(common.LogText("Account email revocation failed (request %s)", requestID))
+		}
 		common.SysError(common.LogText("Registration email delivery failed (request %s, error %T)", requestID, err))
 	}
 }
@@ -323,7 +348,7 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 		return
 	}
 	storedEmail := model.NormalizeEmail(user.Email)
-	if storedEmail == "" || storedEmail != email {
+	if storedEmail == "" || storedEmail != email || user.Status != common.UserStatusEnabled {
 		return
 	}
 	common.OptionMapRWMutex.RLock()
@@ -346,9 +371,15 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetLinkFallback, linkParams),
 		i18n.Translate(lang, i18n.MsgEmailPasswordResetValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
-	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+	issued, err := model.IssueAccountEmailCode(storedEmail, code, model.AuthFlowPurposePasswordReset, user)
+	if err != nil {
+		common.SysError(common.LogText("Account email verification storage failed (request %s)", requestID))
+		return
+	}
 	if err := common.SendEmail(subject, strings.TrimSpace(user.Email), content); err != nil {
-		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+		if revokeErr := issued.Revoke(); revokeErr != nil {
+			common.SysError(common.LogText("Account email revocation failed (request %s)", requestID))
+		}
 		common.SysError(common.LogText("Password reset email delivery failed (request %s, error %T)", requestID, err))
 	}
 }
@@ -373,19 +404,22 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
-		common.ApiErrorT(c, "Password reset link is invalid or has expired")
-		return
-	}
-	password := common.GenerateVerificationCode(12)
-	err = model.ResetUserPasswordByEmail(req.Email, password)
+	password := common.GenerateVerificationCode(0)
+	owner, err := model.ResetPasswordWithEmailCode(req.Email, req.Token, password)
 	if err != nil {
-		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
+		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) || errors.Is(err, model.ErrAuthFlowInvalid) {
 			common.ApiErrorT(c, "Password reset link is invalid or has expired")
 			return
 		}
 		common.ApiError(c, err)
 		return
+	}
+	lang := i18n.StatedLang(c)
+	if preferred := owner.GetSetting().Language; preferred != "" {
+		lang = preferred
+	}
+	if err := service.NotifyAccountSecurityChange(lang, strings.TrimSpace(owner.Email), i18n.MsgSecurityEventPasswordUpdated); err != nil {
+		common.SysError(common.LogText("Password reset notification failed for user %d (error %T)", owner.Id, err))
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
 )
@@ -14,52 +16,55 @@ const (
 	EmailVerificationDuration      = 30 // 30秒时间窗口
 )
 
-func redisEmailVerificationRateLimiter(c *gin.Context) {
-	allowed, _, ttlSeconds, err := redisFixedWindowTake(
-		c.Request.Context(),
-		redisIPRateLimitKey(EmailVerificationRateLimitMark, c.ClientIP()),
-		EmailVerificationMaxRequests,
-		EmailVerificationDuration,
-	)
-	if err != nil {
-		memoryEmailVerificationRateLimiter(c)
-		return
-	}
-	if allowed {
-		c.Next()
-		return
-	}
-
-	waitSeconds := int64(EmailVerificationDuration)
-	if ttlSeconds > 0 {
-		waitSeconds = ttlSeconds
-	}
-
-	common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Please wait {{seconds}} seconds before requesting another verification code.", map[string]any{"seconds": waitSeconds}))
-	c.Abort()
-}
-
-func memoryEmailVerificationRateLimiter(c *gin.Context) {
-	key := EmailVerificationRateLimitMark + ":" + c.ClientIP()
-
-	if !inMemoryRateLimiter.Request(key, EmailVerificationMaxRequests, EmailVerificationDuration) {
-		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Please wait before requesting another verification code."))
-		c.Abort()
-		return
-	}
-
-	c.Next()
-}
-
 func EmailVerificationRateLimit() gin.HandlerFunc {
-	// Keep the fallback ready before requests arrive so a concurrent Redis
-	// outage cannot race the in-memory limiter's first initialization.
+	return emailRateLimit(func(c *gin.Context) string {
+		return redisIPRateLimitKey(EmailVerificationRateLimitMark, c.ClientIP())
+	})
+}
+
+// EmailRecipientRateLimit shares one budget across both public delivery
+// flows, after challenge validation and before checking account existence.
+func EmailRecipientRateLimit() gin.HandlerFunc {
+	return emailRateLimit(func(c *gin.Context) string {
+		email := model.NormalizeEmail(c.Query("email"))
+		digest := common.GenerateHMACWithKey([]byte("email-rate-v1:"+common.SessionSecret), email)
+		return redisRateLimitNamespace + ":recipient:" + digest
+	})
+}
+
+func emailRateLimit(keyFor func(*gin.Context) string) gin.HandlerFunc {
+	limit := common.GetEnvOrDefault("EMAIL_VERIFICATION_RATE_LIMIT", EmailVerificationMaxRequests)
+	if limit <= 0 {
+		limit = EmailVerificationMaxRequests
+	}
+	duration := int64(common.GetEnvOrDefault("EMAIL_VERIFICATION_RATE_LIMIT_DURATION", EmailVerificationDuration))
+	if duration <= 0 || duration > int64(common.RateLimitKeyExpirationDuration/time.Second) {
+		duration = EmailVerificationDuration
+	}
+	// Initialize the fallback before the first concurrent Redis failure.
 	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 	return func(c *gin.Context) {
+		key := keyFor(c)
 		if common.RedisEnabled {
-			redisEmailVerificationRateLimiter(c)
-		} else {
-			memoryEmailVerificationRateLimiter(c)
+			allowed, _, ttl, err := redisFixedWindowTake(c.Request.Context(), key, limit, duration)
+			if err == nil {
+				if !allowed {
+					if ttl <= 0 {
+						ttl = duration
+					}
+					common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Please wait {{seconds}} seconds before requesting another verification code.", map[string]any{"seconds": ttl}))
+					c.Abort()
+					return
+				}
+				c.Next()
+				return
+			}
 		}
+		if !inMemoryRateLimiter.Request(key, limit, duration) {
+			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Please wait before requesting another verification code."))
+			c.Abort()
+			return
+		}
+		c.Next()
 	}
 }

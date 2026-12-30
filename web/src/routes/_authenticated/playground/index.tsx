@@ -23,8 +23,10 @@ import { Playground } from '@/features/playground'
 import { isSidebarModuleEnabled } from '@/lib/nav-modules'
 
 export const Route = createFileRoute('/_authenticated/playground/')({
-  beforeLoad: () => {
-    if (!isSidebarModuleEnabled('chat', 'playground')) {
+  beforeLoad: async ({ context }) => {
+    if (
+      !(await isSidebarModuleEnabled(context.queryClient, 'chat', 'playground'))
+    ) {
       throw redirect({ to: '/dashboard' })
     }
   },

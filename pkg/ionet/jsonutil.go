@@ -1,35 +1,36 @@
 package ionet
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 
 	"github.com/samber/lo"
 )
 
 // decodeWithFlexibleTimes unmarshals API responses while tolerating timestamp strings
 // that omit timezone information by normalizing them to RFC3339Nano.
-func decodeWithFlexibleTimes(data []byte, target interface{}) error {
-	var intermediate interface{}
-	if err := json.Unmarshal(data, &intermediate); err != nil {
+func decodeWithFlexibleTimes(data []byte, target any) error {
+	var intermediate any
+	if err := common.Unmarshal(data, &intermediate); err != nil {
 		return err
 	}
 
 	normalized := normalizeTimeValues(intermediate)
-	reencoded, err := json.Marshal(normalized)
+	reencoded, err := common.Marshal(normalized)
 	if err != nil {
 		return err
 	}
 
-	return json.Unmarshal(reencoded, target)
+	return common.Unmarshal(reencoded, target)
 }
 
 func decodeData[T any](data []byte, target *T) error {
 	var wrapper struct {
 		Data T `json:"data"`
 	}
-	if err := json.Unmarshal(data, &wrapper); err != nil {
+	if err := common.Unmarshal(data, &wrapper); err != nil {
 		return err
 	}
 	*target = wrapper.Data
@@ -47,14 +48,14 @@ func decodeDataWithFlexibleTimes[T any](data []byte, target *T) error {
 	return nil
 }
 
-func normalizeTimeValues(value interface{}) interface{} {
+func normalizeTimeValues(value any) any {
 	switch v := value.(type) {
-	case map[string]interface{}:
-		return lo.MapValues(v, func(val interface{}, _ string) interface{} {
+	case map[string]any:
+		return lo.MapValues(v, func(val any, _ string) any {
 			return normalizeTimeValues(val)
 		})
-	case []interface{}:
-		return lo.Map(v, func(item interface{}, _ int) interface{} {
+	case []any:
+		return lo.Map(v, func(item any, _ int) any {
 			return normalizeTimeValues(item)
 		})
 	case string:

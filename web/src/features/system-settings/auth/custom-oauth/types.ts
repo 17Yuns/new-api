@@ -33,6 +33,9 @@ export interface CustomOAuthProvider {
   authorization_endpoint: string
   token_endpoint: string
   user_info_endpoint: string
+  select_account?: boolean
+  end_session_endpoint?: string
+  provider_logout?: boolean
   scopes: string
   user_id_field: string
   username_field: string
@@ -53,6 +56,7 @@ export const customOAuthFormSchema = z.object({
   slug: z
     .string()
     .min(1, 'Slug is required')
+    .max(64, 'Provider slug must be 64 characters or fewer')
     .regex(
       /^[a-z0-9-]+$/,
       'Slug must only contain lowercase letters, numbers, and hyphens'
@@ -66,6 +70,9 @@ export const customOAuthFormSchema = z.object({
     .min(1, 'Authorization endpoint is required'),
   token_endpoint: z.string().min(1, 'Token endpoint is required'),
   user_info_endpoint: z.string().min(1, 'User info endpoint is required'),
+  select_account: z.boolean().optional().default(false),
+  end_session_endpoint: z.string().optional().default(''),
+  provider_logout: z.boolean().optional().default(false),
   scopes: z.string().optional().default(''),
   user_id_field: z.string().min(1, 'User ID field is required'),
   username_field: z.string().optional().default(''),

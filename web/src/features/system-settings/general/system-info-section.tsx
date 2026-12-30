@@ -54,6 +54,7 @@ const _systemInfoSchema = z.object({
   Footer: z.string().optional(),
   About: z.string().optional(),
   HomePageContent: z.string().optional(),
+  TrustedHomeOrigin: z.string().optional(),
   general_setting: z.object({
     docs_link: z.string(),
   }),
@@ -86,6 +87,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     Footer: normalizeValue(defaultValues.Footer),
     About: normalizeValue(defaultValues.About),
     HomePageContent: normalizeValue(defaultValues.HomePageContent),
+    TrustedHomeOrigin: normalizeValue(defaultValues.TrustedHomeOrigin),
     general_setting: {
       docs_link: normalizeValue(defaultValues.general_setting?.docs_link),
     },
@@ -110,6 +112,7 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
     Footer: z.string().optional(),
     About: z.string().optional(),
     HomePageContent: z.string().optional(),
+    TrustedHomeOrigin: z.string().optional(),
     general_setting: z.object({
       docs_link: z.string(),
     }),
@@ -327,6 +330,27 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
                 />
               </SettingsFormGridItem>
 
+              <FormField
+                control={form.control}
+                name='TrustedHomeOrigin'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Trusted home page origin')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder='https://pages.example.com'
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Use a separate HTTPS origin to allow its own fonts and storage. Leave blank to keep the home page isolated.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <FormField
                 control={form.control}
                 name='legal.user_agreement'

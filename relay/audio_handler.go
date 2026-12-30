@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -44,6 +46,38 @@ func AudioHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	ioReader, err := adaptor.ConvertAudioRequest(c, info, *request)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+
+	// Speech adaptors emit JSON. Transcription and translation emit
+	// multipart bodies and must keep their file bytes and boundary intact.
+	if info.RelayMode == relayconstant.RelayModeAudioSpeech && len(info.ParamOverride) > 0 && ioReader != nil {
+		raw, err := io.ReadAll(ioReader)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+		}
+		raw, err = relaycommon.ApplyParamOverrideWithRelayInfo(raw, info)
+		if err != nil {
+			return newAPIErrorFromParamOverride(err)
+		}
+		// The response decoder and duration estimator must see the wire
+		// format. Preserve the client's request if another channel is tried.
+		var output struct {
+			ResponseFormat string `json:"response_format"`
+			StreamFormat   string `json:"stream_format"`
+		}
+		if err := common.Unmarshal(raw, &output); err != nil {
+			return newAPIErrorFromParamOverride(err)
+		}
+		request.ResponseFormat = output.ResponseFormat
+		request.StreamFormat = output.StreamFormat
+		originalStream := info.IsStream
+		info.IsStream = request.IsStream(c.Request)
+		info.Request = request
+		defer func() {
+			info.Request = audioReq
+			info.IsStream = originalStream
+		}()
+		ioReader = bytes.NewReader(raw)
 	}
 
 	audioTaskAction := constant.TaskActionAudioSpeech

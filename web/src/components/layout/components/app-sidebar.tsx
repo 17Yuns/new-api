@@ -20,6 +20,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Sidebar, SidebarContent, SidebarFooter } from '@/components/ui/sidebar'
+import { useDirection } from '@/context/direction-provider'
 import { useLayout } from '@/context/layout-provider'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
@@ -36,11 +37,17 @@ import { SidebarViewHeader } from './sidebar-view-header'
  */
 export function AppSidebar() {
   const { variant } = useLayout()
+  const { dir } = useDirection()
   const { key, view, navGroups } = useSidebarView()
   const shouldReduce = useReducedMotion()
 
   return (
-    <Sidebar collapsible='offcanvas' variant={variant}>
+    <Sidebar
+      dir={dir}
+      side={dir === 'rtl' ? 'right' : 'left'}
+      collapsible='offcanvas'
+      variant={variant}
+    >
       {view && <SidebarViewHeader view={view} />}
 
       <SidebarContent className='py-2'>

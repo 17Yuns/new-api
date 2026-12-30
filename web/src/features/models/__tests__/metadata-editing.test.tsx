@@ -40,6 +40,19 @@ import { ModelsDialogs } from '../components/models-dialogs'
 import { ModelsProvider } from '../components/models-provider'
 import type { Model } from '../types'
 
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tanstack/react-router')>()),
+  Link: ({
+    to,
+    params,
+    children,
+  }: {
+    to: string
+    params: { section: string }
+    children: React.ReactNode
+  }) => <a href={to.replace('$section', params.section)}>{children}</a>,
+}))
+
 const model = {
   id: 7,
   model_name: 'example-model',
@@ -101,9 +114,8 @@ describe('model pricing entry', () => {
       }
       return { data: { success: true, data: { items: [] } } }
     })
-    const post = vi.spyOn(api, 'post')
     const put = vi.spyOn(api, 'put')
-    const patch = vi.spyOn(api, 'patch').mockImplementation(async () => {
+    const save = vi.spyOn(api, 'post').mockImplementation(async () => {
       storedPrice = 0
       return { data: { success: true } }
     })
@@ -126,7 +138,7 @@ describe('model pricing entry', () => {
     await user.type(price, '0')
     await user.click(screen.getByRole('button', { name: 'Save model prices' }))
     await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      expect(save).toHaveBeenCalledWith('/api/option/model_pricing', {
         changes: [
           {
             model_name: 'channel-only',
@@ -145,7 +157,9 @@ describe('model pricing entry', () => {
       )
     ).toBeVisible()
     expect(get).not.toHaveBeenCalledWith('/api/models/0')
-    expect(post).not.toHaveBeenCalled()
+    expect(save.mock.calls.map(([url]) => url)).toEqual([
+      '/api/option/model_pricing',
+    ])
     client.clear()
   })
 
@@ -425,6 +439,7 @@ describe('metadata editing', () => {
           'Existing vendor'
         )
       )
+      expect(screen.getByText(/owned_by.*Existing vendor/)).toBeInTheDocument()
       fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
       expect(close).toHaveBeenCalledWith(false)
       view.rerender(tree(model, false))
@@ -445,6 +460,9 @@ describe('metadata editing', () => {
         )
       )
       expect(screen.getByRole('combobox', { name: 'Vendor' })).toHaveValue('')
+      expect(
+        screen.queryByText(/owned_by.*Existing vendor/)
+      ).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Save metadata' }))
       await waitFor(() =>
         expect(put).toHaveBeenCalledWith(
@@ -579,8 +597,8 @@ describe('metadata editing', () => {
     const put = vi
       .spyOn(api, 'put')
       .mockResolvedValue({ data: { success: true, data: model } })
-    const patch = vi
-      .spyOn(api, 'patch')
+    const save = vi
+      .spyOn(api, 'post')
       .mockResolvedValueOnce({
         data: {
           success: false,
@@ -619,7 +637,7 @@ describe('metadata editing', () => {
     expect(screen.getByPlaceholderText('0.01')).toHaveValue('0')
     await user.click(screen.getByRole('button', { name: 'Save model prices' }))
     await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      expect(save).toHaveBeenCalledWith('/api/option/model_pricing', {
         changes: [
           {
             model_name: 'example-model',
@@ -642,7 +660,7 @@ describe('metadata editing', () => {
     await user.type(screen.getByPlaceholderText('0.01'), '0')
     await user.click(screen.getByRole('button', { name: 'Save model prices' }))
     await waitFor(() =>
-      expect(patch).toHaveBeenLastCalledWith('/api/option/model_pricing', {
+      expect(save).toHaveBeenLastCalledWith('/api/option/model_pricing', {
         changes: [
           {
             model_name: 'example-model',

@@ -45,6 +45,12 @@ type tokenResponse struct {
 	AutoGroups []string `json:"auto_groups"`
 }
 
+func validTokenExpiration(seconds int64) bool {
+	// ECMAScript Date accepts up to 100 million days from the Unix epoch.
+	// Preserve the API's -1 sentinel and existing zero-value behavior.
+	return seconds >= -1 && seconds <= 8_640_000_000_000
+}
+
 func maxTokenQuota() int {
 	quota, err := common.WalletQuotaFromDecimalStrict(
 		decimal.NewFromInt(1_000_000_000).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
@@ -149,7 +155,11 @@ func GetAllTokens(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	total, _ := model.CountUserTokens(userId)
+	total, err := model.CountUserTokens(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
 	common.ApiSuccess(c, pageInfo)
@@ -162,7 +172,12 @@ func SearchTokens(c *gin.Context) {
 
 	pageInfo := common.GetPageQuery(c)
 
-	tokens, total, err := model.SearchUserTokens(userId, keyword, token, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	status, err := strconv.Atoi(c.DefaultQuery("status", "0"))
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	tokens, total, err := model.SearchUserTokens(userId, keyword, token, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -193,9 +208,15 @@ func GetTokenAutoGroups(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	count, err := model.CountUserTokens(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	common.ApiSuccess(c, gin.H{
-		"groups":    service.GetUserAutoGroup(userGroup),
-		"max_count": setting.GetMaxTokenAutoGroups(),
+		"remaining_tokens": max(int64(operation_setting.GetMaxUserTokens())-count, 0),
+		"groups":           service.GetUserAutoGroup(userGroup),
+		"max_count":        setting.GetMaxTokenAutoGroups(),
 	})
 }
 
@@ -322,6 +343,10 @@ func AddToken(c *gin.Context) {
 	}
 	params := tokenAuditParams(c)
 	params["name"] = token.Name
+	if !validTokenExpiration(token.ExpiredTime) {
+		common.ApiErrorT(c, "Invalid expiration time. Choose a date or select Never.")
+		return
+	}
 	// 非无限额度时，检查额度值是否超出有效范围
 	if !token.UnlimitedQuota {
 		if token.RemainQuota < 0 {
@@ -467,6 +492,10 @@ func UpdateToken(c *gin.Context) {
 		return
 	}
 	params["name"] = cleanToken.Name
+	if statusOnly == "" && !validTokenExpiration(token.ExpiredTime) {
+		common.ApiErrorT(c, "Invalid expiration time. Choose a date or select Never.")
+		return
+	}
 	previous := *cleanToken
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {

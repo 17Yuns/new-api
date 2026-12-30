@@ -34,6 +34,7 @@ import { toast } from 'sonner'
 
 import { IconGithub, IconDiscord } from '@/assets/brand-icons'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { CustomOAuthIcon } from '@/components/custom-oauth-icon'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -150,26 +151,17 @@ const BUILTIN_BINDINGS: ReadonlyArray<{
   },
 ]
 
-function CustomProviderIcon(props: { iconUrl?: string }) {
-  if (!props.iconUrl) return <Link2 className='h-4 w-4' />
-  return (
-    <img
-      src={props.iconUrl}
-      alt=''
-      className='h-4 w-4 rounded-sm object-contain'
-      onError={(e) => {
-        e.currentTarget.style.display = 'none'
-      }}
-    />
-  )
+export function UserBindingDialog(props: Props) {
+  const key = props.open ? (props.userId ?? 'empty') : 'closed'
+  return <UserBindings key={key} {...props} />
 }
 
-export function UserBindingDialog(props: Props) {
+function UserBindings(props: Props) {
   const { t } = useTranslation()
   const { requestVerification, verificationActive } = useUsers()
   const [user, setUser] = useState<User | null>(null)
   const [oauthBindings, setOauthBindings] = useState<CustomOAuthBinding[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(props.open && !!props.userId)
   const [showBoundOnly, setShowBoundOnly] = useState(true)
   const [unbindTarget, setUnbindTarget] = useState<BindingItem | null>(null)
   const [unbinding, setUnbinding] = useState(false)
@@ -178,39 +170,41 @@ export function UserBindingDialog(props: Props) {
     enabled: props.open && !!props.userId,
   })
 
-  const fetchData = useCallback(async () => {
-    if (!props.userId) return
-    setLoading(true)
-    try {
-      const [userRes, oauthRes] = await Promise.all([
+  const fetchData = useCallback(
+    (signal?: AbortSignal) => {
+      if (!props.userId) return
+      return Promise.all([
         getUser(props.userId),
         getUserOAuthBindings(props.userId).catch(() => ({
           success: false,
           data: [],
         })),
       ])
-      requireServerSuccess(userRes)
-      if (userRes.success && userRes.data) {
-        setUser(userRes.data)
-      }
-      if (oauthRes.success && oauthRes.data) {
-        setOauthBindings(oauthRes.data)
-      }
-    } catch (error) {
-      handleServerError(error, t('Failed to load'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.userId, t])
+        .then(([userRes, oauthRes]) => {
+          if (signal?.aborted) return
+          requireServerSuccess(userRes)
+          if (userRes.success && userRes.data) {
+            setUser(userRes.data)
+          }
+          if (oauthRes.success && oauthRes.data) {
+            setOauthBindings(oauthRes.data)
+          }
+        })
+        .catch((error: unknown) => {
+          if (!signal?.aborted) handleServerError(error, t('Failed to load'))
+        })
+        .finally(() => {
+          if (!signal?.aborted) setLoading(false)
+        })
+    },
+    [props.userId, t]
+  )
 
   useEffect(() => {
-    if (props.open && props.userId) {
-      setShowBoundOnly(true)
-      fetchData()
-    } else {
-      setUser(null)
-      setOauthBindings([])
-    }
+    if (!props.open || !props.userId) return
+    const controller = new AbortController()
+    void fetchData(controller.signal)
+    return () => controller.abort()
   }, [props.open, props.userId, fetchData])
 
   const allBindings = useMemo<BindingItem[]>(() => {
@@ -247,7 +241,9 @@ export function UserBindingDialog(props: Props) {
       items.push({
         key: `oauth_${provider.id}`,
         label: provider.name || String(provider.id),
-        icon: <CustomProviderIcon iconUrl={provider.icon} />,
+        icon: (
+          <CustomOAuthIcon icon={provider.icon ?? binding?.provider_icon} />
+        ),
         value: binding?.provider_user_id || '',
         type: 'custom',
         providerId: provider.id,
@@ -261,7 +257,7 @@ export function UserBindingDialog(props: Props) {
         items.push({
           key: `oauth_${binding.provider_id}`,
           label: binding.provider_name || String(binding.provider_id),
-          icon: <Link2 className='h-4 w-4' />,
+          icon: <CustomOAuthIcon icon={binding.provider_icon} />,
           value: binding.provider_user_id || '-',
           type: 'custom',
           providerId: binding.provider_id,
@@ -321,6 +317,7 @@ export function UserBindingDialog(props: Props) {
         toast.success(
           t('Unbound {{provider}}', { provider: unbindTarget.label })
         )
+        setLoading(true)
         await fetchData()
         props.onUnbindSuccess?.()
       } else {

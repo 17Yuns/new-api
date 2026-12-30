@@ -3,7 +3,9 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,7 +41,11 @@ func InitChannelCache() {
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	var channels []*Channel
-	DB.Find(&channels)
+	if err := DB.Find(&channels).Error; err != nil {
+		// Publishing a cache built from no channels would drop every route.
+		common.SysError(common.LogText("channel cache: failed to load channels, keeping the previous cache: %v", err))
+		return
+	}
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
@@ -49,7 +55,11 @@ func InitChannelCache() {
 		}
 	}
 	var abilities []*Ability
-	DB.Find(&abilities)
+	abilitiesErr := DB.Find(&abilities).Error
+	if abilitiesErr != nil {
+		// Routes below come from channels; abilities only names the groups.
+		common.SysError(common.LogText("channel cache: failed to load abilities, building routes from channels only: %v", abilitiesErr))
+	}
 	groups := make(map[string]bool)
 	for _, ability := range abilities {
 		groups[ability.Group] = true
@@ -62,14 +72,20 @@ func InitChannelCache() {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
 		}
-		groups := strings.SplitSeq(channel.Group, ",")
-		for group := range groups {
-			models := channel.GetModels()
-			for _, model := range models {
-				if _, ok := newGroup2model2channels[group][model]; !ok {
-					newGroup2model2channels[group][model] = make([]int, 0)
+		for group := range strings.SplitSeq(channel.Group, ",") {
+			// Channels and abilities are read in two queries without a shared
+			// snapshot, and a channel write updates the two tables separately.
+			// An edit between the reads can leave a group out of abilities.
+			model2channels := newGroup2model2channels[group]
+			if model2channels == nil {
+				if abilitiesErr == nil {
+					common.SysLog(common.LogText("channel cache: group %q of channel #%d has no abilities rows", group, channel.Id))
 				}
-				newGroup2model2channels[group][model] = append(newGroup2model2channels[group][model], channel.Id)
+				model2channels = make(map[string][]int)
+				newGroup2model2channels[group] = model2channels
+			}
+			for _, model := range channel.RoutableModels() {
+				model2channels[model] = append(model2channels[model], channel.Id)
 			}
 		}
 	}
@@ -126,9 +142,46 @@ func GetRandomSatisfiedChannel(
 	retry int,
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
+	var cursor ChannelPriorityCursor
+	return cursor.Next(group, model, retry, filters)
+}
+
+// ChannelPriorityCursor tracks the last tier used by a single request. A
+// channel may be removed between attempts, shifting all following indexes.
+type ChannelPriorityCursor struct {
+	group    string
+	model    string
+	retry    int
+	priority int64
+	selected bool
+}
+
+func (cursor *ChannelPriorityCursor) Next(group, model string, retry int, filters []dto.ChannelFilter) (*Channel, error) {
+	retry = max(retry, 0)
+	var previous *int64
+	if cursor.selected && cursor.group == group && cursor.model == model && retry > 0 && retry == cursor.retry+1 {
+		previous = &cursor.priority
+	}
+	channel, err := getRandomSatisfiedChannel(group, model, retry, filters, previous)
+	if err == nil && channel != nil {
+		*cursor = ChannelPriorityCursor{group: group, model: model, retry: retry, priority: channel.GetPriority(), selected: true}
+	}
+	return channel, err
+}
+
+func targetChannelPriority(priorities []int64, retry int, previous *int64) int64 {
+	slices.Sort(priorities)
+	if previous != nil {
+		index, _ := slices.BinarySearch(priorities, *previous)
+		return priorities[max(0, index-1)]
+	}
+	return priorities[max(0, len(priorities)-1-max(0, retry))]
+}
+
+func getRandomSatisfiedChannel(group, model string, retry int, filters []dto.ChannelFilter, previous *int64) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, filters)
+		return getChannelAtPriority(group, model, retry, filters, previous)
 	}
 
 	channelSyncLock.RLock()
@@ -154,24 +207,19 @@ func GetRandomSatisfiedChannel(
 		return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channels[0])
 	}
 
-	uniquePriorities := make(map[int]bool)
+	uniquePriorities := make(map[int64]bool)
 	for _, channelId := range channels {
 		if channel, ok := channelsIDM[channelId]; ok {
-			uniquePriorities[int(channel.GetPriority())] = true
+			uniquePriorities[channel.GetPriority()] = true
 		} else {
 			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelId)
 		}
 	}
-	var sortedUniquePriorities []int
+	priorities := make([]int64, 0, len(uniquePriorities))
 	for priority := range uniquePriorities {
-		sortedUniquePriorities = append(sortedUniquePriorities, priority)
+		priorities = append(priorities, priority)
 	}
-	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
-
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
-	}
-	targetPriority := int64(sortedUniquePriorities[retry])
+	targetPriority := targetChannelPriority(priorities, retry, previous)
 
 	// get the priority for the given retry number
 	var targetChannels []*Channel
@@ -195,42 +243,38 @@ func GetRandomSatisfiedChannel(
 // PickWeightedChannel selects among channels at the same priority. A set
 // with only zero weights is distributed uniformly.
 func PickWeightedChannel(targetChannels []*Channel) (*Channel, error) {
-	if len(targetChannels) == 0 {
-		return nil, errors.New("no channel found")
+	i, err := weightedChannelIndex(targetChannels, (*Channel).GetWeight)
+	if err != nil {
+		return nil, err
 	}
-	sumWeight := 0
-	for _, channel := range targetChannels {
-		sumWeight += channel.GetWeight()
+	return targetChannels[i], nil
+}
+
+// Both the database and cache paths use the configured weights. Zero-weight
+// channels participate only if there are no positive weights in this priority.
+func weightedChannelIndex[T any](candidates []T, weight func(T) int) (int, error) {
+	if len(candidates) == 0 {
+		return 0, errors.New("no channel found")
 	}
-	// smoothing factor and adjustment
-	smoothingFactor := 1
-	smoothingAdjustment := 0
-
-	if sumWeight == 0 {
-		// when all channels have weight 0, set sumWeight to the number of channels and set smoothing adjustment to 100
-		// each channel's effective weight = 100
-		sumWeight = len(targetChannels) * 100
-		smoothingAdjustment = 100
-	} else if sumWeight/len(targetChannels) < 10 {
-		// when the average weight is less than 10, set smoothing factor to 100
-		smoothingFactor = 100
+	total := 0
+	for _, candidate := range candidates {
+		w := weight(candidate)
+		if w < 0 || w > math.MaxInt-total {
+			return 0, errors.New("invalid channel weight")
+		}
+		total += w
 	}
-
-	// Calculate the total weight of all channels up to endIdx
-	totalWeight := sumWeight * smoothingFactor
-
-	// Generate a random value in the range [0, totalWeight)
-	randomWeight := rand.Intn(totalWeight)
-
-	// Find a channel based on its weight
-	for _, channel := range targetChannels {
-		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
-		if randomWeight < 0 {
-			return channel, nil
+	if total == 0 {
+		return rand.Intn(len(candidates)), nil
+	}
+	ticket := rand.Intn(total)
+	for i, candidate := range candidates {
+		ticket -= weight(candidate)
+		if ticket < 0 {
+			return i, nil
 		}
 	}
-	// return null if no channel is not found
-	return nil, errors.New("channel not found")
+	return 0, errors.New("channel not found")
 }
 
 func CacheGetChannel(id int) (*Channel, error) {

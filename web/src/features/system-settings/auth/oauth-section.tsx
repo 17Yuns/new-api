@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import axios from 'axios'
 import { ExternalLink } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
@@ -51,6 +50,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { discoverOIDCEndpoints } from './custom-oauth/api'
 import {
   buildOAuthCallbackUrl,
   resolveOAuthSiteUrl,
@@ -80,6 +80,9 @@ const oauthSchema = z.object({
     authorization_endpoint: z.string(),
     token_endpoint: z.string(),
     user_info_endpoint: z.string(),
+    select_account: z.boolean(),
+    end_session_endpoint: z.string(),
+    provider_logout: z.boolean(),
   }),
   TelegramOAuthEnabled: z.boolean(),
   telegram: z.object({ client_id: z.string(), client_secret: z.string() }),
@@ -110,6 +113,9 @@ type FlatOAuthDefaults = {
   'oidc.authorization_endpoint': string
   'oidc.token_endpoint': string
   'oidc.user_info_endpoint': string
+  'oidc.select_account': boolean
+  'oidc.end_session_endpoint': string
+  'oidc.provider_logout': boolean
   TelegramOAuthEnabled: boolean
   'telegram.client_id': string
   'telegram.client_secret': string
@@ -193,6 +199,9 @@ const buildFormDefaults = (defaults: FlatOAuthDefaults): OAuthFormValues => ({
     authorization_endpoint: defaults['oidc.authorization_endpoint'] ?? '',
     token_endpoint: defaults['oidc.token_endpoint'] ?? '',
     user_info_endpoint: defaults['oidc.user_info_endpoint'] ?? '',
+    select_account: defaults['oidc.select_account'] ?? false,
+    end_session_endpoint: defaults['oidc.end_session_endpoint'] ?? '',
+    provider_logout: defaults['oidc.provider_logout'] ?? false,
   },
   TelegramOAuthEnabled: defaults.TelegramOAuthEnabled,
   telegram: {
@@ -224,6 +233,9 @@ const normalizeFormValues = (values: OAuthFormValues): FlatOAuthDefaults => ({
   'oidc.authorization_endpoint': values.oidc.authorization_endpoint,
   'oidc.token_endpoint': values.oidc.token_endpoint,
   'oidc.user_info_endpoint': values.oidc.user_info_endpoint,
+  'oidc.select_account': values.oidc.select_account,
+  'oidc.end_session_endpoint': values.oidc.end_session_endpoint,
+  'oidc.provider_logout': values.oidc.provider_logout,
   'telegram.client_id': values.telegram.client_id,
   'telegram.client_secret': values.telegram.client_secret,
   TelegramOAuthEnabled: values.TelegramOAuthEnabled,
@@ -319,10 +331,34 @@ export function OAuthSection(props: OAuthSectionProps) {
       }
 
       try {
-        const res = await axios.create().get(wellKnown)
-        const authEndpoint = res.data['authorization_endpoint'] || ''
-        const tokenEndpoint = res.data['token_endpoint'] || ''
-        const userInfoEndpoint = res.data['userinfo_endpoint'] || ''
+        const res = await discoverOIDCEndpoints(wellKnown)
+        if (!res.success) {
+          handleServerError(res, t('Failed to discover OIDC endpoints'))
+          return
+        }
+        const discovery = res.data?.discovery
+        const authEndpoint = discovery?.authorization_endpoint
+        const tokenEndpoint = discovery?.token_endpoint
+        const userInfoEndpoint = discovery?.userinfo_endpoint
+        if (
+          !authEndpoint ||
+          !tokenEndpoint ||
+          !userInfoEndpoint ||
+          ![authEndpoint, tokenEndpoint, userInfoEndpoint].every((endpoint) => {
+            if (typeof endpoint !== 'string' || !URL.canParse(endpoint)) {
+              return false
+            }
+            const url = new URL(endpoint)
+            return (
+              (url.protocol === 'https:' || url.protocol === 'http:') &&
+              !url.username &&
+              !url.password
+            )
+          })
+        ) {
+          toast.error(t('Failed to discover OIDC endpoints'))
+          return
+        }
 
         finalValues = {
           ...values,
@@ -384,9 +420,11 @@ export function OAuthSection(props: OAuthSectionProps) {
 
       <SettingsSection title={t('OAuth Integrations')}>
         <Form {...form}>
-          <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
+          <SettingsForm
+            onSubmit={(event) => form.handleSubmit(onSubmit)(event)}
+          >
             <SettingsPageFormActions
-              onSave={form.handleSubmit(onSubmit)}
+              onSave={() => form.handleSubmit(onSubmit)()}
               onReset={handleReset}
               isSaving={form.formState.isSubmitting}
               isResetDisabled={!form.formState.isDirty}
@@ -637,6 +675,66 @@ export function OAuthSection(props: OAuthSectionProps) {
                   )}
                 />
 
+                <FormField
+                  control={form.control}
+                  name='oidc.select_account'
+                  render={({ field }) => (
+                    <SettingsSwitchItem>
+                      <SettingsSwitchContent>
+                        <FormLabel>{t('Allow account switching')}</FormLabel>
+                      </SettingsSwitchContent>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </SettingsSwitchItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='oidc.provider_logout'
+                  render={({ field }) => (
+                    <SettingsSwitchItem>
+                      <SettingsSwitchContent>
+                        <FormLabel>{t('Allow provider sign-out')}</FormLabel>
+                      </SettingsSwitchContent>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </SettingsSwitchItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name='oidc.end_session_endpoint'
+                  render={({ field }) => (
+                    <FormItem className='lg:col-span-2'>
+                      <FormLabel>{t('OIDC end session endpoint')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='url'
+                          placeholder='https://id.example.com/logout'
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Register this sign-out return URL with the provider.'
+                        )}{' '}
+                        <code className='break-all'>
+                          {props.serverAddress.replace(/\/+$/, '')}
+                          /api/user/auth/oidc-logout-return
+                        </code>
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
                 <FormField
                   control={form.control}
                   name='oidc.display_name'

@@ -20,6 +20,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, test } from 'vitest'
 
+import { formatLogQuota } from '@/lib/format'
+
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
@@ -52,7 +54,12 @@ function makeLog(other: LogOtherData): UsageLog {
   }
 }
 
-function renderDetails(isAdmin: boolean): void {
+function renderDetails(
+  isAdmin: boolean,
+  log = makeLog({
+    admin_info: { reject_reason: 'blocked by channel policy' },
+  })
+): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -63,11 +70,7 @@ function renderDetails(isAdmin: boolean): void {
   render(
     <QueryClientProvider client={queryClient}>
       <DetailsDialog
-        log={makeLog({
-          admin_info: {
-            reject_reason: 'blocked by channel policy',
-          },
-        })}
+        log={log}
         isAdmin={isAdmin}
         isRoot={false}
         open
@@ -97,5 +100,33 @@ describe('usage log reject reason', () => {
 
     expect(screen.queryByText('Reject Reason')).toBeNull()
     expect(screen.queryByText('blocked by channel policy')).toBeNull()
+  })
+})
+
+describe('Claude refusal settlement', () => {
+  const entry = {
+    ...makeLog({
+      admin_info: {
+        claude_refusal: 'cyber',
+        refusal_billing: 'official',
+        waived_quota: 123456,
+      },
+    }),
+    type: 2,
+    content: '',
+    model_name: 'claude',
+  }
+  test('shows administrators the applied rule and waived amount', () => {
+    renderDetails(true, entry)
+    expect(screen.getByText('Follow Anthropic pricing')).toBeVisible()
+    expect(screen.getByText('cyber')).toBeVisible()
+    expect(screen.getByText('Amount waived')).toBeVisible()
+    expect(screen.getByText(formatLogQuota(123456))).toBeVisible()
+  })
+  test('keeps internal billing decisions out of personal logs', () => {
+    renderDetails(false, entry)
+    expect(screen.queryByText('Follow Anthropic pricing')).toBeNull()
+    expect(screen.queryByText('cyber')).toBeNull()
+    expect(screen.queryByText('Amount waived')).toBeNull()
   })
 })

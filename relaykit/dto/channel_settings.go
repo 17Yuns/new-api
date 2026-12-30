@@ -6,21 +6,52 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 
-	"github.com/MoeForge/moego/regexp"
+	"github.com/QuantumNous/new-api/relaykit/match"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
+// VideoDeliverySettings applies only to video creation endpoints whose
+// upstream returns the media in the submission response. A nil setting keeps
+// the task plugin's native submit and polling protocol.
+type VideoDeliverySettings struct {
+	Mode             string `json:"mode"`
+	MaxResponseMB    int    `json:"max_response_mb"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
+	RetentionMinutes int    `json:"retention_minutes,omitempty"`
+	UseSyncEndpoint  bool   `json:"use_sync_endpoint,omitempty"`
+}
+
+func (v *VideoDeliverySettings) Validate() error {
+	if v == nil {
+		return nil
+	}
+	if v.Mode != "direct" && v.Mode != "gateway" {
+		return fmt.Errorf("invalid video delivery mode")
+	}
+	// Size is the entire upstream response, including Base64 and its envelope.
+	if v.MaxResponseMB < 1 || v.MaxResponseMB > 1024 || v.TimeoutSeconds < 1 || v.TimeoutSeconds > 86400 {
+		return fmt.Errorf("invalid video response size or timeout")
+	}
+	if v.RetentionMinutes < 0 || v.RetentionMinutes > 525600 || (v.Mode == "gateway" && v.RetentionMinutes == 0) {
+		return fmt.Errorf("invalid video retention period")
+	}
+	return nil
+}
+
 type ChannelSettings struct {
-	TaskPluginKey             string `json:"task_plugin_key,omitempty"`
-	ForceFormat               bool   `json:"force_format,omitempty"`
-	ThinkingToContent         bool   `json:"thinking_to_content,omitempty"`
-	Proxy                     string `json:"proxy"`
-	PassThroughBodyEnabled    bool   `json:"pass_through_body_enabled,omitempty"`
-	ResponsesWebSocketEnabled bool   `json:"responses_websocket_enabled,omitempty"`
-	SystemPrompt              string `json:"system_prompt,omitempty"`
-	SystemPromptOverride      bool   `json:"system_prompt_override,omitempty"`
+	VideoDelivery             *VideoDeliverySettings `json:"video_delivery,omitempty"`
+	ClaudeRefusalBilling      string                 `json:"claude_refusal_billing,omitempty"`
+	ConcurrencyLimit          int                    `json:"concurrency_limit,omitempty"`
+	ResponsesReasoningSummary bool                   `json:"responses_reasoning_summary,omitempty"`
+	TaskPluginKey             string                 `json:"task_plugin_key,omitempty"`
+	ForceFormat               bool                   `json:"force_format,omitempty"`
+	ThinkingToContent         bool                   `json:"thinking_to_content,omitempty"`
+	Proxy                     string                 `json:"proxy"`
+	PassThroughBodyEnabled    bool                   `json:"pass_through_body_enabled,omitempty"`
+	ResponsesWebSocketEnabled bool                   `json:"responses_websocket_enabled,omitempty"`
+	SystemPrompt              string                 `json:"system_prompt,omitempty"`
+	SystemPromptOverride      bool                   `json:"system_prompt_override,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins
@@ -36,9 +67,9 @@ type ChannelSettings struct {
 	// TLSInsecureSkipVerify accepts upstream certificates that fail
 	// verification, such as self-signed ones, for this channel only.
 	TLSInsecureSkipVerify bool `json:"tls_insecure_skip_verify,omitempty"`
-	// NoChargeEmptyFailure refunds a stream the upstream ends without sending
-	// a single event, for upstreams that do not bill such failures. Off keeps
-	// charging the estimate.
+	// NoChargeEmptyFailure waives failed generations with no output at
+	// settlement. Input-only operations such as embeddings remain billable.
+	// Streams with no events retain their original error and retry handling.
 	NoChargeEmptyFailure bool `json:"no_charge_empty_failure,omitempty"`
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
@@ -117,7 +148,22 @@ const (
 	AwsApiTypeMantle      AwsApiType = "mantle"
 )
 
+// ModelDiscoveryPolicy restricts automatic actions to explicitly managed
+// models. Paused and Missing are server-maintained observations.
+type ModelDiscoveryPolicy struct {
+	Action            string         `json:"action,omitempty"`
+	IntervalMinutes   int64          `json:"interval_minutes,omitempty"`
+	Consecutive       int            `json:"consecutive,omitempty"`
+	MaxMissingPercent int            `json:"max_missing_percent,omitempty"`
+	Notify            *bool          `json:"notify,omitempty"`
+	Managed           []string       `json:"managed,omitempty"`
+	Paused            []string       `json:"paused,omitempty"`
+	BulkMissing       bool           `json:"bulk_missing,omitempty"`
+	Missing           map[string]int `json:"missing,omitempty"`
+}
+
 type ChannelOtherSettings struct {
+	ModelDiscovery                        ModelDiscoveryPolicy  `json:"model_discovery,omitzero"`
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析
@@ -144,6 +190,9 @@ type ChannelOtherSettings struct {
 	// /v1/chat/completions endpoint. When unset, chat completions keep using
 	// the native /api/chat protocol.
 	OllamaOpenAIChat bool `json:"ollama_openai_chat,omitempty"`
+	// ChatCacheControl overrides detection of block-level cache_control on
+	// custom Chat endpoints. Nil uses the mapped model and upstream URL.
+	ChatCacheControl *bool `json:"chat_cache_control,omitempty"`
 	// ToolLossPolicy is a channel-level opt-in for request-phase conversion
 	// rejection. Empty follows the default allow policy. Accepted values:
 	// "", "allow", "safe", "strict".
@@ -231,10 +280,7 @@ type AdvancedCustomRouteAuth struct {
 	Value string `json:"value,omitempty"`
 }
 
-const (
-	advancedCustomModelPlaceholder = "{model}"
-	advancedCustomModelRegexPrefix = "re:"
-)
+const advancedCustomModelPlaceholder = "{model}"
 
 const (
 	advancedCustomEndpointPathOpenAIChat             = "/v1/chat/completions"
@@ -247,6 +293,7 @@ const (
 	advancedCustomEndpointPathJinaRerank             = "/v1/rerank"
 	advancedCustomEndpointPathImageGeneration        = "/v1/images/generations"
 	advancedCustomEndpointPathEmbeddings             = "/v1/embeddings"
+	advancedCustomEndpointPathOpenAIVideo            = "/v1/videos"
 )
 
 const (
@@ -386,6 +433,8 @@ func advancedCustomEndpointTypeFromIncomingPath(incomingPath string) (types.Endp
 		return types.EndpointTypeImageGeneration, true
 	case advancedCustomEndpointPathEmbeddings:
 		return types.EndpointTypeEmbeddings, true
+	case advancedCustomEndpointPathOpenAIVideo:
+		return types.EndpointTypeOpenAIVideo, true
 	default:
 		if isAdvancedCustomGeminiIncomingPath(incomingPath) {
 			return types.EndpointTypeGemini, true
@@ -402,47 +451,20 @@ func isAdvancedCustomGeminiIncomingPath(incomingPath string) bool {
 }
 
 func matchAdvancedCustomRouteModel(models []string, model string) bool {
-	normalizedModels := normalizeAdvancedCustomRouteModels(models)
-	if len(normalizedModels) == 0 {
-		return true
-	}
-	for _, allowedModel := range normalizedModels {
-		if matchAdvancedCustomRouteModelRule(allowedModel, model) {
+	// Older, unnormalized route lists may contain blank entries. Ignore
+	// them without allocating a normalized slice on every lookup.
+	hasRules := false
+	for _, rule := range models {
+		rule = strings.TrimSpace(rule)
+		if rule == "" {
+			continue
+		}
+		hasRules = true
+		if match.ModelRule.Match(model, rule) {
 			return true
 		}
 	}
-	return false
-}
-
-// advancedCustomModelRegexCache caches compiled route model patterns. Route model
-// matching runs on the request hot path (distributor affinity, ability filtering,
-// channel cache filtering, adaptor resolve), so patterns must not be recompiled per
-// request. Invalid patterns are cached as nil to avoid recompiling them as well.
-var advancedCustomModelRegexCache sync.Map // pattern string -> *regexp.Regexp (nil when invalid)
-
-func compileAdvancedCustomModelRegex(pattern string) *regexp.Regexp {
-	if cached, ok := advancedCustomModelRegexCache.Load(pattern); ok {
-		re, _ := cached.(*regexp.Regexp)
-		return re
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		re = nil
-	}
-	advancedCustomModelRegexCache.Store(pattern, re)
-	return re
-}
-
-func matchAdvancedCustomRouteModelRule(rule string, model string) bool {
-	if !strings.HasPrefix(rule, advancedCustomModelRegexPrefix) {
-		return rule == model
-	}
-	pattern := strings.TrimPrefix(rule, advancedCustomModelRegexPrefix)
-	if pattern == "" {
-		return false
-	}
-	re := compileAdvancedCustomModelRegex(pattern)
-	return re != nil && re.MatchString(model)
+	return !hasRules
 }
 
 func matchAdvancedCustomIncomingPath(configuredPath string, requestPath string) bool {
@@ -607,8 +629,11 @@ func validateAdvancedCustomRouteModels(index int, incomingPath string, models []
 
 	seenInRoute := make(map[string]struct{}, len(normalizedModels))
 	for _, model := range normalizedModels {
-		if err := validateAdvancedCustomRouteModelRule(index, incomingPath, model); err != nil {
-			return err
+		if err := match.ValidateModelRule(model); err != nil {
+			if err == match.ErrEmptyRegex {
+				return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is empty for incoming_path %s: %s", index, incomingPath, model)
+			}
+			return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is invalid for incoming_path %s: %s", index, incomingPath, model)
 		}
 		if _, exists := seenInRoute[model]; exists {
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].models contains duplicate model for incoming_path %s: %s", index, incomingPath, model)
@@ -618,20 +643,6 @@ func validateAdvancedCustomRouteModels(index int, incomingPath string, models []
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].models overlaps with advanced_routes[%d] for incoming_path %s: %s", index, existingIndex, incomingPath, model)
 		}
 		state.modelIndexes[model] = index
-	}
-	return nil
-}
-
-func validateAdvancedCustomRouteModelRule(index int, incomingPath string, model string) error {
-	if !strings.HasPrefix(model, advancedCustomModelRegexPrefix) {
-		return nil
-	}
-	pattern := strings.TrimPrefix(model, advancedCustomModelRegexPrefix)
-	if pattern == "" {
-		return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is empty for incoming_path %s: %s", index, incomingPath, model)
-	}
-	if _, err := regexp.Compile(pattern); err != nil {
-		return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is invalid for incoming_path %s: %s", index, incomingPath, model)
 	}
 	return nil
 }

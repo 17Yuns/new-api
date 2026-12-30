@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -26,6 +27,7 @@ type streamKeepAliveWriter struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	pingContext *gin.Context
+	nextPing    time.Time
 }
 
 func (writer *streamKeepAliveWriter) stop() {
@@ -86,9 +88,38 @@ func (writer *streamKeepAliveWriter) ping() error {
 	return PingData(writer.pingContext)
 }
 
+// HasStreamOutput distinguishes HTTP status committed by a heartbeat from
+// response data that makes another upstream attempt unsafe.
+func HasStreamOutput(c *gin.Context) bool {
+	if c.Writer == nil {
+		return false
+	}
+	writer := c.Writer
+	if keepAlive := keepAliveWriter(c); keepAlive != nil {
+		keepAlive.mutex.Lock()
+		defer keepAlive.mutex.Unlock()
+		writer = keepAlive.ResponseWriter
+	}
+	size := writer.Size()
+	if counter, ok := c.Get("event_stream_ping_bytes"); ok {
+		return int64(size) > counter.(*atomic.Int64).Load()
+	}
+	return size > 0
+}
+
 // StartStreamKeepAlive 按 interval 发送心跳，覆盖请求准备和重试；业务写入开始后交给流处理器。
 // 内层请求复用外层的保活，内层清理不会提前结束它。
 func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
+	if interval <= 0 {
+		interval = DefaultPingInterval
+	}
+	return StartDelayedStreamKeepAlive(c, interval, interval)
+}
+
+// StartDelayedStreamKeepAlive owns the writer until the first downstream
+// frame. An immediate ping commits 200 synchronously, before the next step
+// can report an upstream error.
+func StartDelayedStreamKeepAlive(c *gin.Context, delay, interval time.Duration) func() {
 	if previous := keepAliveWriter(c); previous != nil {
 		select {
 		case <-previous.done:
@@ -112,7 +143,14 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	pingContext.Writer = c.Writer
 	writer := &streamKeepAliveWriter{ResponseWriter: c.Writer, cancel: cancel, done: make(chan struct{}), pingContext: pingContext}
 	c.Writer = writer
-	go writer.keepAlive(ctx, interval)
+	if delay == 0 {
+		if writer.ping() != nil {
+			cancel()
+		}
+		delay = interval
+	}
+	writer.nextPing = time.Now().Add(delay)
+	go writer.keepAlive(ctx, delay, interval)
 	return writer.stop
 }
 
@@ -132,7 +170,7 @@ func keepAliveWriter(c *gin.Context) *streamKeepAliveWriter {
 	return nil
 }
 
-func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval time.Duration) {
+func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, delay, interval time.Duration) {
 	defer close(writer.done)
 	defer writer.cancel()
 	defer func() {
@@ -140,7 +178,7 @@ func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval tim
 			logger.LogDebug(writer.pingContext, "SSE ping goroutine panic recovered: %v", recovered)
 		}
 	}()
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTimer(delay)
 	defer ticker.Stop()
 	for {
 		select {
@@ -150,6 +188,8 @@ func (writer *streamKeepAliveWriter) keepAlive(ctx context.Context, interval tim
 			if ctx.Err() != nil || writer.ping() != nil {
 				return
 			}
+			writer.nextPing = time.Now().Add(interval)
+			ticker.Reset(interval)
 		}
 	}
 }
@@ -198,12 +238,12 @@ func requestContextDone(c *gin.Context) bool {
 
 func SetEventStreamHeaders(c *gin.Context) {
 	// 检查是否已经设置过头部
-	if _, exists := c.Get("event_stream_headers_set"); exists {
+	if _, exists := c.Get("event_stream_ping_bytes"); exists {
 		return
 	}
 
-	// 设置标志，表示头部已经设置过
-	c.Set("event_stream_headers_set", true)
+	// A copied ping context and subsequent group retries share the count.
+	c.Set("event_stream_ping_bytes", new(atomic.Int64))
 
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
@@ -275,8 +315,12 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
+	n, err := c.Writer.Write([]byte(": PING\n\n"))
+	if err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
+	}
+	if counter, ok := c.Get("event_stream_ping_bytes"); ok {
+		counter.(*atomic.Int64).Add(int64(n))
 	}
 	return FlushWriter(c)
 }
@@ -311,13 +355,27 @@ func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
 	}
 	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
+	StreamErrorEvent(c, format, apiError)
+	if format != types.RelayFormatClaude && format != types.RelayFormatGemini {
+		Done(c)
+	}
+}
+
+// StreamErrorEvent writes only the error frame. The caller owns stream termination.
+func StreamErrorEvent(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
 		return
 	}
+	if format == types.RelayFormatGemini {
+		_ = ObjectData(c, gin.H{"error": gin.H{
+			"code":    apiError.StatusCode,
+			"message": apiError.ToOpenAIError(upstreamURLs...).Message,
+		}})
+		return
+	}
 	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

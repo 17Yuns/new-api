@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -28,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -43,15 +45,26 @@ type testResult struct {
 	newAPIError *types.NewAPIError
 }
 
-func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
-	normalized := strings.TrimSpace(endpointType)
-	if normalized != "" {
-		return normalized
+func automaticChannelTestEndpoint(channel *model.Channel, name string) constant.EndpointType {
+	modelName := strings.ToLower(name)
+	switch {
+	case channel.Type == constant.ChannelTypeCodex:
+		return constant.EndpointTypeOpenAIResponse
+	case strings.Contains(modelName, "rerank"):
+		return constant.EndpointTypeJinaRerank
+	case strings.Contains(modelName, "embed"), strings.HasPrefix(modelName, "m3e"),
+		strings.Contains(modelName, "bge-"), channel.Type == constant.ChannelTypeMokaAI:
+		return constant.EndpointTypeEmbeddings
+	case strings.HasPrefix(modelName, "gpt-image-"), strings.HasPrefix(modelName, "openai/gpt-image-"),
+		channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(modelName, "seedream"):
+		return constant.EndpointTypeImageGeneration
+	case channel.Type == constant.ChannelTypeAnthropic:
+		return constant.EndpointTypeAnthropic
+	case strings.Contains(modelName, "codex"):
+		return constant.EndpointTypeOpenAIResponse
+	default:
+		return constant.EndpointTypeOpenAI
 	}
-	if channel != nil && channel.Type == constant.ChannelTypeCodex {
-		return string(constant.EndpointTypeOpenAIResponse)
-	}
-	return normalized
 }
 
 // providerTestEndpoints are the endpoints a task plugin channel test tries when
@@ -112,6 +125,10 @@ func newChannelTestContext(ctx context.Context, requestPath string) (*gin.Contex
 }
 
 func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+	return testChannelWithKey(ctx, channel, testUserID, testModel, endpointType, isStream, -1)
+}
+
+func testChannelWithKey(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool, recoveryIndex int) testResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -151,54 +168,35 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
-	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
-
-	requestPath := "/v1/chat/completions"
-
-	// 如果指定了端点类型，使用指定的端点类型
-	if endpointType != "" {
-		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
-			requestPath = endpointInfo.Path
-		}
-	} else {
-		// 如果没有指定端点类型，使用原有的自动检测逻辑
-
-		if strings.Contains(strings.ToLower(testModel), "rerank") {
-			requestPath = "/v1/rerank"
-		}
-
-		// 先判断是否为 Embedding 模型
-		if strings.Contains(strings.ToLower(testModel), "embedding") ||
-			strings.HasPrefix(testModel, "m3e") || // m3e 系列模型
-			strings.Contains(testModel, "bge-") || // bge 系列模型
-			strings.Contains(testModel, "embed") ||
-			channel.Type == constant.ChannelTypeMokaAI { // 其他 embedding 模型
-			requestPath = "/v1/embeddings" // 修改请求路径
-		}
-
-		// VolcEngine 图像生成模型
-		if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
-			requestPath = "/v1/images/generations"
-		}
-
-		// responses-only models
-		if strings.Contains(strings.ToLower(testModel), "codex") {
-			requestPath = "/v1/responses"
-		}
-
+	// Select one protocol for the URL, DTO and relay format. The original
+	// model remains the billing and policy key until ModelMappedHelper runs.
+	mappedModel, err := helper.ResolveMappedModel(testModel, normalizeChannelModelMapping(channel))
+	if err != nil {
+		return testResult{localErr: err, newAPIError: types.NewError(err, types.ErrorCodeChannelModelMappedError)}
 	}
-	// A task plugin channel tests on an endpoint its relay routes serve for the
-	// model: the default one when they serve it, else the first they serve.
-	if providerChannel && endpointType == "" {
-		if endpoint, ok := providerTestEndpoint(plugin.Meta, channel.GetOtherSettings().PluginRoutes, requestPath, testModel); ok {
-			endpointType = string(endpoint)
-			endpointInfo, _ := common.GetDefaultEndpointInfo(endpoint)
-			requestPath = strings.ReplaceAll(endpointInfo.Path, "{model}", testModel)
+	endpoint := constant.EndpointType(strings.TrimSpace(endpointType))
+	if endpoint == "" {
+		endpoint = automaticChannelTestEndpoint(channel, mappedModel)
+		if providerChannel {
+			defaultInfo, _ := common.GetDefaultEndpointInfo(endpoint)
+			if selected, ok := providerTestEndpoint(plugin.Meta, channel.GetOtherSettings().PluginRoutes, defaultInfo.Path, testModel); ok {
+				endpoint = selected
+			}
+		} else if endpoint == constant.EndpointTypeOpenAI &&
+			!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+			service.ShouldChatCompletionsUseResponsesGlobal(channel.Id, channel.Type, testModel) &&
+			!channel.GetSetting().PassThroughBodyEnabled {
+			endpoint = constant.EndpointTypeOpenAIResponse
 		}
 	}
+	endpointInfo, ok := common.GetDefaultEndpointInfo(endpoint)
+	if !ok {
+		return testResult{localErr: fmt.Errorf("unsupported channel test endpoint %q", endpoint)}
+	}
+	requestPath := strings.ReplaceAll(endpointInfo.Path, "{model}", testModel)
 	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
-	if isStream && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
+	if isStream && endpoint == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
 	}
 	c, w := newChannelTestContext(ctx, requestPath)
@@ -218,7 +216,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	group, _ := model.GetUserGroup(testUserID, false)
 	c.Set("group", group)
 
-	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
+	var newAPIError *types.NewAPIError
+	if recoveryIndex >= 0 {
+		newAPIError = middleware.SetupContextForChannelRecovery(c, channel, testModel, recoveryIndex)
+	} else {
+		newAPIError = middleware.SetupContextForSelectedChannel(c, channel, testModel)
+	}
 	if newAPIError != nil {
 		return testResult{
 			context:     c,
@@ -227,57 +230,29 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
-	// Determine relay format based on endpoint type or request path
 	var relayFormat types.RelayFormat
-	if endpointType != "" {
-		// 根据指定的端点类型设置 relayFormat
-		switch constant.EndpointType(endpointType) {
-		case constant.EndpointTypeOpenAI:
-			relayFormat = types.RelayFormatOpenAI
-		case constant.EndpointTypeOpenAIResponse:
-			relayFormat = types.RelayFormatOpenAIResponses
-		case constant.EndpointTypeOpenAIResponseCompact:
-			relayFormat = types.RelayFormatOpenAIResponsesCompaction
-		case constant.EndpointTypeAnthropic:
-			relayFormat = types.RelayFormatClaude
-		case constant.EndpointTypeGemini:
-			relayFormat = types.RelayFormatGemini
-		case constant.EndpointTypeJinaRerank:
-			relayFormat = types.RelayFormatRerank
-		case constant.EndpointTypeImageGeneration:
-			relayFormat = types.RelayFormatOpenAIImage
-		case constant.EndpointTypeEmbeddings:
-			relayFormat = types.RelayFormatEmbedding
-		default:
-			relayFormat = types.RelayFormatOpenAI
-		}
-	} else {
-		// 根据请求路径自动检测
+	switch endpoint {
+	case constant.EndpointTypeOpenAI:
 		relayFormat = types.RelayFormatOpenAI
-		if c.Request.URL.Path == "/v1/embeddings" {
-			relayFormat = types.RelayFormatEmbedding
-		}
-		if c.Request.URL.Path == "/v1/images/generations" {
-			relayFormat = types.RelayFormatOpenAIImage
-		}
-		if c.Request.URL.Path == "/v1/messages" {
-			relayFormat = types.RelayFormatClaude
-		}
-		if strings.Contains(c.Request.URL.Path, "/v1beta/models") {
-			relayFormat = types.RelayFormatGemini
-		}
-		if c.Request.URL.Path == "/v1/rerank" || c.Request.URL.Path == "/rerank" {
-			relayFormat = types.RelayFormatRerank
-		}
-		if c.Request.URL.Path == "/v1/responses" {
-			relayFormat = types.RelayFormatOpenAIResponses
-		}
-		if strings.HasPrefix(c.Request.URL.Path, "/v1/responses/compact") {
-			relayFormat = types.RelayFormatOpenAIResponsesCompaction
-		}
+	case constant.EndpointTypeOpenAIResponse:
+		relayFormat = types.RelayFormatOpenAIResponses
+	case constant.EndpointTypeOpenAIResponseCompact:
+		relayFormat = types.RelayFormatOpenAIResponsesCompaction
+	case constant.EndpointTypeAnthropic:
+		relayFormat = types.RelayFormatClaude
+	case constant.EndpointTypeGemini:
+		relayFormat = types.RelayFormatGemini
+	case constant.EndpointTypeJinaRerank:
+		relayFormat = types.RelayFormatRerank
+	case constant.EndpointTypeImageGeneration:
+		relayFormat = types.RelayFormatOpenAIImage
+	case constant.EndpointTypeEmbeddings:
+		relayFormat = types.RelayFormatEmbedding
+	default:
+		relayFormat = types.RelayFormatOpenAI
 	}
 
-	request := buildTestRequest(testModel, endpointType, channel, isStream)
+	request := buildTestRequest(testModel, string(endpoint), mappedModel, isStream)
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
@@ -495,6 +470,31 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
+		contentType, _, _ := strings.Cut(httpResp.Header.Get("Content-Type"), ";")
+		if strings.EqualFold(strings.TrimSpace(contentType), "text/html") {
+			service.CloseResponseBodyGracefully(httpResp)
+			message := common.NewMessage("The upstream returned HTML. Check the channel base URL and proxy routing.")
+			status := httpResp.StatusCode
+			if status == http.StatusOK {
+				status = http.StatusBadGateway
+			}
+			return testResult{context: c, localErr: message, newAPIError: types.NewOpenAIError(message, types.ErrorCodeBadResponseBody, status)}
+		}
+		// MiniMax may return an authorization error inside an HTTP 200 envelope.
+		// Inspect a bounded JSON prefix and leave every byte for the normal adapter.
+		if channel.Type == constant.ChannelTypeMiniMax && !strings.EqualFold(contentType, "text/event-stream") && (httpResp.StatusCode != http.StatusOK || !isStream || strings.EqualFold(contentType, "application/json")) {
+			reader := bufio.NewReaderSize(httpResp.Body, 8192)
+			httpResp.Body = struct {
+				io.Reader
+				io.Closer
+			}{reader, httpResp.Body}
+			prefix, _ := reader.Peek(reader.Size())
+			if ojson.GetBytes(prefix, "base_resp.status_code").String() == "1004" || ojson.GetBytes(prefix, "error.code").String() == "1004" {
+				service.CloseResponseBodyGracefully(httpResp)
+				message := common.NewMessage("MiniMax authorization failed (1004)")
+				return testResult{context: c, localErr: message, newAPIError: types.NewOpenAIError(message, "minimax_1004", http.StatusUnauthorized)}
+			}
+		}
 		if httpResp.StatusCode != http.StatusOK {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
 			common.SysError(common.LogText(
@@ -503,14 +503,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 				channel.Name,
 				channel.Type,
 				testModel,
-				endpointType,
+				endpoint,
 				httpResp.StatusCode,
 				err,
 			))
 			return testResult{
 				context:     c,
 				localErr:    err,
-				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, httpResp.StatusCode),
 			}
 		}
 	}
@@ -548,14 +548,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
-	quota, tieredResult := settleTestQuota(info, priceData, usage)
+	quota, tieredResult, inputTokens := service.ChannelTestQuota(c, info, usage)
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
 	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
 		ChannelId:        channel.Id,
-		PromptTokens:     usage.PromptTokens,
+		PromptTokens:     inputTokens,
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        info.OriginModelName,
 		TokenName:        "Model test",
@@ -587,29 +587,6 @@ func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Requ
 	return nil
 }
 
-func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage) (int, *billingexpr.TieredResult) {
-	if usage != nil && info != nil && info.TieredBillingSnapshot != nil {
-		isClaudeUsageSemantic := usage.UsageSemantic == "anthropic" || info.GetFinalRequestRelayFormat() == types.RelayFormatClaude
-		usedVars := billingexpr.UsedVars(info.TieredBillingSnapshot.ExprString)
-		if ok, quota, result := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, isClaudeUsageSemantic, usedVars)); ok {
-			return quota, result
-		}
-	}
-
-	quota := 0
-	if !priceData.UsePrice {
-		completionQuota := common.QuotaRound(float64(usage.CompletionTokens) * priceData.CompletionRatio)
-		quota = common.QuotaRound(float64(usage.PromptTokens) + float64(completionQuota))
-		quota = common.QuotaRound(float64(quota) * priceData.ModelRatio)
-		if priceData.ModelRatio != 0 && quota <= 0 {
-			quota = 1
-		}
-		return quota, nil
-	}
-
-	return common.QuotaFromFloat(priceData.ModelPrice * common.QuotaPerUnit), nil
-}
-
 func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage, tieredResult *billingexpr.TieredResult) *model.LogOther {
 	other := service.GenerateTextOtherInfo(c, info, priceData.ModelRatio, priceData.GroupRatioInfo.GroupRatio, priceData.CompletionRatio,
 		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
@@ -622,6 +599,9 @@ func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData ho
 func coerceTestUsage(usageAny any, isStream bool, estimatePromptTokens int) (*dto.Usage, error) {
 	switch u := usageAny.(type) {
 	case *dto.Usage:
+		if u == nil {
+			return nil, errors.New("usage is nil")
+		}
 		return u, nil
 	case dto.Usage:
 		return &u, nil
@@ -749,117 +729,68 @@ func detectErrorMessageFromJSONBytes(jsonBytes []byte) string {
 	return message
 }
 
-func buildTestRequest(model string, endpointType string, channel *model.Channel, isStream bool) dto.Request {
+func buildTestRequest(model, endpointType, mappedModel string, isStream bool) dto.Request {
 	testResponsesInput := json.RawMessage(`[{"role":"user","content":"hi"}]`)
 
-	// 根据端点类型构建不同的测试请求
-	if endpointType != "" {
-		switch constant.EndpointType(endpointType) {
-		case constant.EndpointTypeEmbeddings:
-			// 返回 EmbeddingRequest
-			return &dto.EmbeddingRequest{
-				Model: model,
-				Input: []any{"hello world"},
-			}
-		case constant.EndpointTypeImageGeneration:
-			// 返回 ImageRequest
-			return &dto.ImageRequest{
-				Model:  model,
-				Prompt: "a cute cat",
-				N:      lo.ToPtr(uint(1)),
-				Size:   "1024x1024",
-			}
-		case constant.EndpointTypeJinaRerank:
-			// 返回 RerankRequest
-			return &dto.RerankRequest{
-				Model:     model,
-				Query:     "What is Deep Learning?",
-				Documents: []any{"Deep Learning is a subset of machine learning.", "Machine learning is a field of artificial intelligence."},
-				TopN:      lo.ToPtr(2),
-			}
-		case constant.EndpointTypeOpenAIResponse:
-			// 返回 OpenAIResponsesRequest
-			return &dto.OpenAIResponsesRequest{
-				Model:  model,
-				Input:  json.RawMessage(`[{"role":"user","content":"hi"}]`),
-				Stream: lo.ToPtr(isStream),
-			}
-		case constant.EndpointTypeOpenAIResponseCompact:
-			// 返回 OpenAIResponsesCompactionRequest
-			return &dto.OpenAIResponsesCompactionRequest{
-				Model: model,
-				Input: testResponsesInput,
-			}
-		case constant.EndpointTypeAnthropic:
-			return &dto.ClaudeRequest{
-				Model:     model,
-				Stream:    lo.ToPtr(isStream),
-				MaxTokens: lo.ToPtr(uint(16)),
-				Messages: []dto.ClaudeMessage{
-					{
-						Role:    "user",
-						Content: "hi",
-					},
-				},
-			}
-		case constant.EndpointTypeGemini:
-			return &dto.GeminiChatRequest{
-				Contents: []dto.GeminiChatContent{
-					{
-						Role:  "user",
-						Parts: []dto.GeminiPart{{Text: "hi"}},
-					},
-				},
-				GenerationConfig: dto.GeminiChatGenerationConfig{
-					MaxOutputTokens: lo.ToPtr(uint(3000)),
-				},
-			}
-		case constant.EndpointTypeOpenAI:
-			req := &dto.GeneralOpenAIRequest{
-				Model:  model,
-				Stream: lo.ToPtr(isStream),
-				Messages: []dto.Message{
-					{
-						Role:    "user",
-						Content: "hi",
-					},
-				},
-				MaxTokens: lo.ToPtr(uint(16)),
-			}
-			if isStream {
-				req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
-			}
-			return req
+	switch constant.EndpointType(endpointType) {
+	case constant.EndpointTypeEmbeddings:
+		// 返回 EmbeddingRequest
+		return &dto.EmbeddingRequest{
+			Model: model,
+			Input: []any{"hello world"},
 		}
-	}
-
-	// 自动检测逻辑（保持原有行为）
-	if strings.Contains(strings.ToLower(model), "rerank") {
+	case constant.EndpointTypeImageGeneration:
+		// 返回 ImageRequest
+		return &dto.ImageRequest{
+			Model:  model,
+			Prompt: "a cute cat",
+			N:      lo.ToPtr(uint(1)),
+			Size:   "1024x1024",
+		}
+	case constant.EndpointTypeJinaRerank:
+		// 返回 RerankRequest
 		return &dto.RerankRequest{
 			Model:     model,
 			Query:     "What is Deep Learning?",
 			Documents: []any{"Deep Learning is a subset of machine learning.", "Machine learning is a field of artificial intelligence."},
 			TopN:      lo.ToPtr(2),
 		}
-	}
-
-	// 先判断是否为 Embedding 模型
-	if strings.Contains(strings.ToLower(model), "embedding") ||
-		strings.HasPrefix(model, "m3e") ||
-		strings.Contains(model, "bge-") {
-		// 返回 EmbeddingRequest
-		return &dto.EmbeddingRequest{
-			Model: model,
-			Input: []any{"hello world"},
-		}
-	}
-
-	// Responses-only models (e.g. codex series)
-	if strings.Contains(strings.ToLower(model), "codex") {
+	case constant.EndpointTypeOpenAIResponse:
+		// 返回 OpenAIResponsesRequest
 		return &dto.OpenAIResponsesRequest{
 			Model:  model,
-			Input:  json.RawMessage(`[{"role":"user","content":"hi"}]`),
+			Input:  testResponsesInput,
 			Stream: lo.ToPtr(isStream),
+		}
+	case constant.EndpointTypeOpenAIResponseCompact:
+		// 返回 OpenAIResponsesCompactionRequest
+		return &dto.OpenAIResponsesCompactionRequest{
+			Model: model,
+			Input: testResponsesInput,
+		}
+	case constant.EndpointTypeAnthropic:
+		return &dto.ClaudeRequest{
+			Model:     model,
+			Stream:    lo.ToPtr(isStream),
+			MaxTokens: lo.ToPtr(uint(16)),
+			Messages: []dto.ClaudeMessage{
+				{
+					Role:    "user",
+					Content: "hi",
+				},
+			},
+		}
+	case constant.EndpointTypeGemini:
+		return &dto.GeminiChatRequest{
+			Contents: []dto.GeminiChatContent{
+				{
+					Role:  "user",
+					Parts: []dto.GeminiPart{{Text: "hi"}},
+				},
+			},
+			GenerationConfig: dto.GeminiChatGenerationConfig{
+				MaxOutputTokens: lo.ToPtr(uint(3000)),
+			},
 		}
 	}
 
@@ -875,16 +806,16 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 		},
 	}
 	if isStream {
-		testRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
+		testRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: new(true)}
 	}
 
-	if dto.IsOpenAIReasoningOModel(model) {
+	if dto.IsOpenAIReasoningOModel(mappedModel) {
 		testRequest.MaxCompletionTokens = lo.ToPtr(uint(16))
-	} else if strings.Contains(model, "thinking") {
-		if !strings.Contains(model, "claude") {
+	} else if strings.Contains(mappedModel, "thinking") {
+		if !strings.Contains(mappedModel, "claude") {
 			testRequest.MaxTokens = lo.ToPtr(uint(50))
 		}
-	} else if strings.Contains(model, "gemini") {
+	} else if strings.Contains(mappedModel, "gemini") {
 		testRequest.MaxTokens = lo.ToPtr(uint(3000))
 	} else {
 		testRequest.MaxTokens = lo.ToPtr(uint(16))
@@ -969,10 +900,78 @@ type channelTestSummary struct {
 }
 
 func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64) channelTestSummary {
+	if channel.Status == common.ChannelStatusManuallyDisabled || ctx.Err() != nil {
+		return channelTestSummary{}
+	}
+	if !common.AutomaticEnableChannelEnabled || !channel.ChannelInfo.IsMultiKey || !channelHasAutoDisabledKeys(channel) {
+		return testChannelHealth(ctx, channel, testUserID, allowDisable, disableThreshold, -1)
+	}
+
+	// Probe disabled keys only from the task's private snapshot. Recovery
+	// never makes them available to normal requests before a successful test.
+	var summary channelTestSummary
+	if allowDisable && channel.Status == common.ChannelStatusEnabled && hasEnabledMultiKey(channel) {
+		summary = testChannelHealth(ctx, channel, testUserID, allowDisable, disableThreshold, -1)
+	}
+	var passed []int
+	for index := range channel.GetKeys() {
+		if ctx.Err() != nil || !common.AutomaticEnableChannelEnabled {
+			return summary
+		}
+		if channel.ChannelInfo.MultiKeyStatusList[index] != common.ChannelStatusAutoDisabled {
+			continue
+		}
+		if summary.Tested > 0 && common.RequestInterval > 0 {
+			select {
+			case <-ctx.Done():
+				return summary
+			case <-time.After(common.RequestInterval):
+			}
+		}
+		probe := testChannelHealth(ctx, channel, testUserID, false, disableThreshold, index)
+		summary.Tested += probe.Tested
+		summary.Succeeded += probe.Succeeded
+		summary.Failed += probe.Failed
+		if probe.Succeeded > 0 {
+			passed = append(passed, index)
+		}
+	}
+	if len(passed) > 0 && ctx.Err() == nil && common.AutomaticEnableChannelEnabled {
+		changed, err := model.RecoverAutoDisabledKeys(channel, passed)
+		if err != nil {
+			common.SysError(common.LogText("failed to recover channel keys: channel_id=%d, error=%v", channel.Id, err))
+		} else if changed {
+			summary.Enabled++
+		}
+	}
+	return summary
+}
+
+func channelHasAutoDisabledKeys(channel *model.Channel) bool {
+	if !channel.ChannelInfo.IsMultiKey {
+		return false
+	}
+	for _, status := range channel.ChannelInfo.MultiKeyStatusList {
+		if status == common.ChannelStatusAutoDisabled {
+			return true
+		}
+	}
+	return false
+}
+
+func testChannelHealth(ctx context.Context, channel *model.Channel, testUserID int, allowDisable bool, disableThreshold int64, recoveryIndex int) channelTestSummary {
 	summary := channelTestSummary{}
 	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
 	tik := time.Now()
-	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
+	stream := shouldUseStreamForAutomaticChannelTest(channel)
+	result := testChannelWithKey(ctx, channel, testUserID, "", "", stream, recoveryIndex)
+	// Retry only an explicit stream requirement, never an arbitrary 400.
+	if !stream && ctx.Err() == nil && result.newAPIError != nil && result.newAPIError.StatusCode == http.StatusBadRequest {
+		message := strings.ToLower(result.newAPIError.Error())
+		if strings.Contains(message, "stream mode is required") || strings.Contains(message, "stream must be true") || strings.Contains(message, "stream must be set to true") {
+			result = testChannelWithKey(ctx, channel, testUserID, "", "", true, recoveryIndex)
+		}
+	}
 	milliseconds := time.Since(tik).Milliseconds()
 	if ctx.Err() != nil {
 		return summary
@@ -999,18 +998,18 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 		}
 	}
 
-	if newAPIError == nil {
+	if newAPIError == nil && result.localErr == nil {
 		summary.Succeeded++
 	} else {
 		summary.Failed++
 	}
 
-	if allowDisable && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
+	if allowDisable && result.context != nil && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
 		processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, nil)
 		summary.Disabled++
 	}
 
-	if result.localErr == nil && !isChannelEnabled && service.ShouldEnableChannel(newAPIError, channel.Status) {
+	if recoveryIndex < 0 && result.localErr == nil && !isChannelEnabled && service.ShouldEnableChannel(newAPIError, channel.Status) {
 		service.EnableChannel(channel.Id, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.Name)
 		summary.Enabled++
 	}
@@ -1176,7 +1175,8 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*m
 		if mode == operation_setting.ChannelTestModeAutoBanOnly && !channel.GetAutoBan() {
 			continue
 		}
-		if mode == operation_setting.ChannelTestModePassiveRecovery && channel.Status != common.ChannelStatusAutoDisabled {
+		if mode == operation_setting.ChannelTestModePassiveRecovery && channel.Status != common.ChannelStatusAutoDisabled &&
+			!(common.AutomaticEnableChannelEnabled && channelHasAutoDisabledKeys(channel)) {
 			continue
 		}
 		selected = append(selected, channel)

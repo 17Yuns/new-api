@@ -58,6 +58,36 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
+// CloseStreamOnCancel interrupts synchronous provider reads when the client
+// disconnects. The returned cleanup also closes the body on early returns.
+func CloseStreamOnCancel(ctx context.Context, body io.Closer) func() {
+	closeBody := sync.OnceFunc(func() { _ = body.Close() })
+	stop := context.AfterFunc(ctx, closeBody)
+	return func() {
+		stop()
+		closeBody()
+	}
+}
+
+// TrackGenerationStream supplies terminal tracking for adaptors that own
+// their scanner (e.g. NDJSON). They mark protocol success/failure themselves.
+// Do not synthesize SSE no-event errors here: these transports keep their
+// original response and retry behavior even when the upstream ends early.
+func TrackGenerationStream(c *gin.Context, info *relaycommon.RelayInfo, scanner *bufio.Scanner) func() {
+	status := relaycommon.NewStreamStatus()
+	status.RequireTerminal()
+	info.StreamStatus = status
+	return func() {
+		if info.Generation.DownstreamStopped || c.Request != nil && c.Request.Context().Err() != nil {
+			status.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
+		} else if err := scanner.Err(); err != nil {
+			status.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)
+		} else {
+			status.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+		}
+	}
+}
+
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
@@ -151,8 +181,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	// Finish the request keepalive before changing headers. The scanner owns
 	// subsequent ping and data writes through its shared write mutex.
+	var nextPing time.Time
 	if writer := keepAliveWriter(c); writer != nil {
 		writer.stop()
+		nextPing = writer.nextPing
 	}
 
 	// 无条件新建 StreamStatus
@@ -188,12 +220,20 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	generalSettings := operation_setting.GetGeneralSetting()
 	pingEnabled := generalSettings.PingIntervalEnabled && !info.DisablePing
 	pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
+	if info.ScheduledHeartbeat {
+		pingEnabled = info.HeartbeatInterval > 0 && !info.DisablePing
+		pingInterval = info.HeartbeatInterval
+	}
 	if pingInterval <= 0 {
 		pingInterval = DefaultPingInterval
 	}
 
 	if pingEnabled {
-		pingTicker = time.NewTicker(pingInterval)
+		firstDelay := pingInterval
+		if info.ScheduledHeartbeat && !nextPing.IsZero() {
+			firstDelay = max(time.Until(nextPing), time.Nanosecond)
+		}
+		pingTicker = time.NewTicker(firstDelay)
 	}
 
 	logger.LogDebug(c, "relay timeout seconds: %d", common.RelayTimeout)
@@ -253,6 +293,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 					func() {
 						writeMutex.Lock()
 						defer writeMutex.Unlock()
+						if info.ScheduledHeartbeat {
+							pingTicker.Reset(pingInterval)
+						}
 						err = PingData(c)
 					}()
 					if err != nil {
@@ -294,6 +337,21 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
+				// An empty queue entry is an upstream comment. Forward a neutral
+				// heartbeat only after the response has started. Never leak the
+				// comment text or commit the HTTP status before a retry.
+				if data == "" {
+					if c.Writer.Written() && !info.DisablePing {
+						if err := PingData(c); err != nil {
+							info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
+							sr.Stop(err)
+						}
+					}
+					return
+				}
+				if info.ScheduledHeartbeat && pingTicker != nil {
+					pingTicker.Reset(pingInterval)
+				}
 				dataHandler(data, sr)
 			}()
 			if sr.IsStopped() {
@@ -333,6 +391,16 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			data, hasDataPrefix := strings.CutPrefix(data, "data:")
 			data = strings.TrimSpace(data)
 			if !hasDataPrefix && data != "[DONE]" {
+				if strings.HasPrefix(data, ":") && info.ReceivedResponseCount != receivedBefore && !info.DisablePing {
+					select {
+					case dataChan <- "":
+					case <-ctx.Done():
+						return
+					case <-stopChan:
+						return
+					}
+					continue
+				}
 				field, _, _ := strings.Cut(data, ":")
 				sseField := field == "" || field == "event" || field == "id" || field == "retry"
 				if info.ReceivedResponseCount == receivedBefore && !sseField && nonEventText.Len() < maxNonEventText {

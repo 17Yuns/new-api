@@ -1,18 +1,20 @@
 package minimax
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetRequestURLForImageGeneration(t *testing.T) {
@@ -57,14 +59,14 @@ func TestConvertImageRequest(t *testing.T) {
 		t.Fatalf("ConvertImageRequest returned error: %v", err)
 	}
 
-	body, err := json.Marshal(got)
+	body, err := common.Marshal(got)
 	if err != nil {
-		t.Fatalf("json.Marshal returned error: %v", err)
+		t.Fatalf("common.Marshal returned error: %v", err)
 	}
 
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("json.Unmarshal returned error: %v", err)
+	if err := common.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("common.Unmarshal returned error: %v", err)
 	}
 
 	if payload["model"] != "image-01" {
@@ -134,4 +136,23 @@ func ioNopCloser(body string) nopReadCloser {
 
 func uintPtr(v uint) *uint {
 	return &v
+}
+
+func TestSpeechUsesMappedModelAfterMetadata(t *testing.T) {
+	for _, metadata := range []string{"", `{"model":"client-alias","voice_setting":{"voice_id":"custom"}}`} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{
+			RelayMode: relayconstant.RelayModeAudioSpeech, OriginModelName: "client-alias",
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "speech-2.6-turbo"},
+		}
+		body, err := (&Adaptor{}).ConvertAudioRequest(ctx, info, dto.AudioRequest{Model: info.UpstreamModelName, Input: "hello", Metadata: []byte(metadata)})
+		require.NoError(t, err)
+		var out MiniMaxTTSRequest
+		require.NoError(t, common.DecodeJson(body, &out))
+		assert.Equal(t, info.UpstreamModelName, out.Model)
+		assert.Equal(t, "client-alias", info.OriginModelName)
+		if metadata != "" {
+			assert.Equal(t, "custom", out.VoiceSetting.VoiceID)
+		}
+	}
 }

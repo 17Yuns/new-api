@@ -60,6 +60,13 @@ func TestServeFrontendFilesCompressesEachFileOnce(t *testing.T) {
 	require.Equal(t, http.StatusOK, plain.Code)
 	assert.Empty(t, plain.Header().Get("Content-Encoding"))
 	assert.Equal(t, script, plain.Body.Bytes())
+	assert.Equal(t, "Accept-Encoding", plain.Header().Get("Vary"))
+	for _, encoding := range []string{"gzip;q=0", "br, gzip; q=0.000, *;q=1", "notgzip", "gzip;q=invalid"} {
+		response := performFrontendRequest(router, http.MethodGet, "/static/js/app.js", encoding)
+		assert.Empty(t, response.Header().Get("Content-Encoding"), encoding)
+		assert.Equal(t, script, response.Body.Bytes(), encoding)
+		assert.Equal(t, "Accept-Encoding", response.Header().Get("Vary"))
+	}
 	frontendFS.opens.Store(0)
 
 	responses := make([]*httptest.ResponseRecorder, 8)
@@ -91,6 +98,11 @@ func TestServeFrontendFilesCompressesEachFileOnce(t *testing.T) {
 	assert.Empty(t, head.Body.Bytes())
 	assert.Equal(t, int32(1), frontendFS.opens.Load(), "the file must be read and compressed once")
 
+	for _, encoding := range []string{"GZIP", "br, gzip; q=0.5"} {
+		response := performFrontendRequest(router, http.MethodGet, "/static/js/app.js", encoding)
+		assert.Equal(t, "gzip", response.Header().Get("Content-Encoding"), encoding)
+		assert.Equal(t, responses[0].Body.Bytes(), response.Body.Bytes())
+	}
 	png := performFrontendRequest(router, http.MethodGet, "/logo.png", "gzip")
 	assert.Equal(t, http.StatusOK, png.Code)
 	assert.Empty(t, png.Header().Get("Content-Encoding"))

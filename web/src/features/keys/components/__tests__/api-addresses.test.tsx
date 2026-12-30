@@ -49,6 +49,27 @@ function renderAddresses(status: StatusData) {
   )
 }
 
+it('skips malformed cached addresses and keeps valid routes available', async () => {
+  renderAddresses({
+    api_info: [
+      null,
+      { route: {}, url: 'https://bad.invalid' },
+      {
+        route: 'Usable',
+        url: 'https://api.example.com',
+        description: '',
+        color: 'blue',
+      },
+    ],
+  })
+  expect(screen.getByText('Usable')).toBeVisible()
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  act(() => {
+    client.setQueryData(STATUS_QUERY_KEY, { api_info: '[]' })
+  })
+  expect(await screen.findByText(window.location.origin)).toBeVisible()
+})
+
 it('shows every configured route immediately without opening a dropdown and copies only the chosen URL', async () => {
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, 'writeText')

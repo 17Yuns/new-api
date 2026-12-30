@@ -25,6 +25,29 @@ type precompressedFile struct {
 	err         error
 }
 
+// AcceptsGzip checks complete coding names and honors a client's explicit
+// opt-out, including when gzip is one of several advertised encodings.
+func AcceptsGzip(header http.Header) bool {
+	for _, value := range header.Values("Accept-Encoding") {
+		for entry := range strings.SplitSeq(value, ",") {
+			coding, params, hasParams := strings.Cut(entry, ";")
+			if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+				continue
+			}
+			if !hasParams {
+				return true
+			}
+			key, value, ok := strings.Cut(params, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(key), "q") {
+				return false
+			}
+			q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			return err == nil && q > 0 && q <= 1
+		}
+	}
+	return false
+}
+
 // ServeFrontendFiles serves files from the embedded frontend build. The build
 // never changes while the process runs, so each file is gzip-compressed once
 // and the bytes are reused, instead of recompressing multi-megabyte chunks on
@@ -40,7 +63,9 @@ func ServeFrontendFiles(frontendFS static.ServeFileSystem) gin.HandlerFunc {
 			return
 		}
 		c.Abort()
-		if !strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") ||
+		// Vary belongs on both representations, including the first plain hit.
+		c.Writer.Header().Add("Vary", "Accept-Encoding")
+		if !AcceptsGzip(c.Request.Header) ||
 			ginGzip.DefaultExcludedExtentions.Contains(path.Ext(urlPath)) ||
 			strings.HasSuffix(urlPath, "/index.html") {
 			fileServer.ServeHTTP(c.Writer, c.Request)
@@ -98,7 +123,6 @@ func ServeFrontendFiles(frontendFS static.ServeFileSystem) gin.HandlerFunc {
 		// Range requests get the whole body; a server may ignore Range.
 		header := c.Writer.Header()
 		header.Set("Content-Encoding", "gzip")
-		header.Set("Vary", "Accept-Encoding")
 		header.Set("Content-Type", file.contentType)
 		header.Set("Content-Length", strconv.Itoa(len(file.body)))
 		c.Writer.WriteHeader(http.StatusOK)

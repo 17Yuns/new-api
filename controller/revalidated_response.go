@@ -12,9 +12,10 @@ import (
 const etagVersionPublicContent = "public-content:v1"
 
 type publicContentResponse struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-	Data    string `json:"data"`
+	Success       bool   `json:"success"`
+	Message       string `json:"message"`
+	Data          string `json:"data"`
+	TrustedOrigin string `json:"trusted_origin,omitempty"`
 }
 
 // serveRevalidatedJSON writes public content as JSON with a weak
@@ -26,10 +27,15 @@ type publicContentResponse struct {
 // Accept-Encoding keeps the gzip and identity encodings apart in shared
 // caches.
 func serveRevalidatedJSON(c *gin.Context, content string) {
+	servePublicContent(c, content, "")
+}
+
+func servePublicContent(c *gin.Context, content, origin string) {
 	body, err := common.Marshal(publicContentResponse{
-		Success: true,
-		Message: "",
-		Data:    content,
+		Success:       true,
+		Message:       "",
+		Data:          content,
+		TrustedOrigin: origin,
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -40,6 +46,9 @@ func serveRevalidatedJSON(c *gin.Context, content string) {
 	}
 
 	etag := common.ETagFor(etagVersionPublicContent, content)
+	if origin != "" {
+		etag = common.ETagFor("trusted-home:v1", string(body))
+	}
 
 	c.Header("ETag", etag)
 	c.Header("Cache-Control", "no-cache")

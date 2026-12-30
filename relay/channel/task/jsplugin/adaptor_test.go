@@ -1133,6 +1133,75 @@ export function parseBatchResult() { return {}; }
 	}
 }
 
+func TestSoraVideoArtifactUsesUncredentialedResultOrProviderContent(t *testing.T) {
+	source, err := plugins.Source("sora")
+	require.NoError(t, err)
+	plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		data        string
+		channelType int
+		useResult   bool
+	}{
+		{`{"video_url":"https://cdn.example/video.mp4"}`, 1, true},
+		{`{"metadata":{"url":"https://cdn.example/video.mp4"}}`, 1, true},
+		{`{"video_url":"https://provider.example/v1/videos/actual/content"}`, 1, false},
+		{`{"video_url":"https://cdn.example/video.mp4"}`, 60, false},
+		{`{"status":"completed"}`, 1, false},
+	} {
+		a := New(plugin)
+		a.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", ChannelType: tc.channelType, ApiKey: "test"}})
+		task := &model.Task{TaskID: "public", Status: model.TaskStatusSuccess, PrivateData: model.TaskPrivateData{UpstreamTaskID: "actual"}, Data: []byte(tc.data)}
+		req, err := a.BuildContentRequest(t.Context(), task, "video", channel.TaskArtifactClientRequest{Method: http.MethodHead})
+		require.NoError(t, err)
+		require.NotNil(t, req)
+		assert.Equal(t, http.MethodHead, req.Method)
+		assert.Equal(t, tc.useResult, req.Credentialless)
+		if tc.useResult {
+			assert.Equal(t, "https://cdn.example/video.mp4", req.URL)
+			assert.Empty(t, req.Headers)
+		} else {
+			assert.Equal(t, "https://provider.example/v1/videos/actual/content", req.URL)
+			assert.NotEmpty(t, req.Headers)
+		}
+	}
+}
+
+func TestTaskAdaptorVideoContent(t *testing.T) {
+	plugin, err := pluginruntime.NewRegistry().Register(mockPlugin, pluginruntime.Options{})
+	require.NoError(t, err)
+	adaptor := New(plugin)
+	for _, tc := range []struct {
+		name        string
+		resultURL   string
+		data        string
+		discarded   bool
+		wantContent bool
+	}{
+		{name: "direct result", resultURL: "https://cdn.example/file.mp4", wantContent: true},
+		{name: "discarded result", resultURL: "https://cdn.example/file.mp4", discarded: true},
+		{name: "proxy without source", resultURL: "https://gateway.example/v1/videos/task_public/content"},
+		{name: "legacy video", data: `{"content":{"video_url":"https://cdn.example/file.mp4"}}`, wantContent: true},
+		{name: "non-video artifact", data: `{"url":"https://cdn.example/poster.jpg"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := &model.Task{TaskID: "task_public", Status: model.TaskStatusSuccess,
+				PrivateData: model.TaskPrivateData{ResultURL: tc.resultURL, ResultDiscarded: tc.discarded},
+				Data:        []byte(tc.data),
+			}
+			rendered, err := adaptor.ConvertToOpenAIVideo(task)
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, common.Unmarshal(rendered, &fields))
+			if tc.wantContent {
+				assert.Contains(t, fields["video_url"], "/v1/videos/task_public/content")
+			} else {
+				assert.NotContains(t, fields, "video_url")
+			}
+		})
+	}
+}
+
 func TestTaskAdaptorPreservesSoraVideoResponseFields(t *testing.T) {
 	source, err := plugins.Source("sora")
 	require.NoError(t, err)
@@ -1150,13 +1219,16 @@ func TestTaskAdaptorPreservesSoraVideoResponseFields(t *testing.T) {
 	} {
 		t.Run(string(tc.status), func(t *testing.T) {
 			task := &model.Task{
-				TaskID:      "task_public",
-				Status:      tc.status,
-				Progress:    "42%",
-				CreatedAt:   100,
-				FinishTime:  200,
-				Properties:  model.Properties{OriginModelName: "origin-model"},
-				PrivateData: model.TaskPrivateData{UpstreamTaskID: "upstream-task-id"},
+				TaskID:     "task_public",
+				Status:     tc.status,
+				Progress:   "42%",
+				CreatedAt:  100,
+				FinishTime: 200,
+				Properties: model.Properties{OriginModelName: "origin-model"},
+				PrivateData: model.TaskPrivateData{
+					UpstreamTaskID: "upstream-task-id",
+					Execution:      &model.TaskExecutionSnapshot{TaskPlugin: &model.TaskPluginSnapshot{Key: "sora"}},
+				},
 				Data: []byte(`{
 					"id":"upstream-task-id","task_id":"upstream-task-id",
 					"object":"provider-video","model":"provider-model",
@@ -1183,7 +1255,9 @@ func TestTaskAdaptorPreservesSoraVideoResponseFields(t *testing.T) {
 			assert.Equal(t, float64(100), fields["created_at"])
 			if tc.status == model.TaskStatusSuccess {
 				assert.Equal(t, float64(200), fields["completed_at"])
+				assert.Contains(t, fields["video_url"], "/v1/videos/task_public/content")
 			} else {
+				assert.NotContains(t, fields, "video_url")
 				assert.NotContains(t, fields, "completed_at")
 			}
 			assert.Equal(t, "https://cdn.example/video.mp4", fields["url"])

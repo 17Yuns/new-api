@@ -451,3 +451,98 @@ describe('responses websocket quick option', () => {
     }
   )
 })
+
+test('round trips the per-channel limits and compatibility rules on create and edit', () => {
+  const channel = channelSchema.parse({
+    id: 5,
+    name: 'Claude',
+    type: 14,
+    key: '',
+    status: 1,
+    created_time: 0,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    setting: JSON.stringify({
+      claude_refusal_billing: 'official',
+      concurrency_limit: 31,
+      responses_reasoning_summary: true,
+    }),
+  })
+  const values = transformChannelToFormDefaults(channel)
+  expect(values.claude_refusal_billing).toBe('official')
+  for (const entry of [
+    transformFormDataToCreatePayload(values).channel,
+    transformFormDataToUpdatePayload(values, channel.id),
+  ]) {
+    expect(JSON.parse(entry.setting ?? '{}')).toMatchObject(
+      JSON.parse(channel.setting ?? '{}')
+    )
+  }
+})
+
+test('preserves model discovery rules and paused models after editing', () => {
+  const policy = {
+    action: 'pause',
+    interval_minutes: 12,
+    consecutive: 4,
+    max_missing_percent: 35,
+    notify: false,
+    managed: ['m1'],
+    paused: ['m1'],
+  }
+  const channel = channelSchema.parse({
+    id: 6,
+    name: 'Discovery',
+    type: 1,
+    key: '',
+    status: 1,
+    created_time: 0,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    models: 'm1,manual',
+    settings: JSON.stringify({
+      upstream_model_update_check_enabled: true,
+      model_discovery: policy,
+    }),
+  })
+  const form = transformChannelToFormDefaults(channel)
+  expect(form.model_discovery?.managed).toEqual(['m1'])
+  const update = transformFormDataToUpdatePayload(form, channel.id)
+  expect(JSON.parse(update.settings ?? '{}').model_discovery).toMatchObject(
+    policy
+  )
+})
+
+test('retains video limits on edit and removes the override in native mode', () => {
+  const video_delivery = {
+    mode: 'gateway',
+    max_response_mb: 37,
+    timeout_seconds: 300,
+    retention_minutes: 45,
+    use_sync_endpoint: true,
+  }
+  const channel = channelSchema.parse({
+    id: 7,
+    name: 'Video',
+    type: 1,
+    key: '',
+    status: 1,
+    created_time: 0,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    setting: JSON.stringify({ video_delivery }),
+  })
+  const values = transformChannelToFormDefaults(channel)
+  const persisted = () =>
+    JSON.parse(
+      transformFormDataToUpdatePayload(values, channel.id).setting ?? '{}'
+    ).video_delivery
+  expect(persisted()).toEqual(video_delivery)
+  values.video_mode = 'direct'
+  expect(persisted().retention_minutes).toBeUndefined()
+  values.video_mode = 'native'
+  expect(persisted()).toBeUndefined()
+})

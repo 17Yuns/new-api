@@ -378,3 +378,31 @@ func BenchmarkRequestDeepCopy(b *testing.B) {
 		}
 	}
 }
+
+func TestModelMappingToolAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name, toolType string
+		request        dto.Request
+	}{
+		{"advisor", "advisor_20260301", &dto.ClaudeRequest{}},
+		{"image", "image_generation", &dto.OpenAIResponsesRequest{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"model":"primary","tools":[{"type":"%s","model":"secondary","limit":0},{"type":"function","name":"tool","parameters":{"properties":{"z":{},"a":{},"model":{"default":"secondary"}}}}]}`, tc.toolType)
+			require.NoError(t, common.UnmarshalJsonStr(raw, tc.request))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("model_mapping", `{"primary":"primary","secondary":"alias","alias":"target"}`)
+			info := &relaycommon.RelayInfo{OriginModelName: "primary", ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "primary"}}
+			require.NoError(t, helper.ModelMappedHelper(c, info, tc.request))
+			data, err := common.Marshal(tc.request)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), `"model":"target"`)
+			assert.Contains(t, string(data), `"limit":0`)
+			assert.Contains(t, string(data), `"z":{},"a":{},"model":{"default":"secondary"}`)
+			assert.False(t, info.IsModelMapped)
+			assert.Equal(t, "primary", info.UpstreamModelName)
+			c.Set("model_mapping", `{"target":"alias","alias":"target"}`)
+			require.ErrorContains(t, helper.ModelMappedHelper(c, info, tc.request), "model_mapping_contains_cycle")
+		})
+	}
+}

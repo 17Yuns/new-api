@@ -181,6 +181,7 @@ beforeEach(() => {
         data: {
           success: true,
           data: {
+            17: 'https://dashscope.aliyuncs.com',
             22: 'https://fastgpt.server.example/api/openapi',
             24: 'https://gemini.server.example',
             43: 'https://deepseek.server.example',
@@ -325,6 +326,76 @@ test.each([
   }
 )
 
+test.each([
+  {
+    type: 17,
+    setting: '',
+    endpoint: 'https://ap-southeast-1.maas.qwencloudapi.com',
+  },
+  {
+    type: 61,
+    setting: '{"task_plugin_key":"alibaba"}',
+    endpoint: 'https://dashscope.aliyuncs.com',
+  },
+])(
+  'Alibaba channel type $type preserves a custom address and saves the selected Base URL',
+  async ({ type, setting, endpoint }) => {
+    pluginOptions = [
+      {
+        key: 'alibaba',
+        name: 'Alibaba Bailian',
+        models: ['custom-model'],
+        channelTypes: [17],
+      },
+    ]
+    editingChannel = { ...editingChannel, type, setting }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    const address = await screen.findByRole('combobox', { name: /^Base URL/ })
+    expect(address).toHaveValue('https://saved.example')
+    await user.click(address)
+    expect(address).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('option', { name: /dashscope\.aliyuncs\.com/ })
+    ).toBeVisible()
+    expect(screen.getByRole('option', { name: /QwenCloud/ })).toBeVisible()
+    if (type === 17) {
+      await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    } else {
+      await user.click(
+        screen.getByRole('option', { name: /dashscope\.aliyuncs\.com/ })
+      )
+    }
+    expect(address).toHaveAttribute('aria-expanded', 'false')
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0]?.[1]).toMatchObject({ type, base_url: endpoint })
+  }
+)
+
+test('a custom Alibaba endpoint stays editable after selecting a preset', async () => {
+  editingChannel.type = 17
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  const address = await screen.findByRole('combobox', { name: 'Base URL' })
+  await user.click(address)
+  await user.click(screen.getByRole('option', { name: /QwenCloud/ }))
+  await user.clear(address)
+  await user.type(address, 'https://custom.example/proxy/')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  expect(put.mock.calls[0]?.[1]).toMatchObject({
+    base_url: 'https://custom.example/proxy',
+  })
+})
+
 test('an unavailable default URL endpoint keeps the fallback placeholder and allows saving a custom address', async () => {
   const onInternalServerError = vi.fn()
   client = createAppQueryClient(onInternalServerError)
@@ -451,8 +522,15 @@ test('selecting a plugin opens a prefilled channel and creates its explicit bind
   fireEvent.change(screen.getByLabelText('API Key *'), {
     target: { value: 'channel-secret' },
   })
-  await user.click(screen.getByRole('button', { name: 'Create Channel' }))
-  await waitFor(() => expect(post).toHaveBeenCalled())
+  const form = screen.getByRole<HTMLButtonElement>('button', {
+    name: 'Create Channel',
+  }).form
+  if (!form) throw new Error('Expected the channel creation form')
+  await act(async () => {
+    fireEvent.submit(form)
+    fireEvent.submit(form)
+  })
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
   const [url, payload] = post.mock.calls[0]
   expect(url).toBe('/api/channel')
   expect(payload).toMatchObject({
@@ -1902,6 +1980,77 @@ test('turning on the upstream TLS verification skip saves it in the channel sett
   const payload = put.mock.calls[0]?.[1] as { setting: string }
   expect(JSON.parse(payload.setting)).toMatchObject({
     tls_insecure_skip_verify: true,
+  })
+})
+
+test('switches to the invalid routing field and saves after returning to native video', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const routing = screen.getByRole('tab', { name: /Routing & Mapping/ })
+  await user.click(routing)
+  const mode = screen.getByLabelText('Video delivery')
+  await user.selectOptions(mode, 'gateway')
+  expect(routing).toHaveAccessibleName(/Configured/)
+  const retention = screen.getByLabelText('Video retention (minutes)')
+  fireEvent.change(retention, { target: { value: '0' } })
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(retention).toHaveFocus())
+  expect(routing).toHaveAccessibleName(/Error/)
+  expect(put).not.toHaveBeenCalled()
+  await user.selectOptions(mode, 'native')
+  fireEvent.change(screen.getByLabelText('Channel concurrency limit'), {
+    target: { value: '12' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const payload = put.mock.calls[0][1] as { setting: string }
+  const setting = JSON.parse(payload.setting)
+  expect(setting.concurrency_limit).toBe(12)
+  expect(setting).not.toHaveProperty('video_delivery')
+})
+
+test('discards invalid hidden thresholds when switching to manual model review', async () => {
+  editingChannel.settings = JSON.stringify({
+    upstream_model_update_check_enabled: true,
+    model_discovery: {
+      action: 'pause',
+      consecutive: 4,
+      max_missing_percent: 60,
+      managed: ['custom-model'],
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const other = screen.getByRole('tab', { name: /Other Settings/ })
+  await user.click(other)
+  const percentage = screen.getByLabelText('Maximum missing percentage')
+  fireEvent.change(percentage, { target: { value: '110' } })
+  await user.click(screen.getByRole('tab', { name: /Connection & Models/ }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(percentage).toHaveFocus())
+  expect(other).toHaveAccessibleName(/Error/)
+  expect(put).not.toHaveBeenCalled()
+  await user.selectOptions(
+    screen.getByLabelText('Missing upstream models'),
+    'manual'
+  )
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const payload = put.mock.calls[0][1] as { settings: string }
+  expect(JSON.parse(payload.settings).model_discovery).toMatchObject({
+    action: 'manual',
+    consecutive: 4,
+    max_missing_percent: 60,
+    managed: ['custom-model'],
   })
 })
 

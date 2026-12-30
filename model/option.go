@@ -86,12 +86,14 @@ func InitOptionMap() {
 	common.OptionMap["Notice"] = ""
 	common.OptionMap["About"] = ""
 	common.OptionMap["HomePageContent"] = ""
+	common.OptionMap["TrustedHomeOrigin"] = ""
 	common.OptionMap["Footer"] = common.Footer
 	common.OptionMap["SystemName"] = common.SystemName
 	common.OptionMap["Logo"] = common.Logo
 	common.OptionMap["ServerAddress"] = ""
 	common.OptionMap["TaskPublicAddress"] = system_setting.TaskPublicAddress
 	common.OptionMap["WorkerUrl"] = system_setting.WorkerUrl
+	common.OptionMap["WorkerRequiredEnabled"] = strconv.FormatBool(system_setting.WorkerRequiredEnabled.Load())
 	common.OptionMap["WorkerValidKey"] = system_setting.WorkerValidKey
 	common.OptionMap["WorkerAllowHttpImageRequestEnabled"] = strconv.FormatBool(system_setting.WorkerAllowHttpImageRequestEnabled)
 	common.OptionMap["PayAddress"] = ""
@@ -175,6 +177,7 @@ func InitOptionMap() {
 	//common.OptionMap["ChatLink"] = common.ChatLink
 	//common.OptionMap["ChatLink2"] = common.ChatLink2
 	common.OptionMap["QuotaPerUnit"] = strconv.FormatFloat(common.QuotaPerUnit, 'f', -1, 64)
+	common.OptionMap["SchedulingPolicies"] = "[]"
 	common.OptionMap["RetryTimes"] = strconv.Itoa(common.RetryTimes)
 	common.OptionMap["DataExportInterval"] = strconv.Itoa(common.DataExportInterval)
 	common.OptionMap["DataExportDefaultTime"] = common.DataExportDefaultTime
@@ -383,7 +386,12 @@ func LoadOptionsFromDatabase() error {
 		stored[option.Key] = option.Value
 	}
 	userGroups, hasUserGroups := stored[ratio_setting.UserGroupOptionKey]
+	_, hasDisplayType := stored["general_setting.quota_display_type"]
 	for _, option := range options {
+		// The legacy switch cannot represent CNY or a custom currency.
+		if hasDisplayType && option.Key == "DisplayInCurrencyEnabled" {
+			continue
+		}
 		if IsPasskeyDomainOption(option.Key) {
 			passkeyOptions[option.Key] = option.Value
 			continue
@@ -467,6 +475,10 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == operation_setting.SystemTaskRetentionDaysOptionKey {
 		return operation_setting.ValidateSystemTaskRetentionDays(value)
+	}
+	if key == "AutoGroups" {
+		_, err := setting.ParseAutoGroups(value)
+		return err
 	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
@@ -728,7 +740,22 @@ func updateOptionMap(key string, value string) (err error) {
 		common.OptionMap[key] = ratio_setting.GroupAccessRules2JSONString()
 		return nil
 	}
+	if key == "AutoGroups" {
+		// Older clients could persist a missing value via fmt.Sprint(nil).
+		switch strings.TrimSpace(value) {
+		case "", "null", "<nil>":
+			value = "[]"
+		}
+		if err := setting.UpdateAutoGroupsByJsonString(value); err != nil {
+			return err
+		}
+		common.OptionMap[key] = setting.AutoGroups2JsonString()
+		return nil
+	}
 	common.OptionMap[key] = value
+	if key == "general_setting.quota_display_type" {
+		common.OptionMap["DisplayInCurrencyEnabled"] = strconv.FormatBool(value != operation_setting.QuotaDisplayTypeTokens)
+	}
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {
@@ -790,6 +817,7 @@ func updateOptionMap(key string, value string) (err error) {
 				newVal = "TOKENS"
 			}
 			if cfg := config.GlobalConfig.Get("general_setting"); cfg != nil {
+				common.OptionMap["general_setting.quota_display_type"] = newVal
 				_ = config.UpdateConfigFromMap(cfg, map[string]string{"quota_display_type": newVal})
 			}
 		case "DisplayTokenStatEnabled":
@@ -818,7 +846,10 @@ func updateOptionMap(key string, value string) (err error) {
 		case "DemoSiteEnabled":
 			operation_setting.DemoSiteEnabled = boolValue
 		case "SelfUseModeEnabled":
-			operation_setting.SelfUseModeEnabled = boolValue
+			if operation_setting.SelfUseModeEnabled != boolValue {
+				operation_setting.SelfUseModeEnabled = boolValue
+				InvalidatePricingCache()
+			}
 		case "ModelRequestRateLimitEnabled":
 			setting.ModelRequestRateLimitEnabled = boolValue
 		case "SMTPSSLEnabled":
@@ -829,6 +860,8 @@ func updateOptionMap(key string, value string) (err error) {
 			common.SMTPInsecureSkipVerify = boolValue
 		case "SMTPForceAuthLogin":
 			common.SMTPForceAuthLogin = boolValue
+		case "WorkerRequiredEnabled":
+			system_setting.WorkerRequiredEnabled.Store(boolValue)
 		case "WorkerAllowHttpImageRequestEnabled":
 			system_setting.WorkerAllowHttpImageRequestEnabled = boolValue
 		case "DefaultUseAutoGroup":
@@ -866,8 +899,6 @@ func updateOptionMap(key string, value string) (err error) {
 		operation_setting.PayAddress = value
 	case "Chats":
 		err = setting.UpdateChatsByJsonString(value)
-	case "AutoGroups":
-		err = setting.UpdateAutoGroupsByJsonString(value)
 	case "MaxTokenAutoGroups":
 		err = setting.UpdateMaxTokenAutoGroups(value)
 	case "CustomCallbackAddress":

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -190,6 +191,12 @@ func TestConvertClaudeRequestForwardsThinkingBlockBinding(t *testing.T) {
 			thinking:     `{"type":"adaptive"}`,
 			wantThinking: `{"type":"adaptive","display":"summarized"}`,
 		},
+		{
+			name:         "5.6 none suffix stays adaptive and keeps block_binding",
+			model:        "claude-sonnet-5-6-none",
+			thinking:     `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
+			wantThinking: `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -330,4 +337,36 @@ func TestConvertGeminiRequestThinkingConfigUsesReasoningIntent(t *testing.T) {
 func TestConvertGeminiRequestNilRequest(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertGeminiRequest(nil, geminiToClaudeInfo(), nil)
 	require.Error(t, err)
+}
+
+func TestAnthropicBetaDeletionSurvivesAdaptorAndWildcard(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Request.Header.Add("Anthropic-Beta", "feature-a")
+	c.Request.Header.Add("Anthropic-Beta", "feature-b")
+	c.Request.Header.Set("X-Extra", "keep")
+	for _, restore := range []bool{false, true} {
+		ops := []any{map[string]any{"mode": "delete_header", "path": "Anthropic-Beta"}}
+		if restore {
+			ops = append(ops, map[string]any{"mode": "set_header", "path": "anthropic-beta", "value": "new"})
+		}
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "test", HeadersOverride: map[string]any{"*": ""}, ParamOverride: map[string]any{"operations": ops}}}
+		_, err := relaycommon.ApplyParamOverrideWithRelayInfo([]byte("{}"), info)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		require.NoError(t, (&Adaptor{}).SetupRequestHeader(c, &req.Header, info))
+		require.NoError(t, channel.ApplyHeaderOverride(info, c, req))
+		assert.Equal(t, "keep", req.Header.Get("X-Extra"))
+		assert.Equal(t, "test", req.Header.Get("X-Api-Key"))
+		if restore {
+			assert.Equal(t, []string{"new"}, req.Header.Values("anthropic-beta"))
+		} else {
+			assert.Empty(t, req.Header.Values("anthropic-beta"))
+		}
+		info.InitChannelMeta(c)
+		next := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		require.NoError(t, (&Adaptor{}).SetupRequestHeader(c, &next.Header, info))
+		require.NoError(t, channel.ApplyHeaderOverride(info, c, next))
+		assert.Equal(t, "feature-a,feature-b", next.Header.Get("Anthropic-Beta"))
+	}
 }

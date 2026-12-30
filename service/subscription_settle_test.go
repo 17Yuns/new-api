@@ -270,3 +270,69 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
+
+func TestSubscriptionWalletOverflow(t *testing.T) {
+	for i, tc := range []struct {
+		name, preference        string
+		planAllows, otherBlocks bool
+		walletCharge            int64
+	}{
+		{"split final charge", "subscription_first", true, false, 60},
+		{"subscription only", "subscription_only", true, false, 0},
+		{"plan disallows wallet", "subscription_first", false, false, 0},
+		{"another active plan forbids wallet", "subscription_first", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSubscriptionSettleTables(t)
+			id := 905 + i
+			seedUser(t, id, 50)
+			seedToken(t, id, id, "test-sub-overflow", 1000)
+			sub := seedSubscriptionPlanAndInstance(t, id, 100, 0, tc.planAllows, time.Hour)
+			if tc.otherBlocks {
+				seedSubscriptionPlanAndInstance(t, id, 100, 0, false, 2*time.Hour)
+			}
+			c := newBillingTestContext(t)
+			info := &relaycommon.RelayInfo{
+				RequestId: fmt.Sprintf("req-overflow-%d", id),
+				UserId:    id, TokenId: id, TokenKey: "test-sub-overflow", OriginModelName: "test-model",
+				UserSetting: dto.UserSetting{BillingPreference: tc.preference, QuotaWarningEnabled: common.GetPointer(false)},
+			}
+			require.Nil(t, PreConsumeBilling(c, 60, info))
+			require.Equal(t, sub.Id, info.SubscriptionId)
+			require.NoError(t, SettleBilling(c, info, 160))
+			require.NoError(t, info.Billing.Settle(160))
+			assert.Equal(t, int64(100), getSubscriptionUsed(t, sub.Id))
+			assert.EqualValues(t, 50-tc.walletCharge, getUserQuota(t, id))
+			assert.Equal(t, 840, getTokenRemainQuota(t, id))
+			other := model.NewLogOther()
+			appendBillingInfo(info, other)
+			assert.Equal(t, int64(100), other.Snapshot()["subscription_consumed"])
+			assert.Equal(t, tc.walletCharge, other.Snapshot()["wallet_quota_deducted"])
+		})
+	}
+}
+
+func TestSubscriptionWalletOverflowRollbackAndAsyncTask(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+	const id = 910
+	seedUser(t, id, 1000)
+	seedChannel(t, id)
+	sub := seedSubscriptionPlanAndInstance(t, id, 100, 60, true, time.Hour)
+	_, _, err := model.SettleSubscriptionWithWallet(sub.Id, id, 100, &model.SettlementToken{ID: 9999, Key: "missing"})
+	require.Error(t, err)
+	assert.EqualValues(t, 60, getSubscriptionUsed(t, sub.Id))
+	assert.Equal(t, 1000, getUserQuota(t, id))
+
+	task := makeTask(id, id, 60, 0, BillingSourceSubscription, sub.Id)
+	task.PrivateData.BillingContext = &model.TaskBillingContext{AllowWalletOverflow: true}
+	require.NoError(t, model.DB.Create(task).Error)
+	RecalculateTaskQuota(context.Background(), task, 160, common.NewMessage("final usage"))
+	assert.EqualValues(t, 100, getSubscriptionUsed(t, sub.Id))
+	assert.Equal(t, 940, getUserQuota(t, id))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	var fields map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &fields))
+	assert.EqualValues(t, 40, fields["subscription_consumed"])
+	assert.EqualValues(t, 60, fields["wallet_quota_deducted"])
+}

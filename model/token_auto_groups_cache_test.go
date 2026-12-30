@@ -79,3 +79,49 @@ func cacheSetTokenForTest(token Token) error {
 	_, err := cacheInitToken(token)
 	return err
 }
+
+func TestTokenValidityAndPaginatedStatus(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		name := "database"
+		if cached {
+			name = "cache"
+		}
+		t.Run(name, func(t *testing.T) {
+			truncateTables(t)
+			if cached {
+				useUserCacheMiniRedis(t)
+			}
+			expired := Token{UserId: 7, Key: "expired-active", Status: common.TokenStatusEnabled, ExpiredTime: common.GetTimestamp(), UnlimitedQuota: true}
+			disabled := Token{UserId: 7, Key: "expired-disabled", Status: common.TokenStatusDisabled, ExpiredTime: 1, UnlimitedQuota: true}
+			empty := Token{UserId: 7, Key: "empty", Status: common.TokenStatusEnabled, ExpiredTime: -1}
+			active := Token{UserId: 7, Key: "active", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+			other := Token{UserId: 8, Key: "other-user", Status: common.TokenStatusEnabled, ExpiredTime: 1}
+			for _, token := range []*Token{&expired, &disabled, &empty, &active, &other} {
+				require.NoError(t, token.Insert())
+				if cached {
+					require.NoError(t, cacheSetTokenForTest(*token))
+				}
+			}
+			for _, token := range []*Token{&expired, &disabled, &empty} {
+				_, err := ValidateUserToken(token.Key)
+				require.ErrorIs(t, err, ErrTokenInvalid)
+			}
+			_, err := ValidateUserToken(active.Key)
+			require.NoError(t, err)
+			rows, total, err := SearchUserTokens(7, "", "", common.TokenStatusExpired, 1, 1)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.EqualValues(t, 2, total)
+			assert.Equal(t, expired.Id, rows[0].Id)
+			assert.Equal(t, common.TokenStatusEnabled, rows[0].Status)
+			_, total, err = SearchUserTokens(7, "", "", common.TokenStatusEnabled, 0, 10)
+			require.NoError(t, err)
+			assert.EqualValues(t, 3, total)
+			rows, total, err = SearchUserTokens(7, "", "", common.TokenStatusExhausted, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.EqualValues(t, 1, total)
+			assert.Equal(t, empty.Id, rows[0].Id)
+		})
+	}
+}

@@ -103,14 +103,9 @@ export function SidebarModulesCard() {
           description: t('Login, security and access records'),
         },
         {
-          key: 'midjourney',
-          title: t('MjProxy'),
-          description: t('Drawing task records'),
-        },
-        {
           key: 'task',
           title: t('Media Tasks'),
-          description: t('System task records'),
+          description: `${t('System task records')} / ${t('MjProxy')}`,
         },
       ],
     },
@@ -147,7 +142,11 @@ export function SidebarModulesCard() {
         if (!adminSection?.enabled) return []
 
         const modules = section.modules.filter(
-          (module) => adminSection[module.key] === true
+          (module) =>
+            adminSection[module.key] === true ||
+            (section.key === 'console' &&
+              module.key === 'task' &&
+              adminSection.midjourney)
         )
         return modules.length ? [{ ...section, modules }] : []
       })
@@ -187,9 +186,19 @@ export function SidebarModulesCard() {
   ) => {
     setConfig((prev) => ({
       ...prev,
-      [sectionKey]: { ...prev[sectionKey], [moduleKey]: val },
+      [sectionKey]: {
+        ...prev[sectionKey],
+        [moduleKey]: val,
+        ...(sectionKey === 'console' && moduleKey === 'task'
+          ? { midjourney: val }
+          : {}),
+      },
     }))
   }
+
+  const mediaVisible =
+    (adminConfig.console?.task && config.console?.task !== false) ||
+    (adminConfig.console?.midjourney && config.console?.midjourney !== false)
 
   const handleSave = async () => {
     setLoading(true)
@@ -260,6 +269,7 @@ export function SidebarModulesCard() {
                   </p>
                 </div>
                 <Switch
+                  aria-label={section.title}
                   checked={sectionEnabled}
                   onCheckedChange={(v) => toggleSection(section.key, v)}
                 />
@@ -281,7 +291,12 @@ export function SidebarModulesCard() {
                       </p>
                     </div>
                     <Switch
-                      checked={config[section.key]?.[mod.key] !== false}
+                      aria-label={mod.title}
+                      checked={
+                        section.key === 'console' && mod.key === 'task'
+                          ? mediaVisible
+                          : config[section.key]?.[mod.key] !== false
+                      }
                       onCheckedChange={(v) =>
                         toggleModule(section.key, mod.key, v)
                       }

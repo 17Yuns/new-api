@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -39,7 +39,7 @@ function toInt(value: unknown, fallback: number) {
 
 export function ExtendDeploymentDialog({
   open,
-  onOpenChange,
+  onOpenChange: changeOpen,
   deploymentId,
 }: {
   open: boolean
@@ -51,9 +51,10 @@ export function ExtendDeploymentDialog({
   const [hours, setHours] = useState(1)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  useEffect(() => {
-    if (open) setHours(1)
-  }, [open])
+  const onOpenChange = (next: boolean) => {
+    if (!next) setHours(1)
+    changeOpen(next)
+  }
 
   const { data: detailsRes, isLoading: isLoadingDetails } = useQuery({
     queryKey: ['deployment-details-for-extend', deploymentId],
@@ -68,19 +69,24 @@ export function ExtendDeploymentDialog({
 
   const priceParams = useMemo(() => {
     if (!details) return null
-    const hardwareId = toInt(details.hardware_id, 0)
+    const hardwareId = details.hardware_id
     const gpusPerContainer = toInt(details.gpus_per_container, 0)
     const replicaCount = toInt(details.total_containers, 0)
     const locations = Array.isArray(details.locations) ? details.locations : []
-    const locationIds = locations
-      .map((x) => {
-        if (!x || typeof x !== 'object') return 0
-        return toInt((x as Record<string, unknown>)?.id, 0)
-      })
-      .filter((x) => x > 0)
+    const locationIds = locations.flatMap((x) => {
+      if (!x || typeof x !== 'object') return []
+      const id = (x as Record<string, unknown>).id
+      return (typeof id === 'number' && id > 0) ||
+        (typeof id === 'string' && id.trim())
+        ? [id]
+        : []
+    })
 
     if (
-      hardwareId <= 0 ||
+      !(
+        (typeof hardwareId === 'number' && hardwareId > 0) ||
+        (typeof hardwareId === 'string' && hardwareId.trim())
+      ) ||
       gpusPerContainer <= 0 ||
       replicaCount <= 0 ||
       locationIds.length === 0

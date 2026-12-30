@@ -77,6 +77,21 @@ func TestRequestPolicyDatabaseMatrix(t *testing.T) {
 			rules := `[{"name":"session","model_regex":[".*"],"key_sources":[{"type":"request_header","key":"X-Session"}],"ttl_seconds":0,"skip_retry_on_failure":false,"include_using_group":false,"param_override_template":{"temperature":0},"future_field":{"enabled":false}}]`
 			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{"RetryTimes": "2", "channel_affinity_setting.rules": rules}))
 			assert.Equal(t, 2, CurrentRequestPolicy().RetryTimes)
+			scheduling := `[{"name":"chat","models":["a","b"],"attempts":4,"same_channel_retries":1,"switch_codes":"429,500-503","heartbeat":"delayed","delay_seconds":7,"interval_seconds":5},{"name":"vip","overrides":[{"group":"fast","model":"b"}],"attempts":2,"usage":"upstream"}]`
+			require.NoError(t, UpdateRequestPolicyOptions(map[string]string{"SchedulingPolicies": scheduling}))
+			LoadOptionsFromDatabase()
+			resolved := CurrentRequestPolicy()
+			require.NotNil(t, resolved.Schedule("b", "fast"))
+			assert.Equal(t, "vip", resolved.Schedule("b", "fast").Name)
+			assert.Equal(t, "chat", resolved.Schedule("b", "slow").Name)
+			assert.Equal(t, "chat", resolved.Schedule("a", "fast").Name)
+			assert.Nil(t, resolved.Schedule("missing", "fast"))
+			assert.True(t, resolved.Schedule("a", "fast").SwitchImmediately(501))
+			assert.False(t, resolved.Schedule("a", "fast").SwitchImmediately(504))
+			for _, invalid := range []string{`[{"name":"bad","attempts":0}]`, `[{"name":"n","attempts":1,"models":["a"]},{"name":"m","attempts":1,"models":["a"]}]`, `[{"name":"x","attempts":1,"heartbeat":"delayed","delay_seconds":0}]`} {
+				require.Error(t, UpdateRequestPolicyOptions(map[string]string{"SchedulingPolicies": invalid}))
+				assert.Same(t, resolved, CurrentRequestPolicy())
+			}
 			assert.Equal(t, 2, common.RetryTimes, "the runtime global follows the same write")
 			require.NoError(t, UpdateOption("AutomaticRetryStatusCodes", "429,500-503"))
 			assert.Equal(t, "429,500-503", CurrentRequestPolicy().Options["AutomaticRetryStatusCodes"])

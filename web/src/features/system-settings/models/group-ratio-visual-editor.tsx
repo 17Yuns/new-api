@@ -31,7 +31,14 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
-import { useEffect, useState, useMemo, useCallback, memo, type ReactNode } from 'react'
+import {
+  useEffect,
+  useState,
+  useMemo,
+  useCallback,
+  memo,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -124,6 +131,9 @@ export type GroupSettingsSection =
 
 type UserGroupConfigJson = {
   description?: string
+  wallet_concurrency?: number
+  request_limit?: number
+  request_window_minutes?: number
   discount_ratio?: number
   topup_ratio?: number
   default_pricing_group?: string
@@ -138,6 +148,9 @@ type UserGroupRow = {
   _id: string
   name: string
   description: string
+  walletConcurrency: string
+  requestLimit: string
+  requestWindowMinutes: string
   discountRatio: string
   topupRatio: string
   defaultPricingGroup: string
@@ -275,6 +288,9 @@ function buildUserGroupRows(
       isDefault: name === 'default',
       name,
       description: String(cfg.description ?? ''),
+      walletConcurrency: String(cfg.wallet_concurrency ?? 0),
+      requestLimit: String(cfg.request_limit ?? 0),
+      requestWindowMinutes: String(cfg.request_window_minutes ?? 0),
       discountRatio: String(normalizeRatio(cfg.discount_ratio ?? 1)),
       topupRatio: String(normalizeRatio(topup)),
       defaultPricingGroup: String(cfg.default_pricing_group ?? 'default'),
@@ -360,7 +376,8 @@ function serializeAutoPromoteField(
   const sources = (raw.allowed_source_groups ?? [])
     .map((s) => s.trim())
     .filter(Boolean)
-  const minUsed = raw.min_used_quota && raw.min_used_quota > 0 ? raw.min_used_quota : 0
+  const minUsed =
+    raw.min_used_quota && raw.min_used_quota > 0 ? raw.min_used_quota : 0
   const minTopup =
     raw.min_topup_amount && raw.min_topup_amount > 0 ? raw.min_topup_amount : 0
   const minReqs =
@@ -372,7 +389,9 @@ function serializeAutoPromoteField(
       ? Math.round(raw.min_aff_count)
       : 0
   const priority =
-    raw.priority && raw.priority > 0 ? Math.min(10000, Math.round(raw.priority)) : 0
+    raw.priority && raw.priority > 0
+      ? Math.min(10000, Math.round(raw.priority))
+      : 0
 
   if (
     !raw.enabled &&
@@ -419,6 +438,15 @@ function serializeUserGroupRows(rows: UserGroupRow[]) {
     const topupRatio = normalizeRatio(row.topupRatio)
     const entry: UserGroupConfigJson = {
       description: row.description.trim(),
+      ...(Number(row.walletConcurrency) > 0
+        ? { wallet_concurrency: Number(row.walletConcurrency) }
+        : {}),
+      ...(Number(row.requestLimit) > 0
+        ? { request_limit: Number(row.requestLimit) }
+        : {}),
+      ...(Number(row.requestWindowMinutes) > 0
+        ? { request_window_minutes: Number(row.requestWindowMinutes) }
+        : {}),
       discount_ratio: discountRatio,
       topup_ratio: topupRatio,
       default_pricing_group: row.defaultPricingGroup.trim() || 'default',
@@ -457,7 +485,8 @@ function invalidPricingRows(rows: GroupPricingRow[]): boolean {
     rows.some(
       (row) =>
         !row.name.trim() ||
-        (Boolean(row.accessRule) && ['auto', 'all'].includes(row.name.trim())) ||
+        (Boolean(row.accessRule) &&
+          ['auto', 'all'].includes(row.name.trim())) ||
         !validGroupRatio(row.ratio) ||
         !validAccessRule(row.accessRule)
     ) || duplicateGroupNames(rows).length > 0
@@ -780,10 +809,14 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
   // Auto groups
   const autoGroupsList = useMemo(() => {
-    return safeJsonParse<string[]>(autoGroups, {
+    const groups = safeJsonParse<unknown>(autoGroups, {
       fallback: [],
       context: 'auto groups',
     })
+    return Array.isArray(groups) &&
+      groups.every((item) => typeof item === 'string')
+      ? groups
+      : []
   }, [autoGroups])
 
   const handleAutoGroupAdd = useCallback(
@@ -1034,6 +1067,15 @@ function UserGroupsTable({
         nextRows.some(
           (row) =>
             !row.name.trim() ||
+            [
+              row.walletConcurrency,
+              row.requestLimit,
+              row.requestWindowMinutes,
+            ].some(
+              (raw) => !Number.isSafeInteger(Number(raw)) || Number(raw) < 0
+            ) ||
+            (Number(row.requestLimit) > 0 &&
+              Number(row.requestWindowMinutes) < 1) ||
             !validGroupRatio(row.discountRatio) ||
             !validGroupRatio(row.topupRatio, true)
         ) || duplicateGroupNames(nextRows).length > 0
@@ -1052,6 +1094,9 @@ function UserGroupsTable({
       field:
         | 'name'
         | 'description'
+        | 'walletConcurrency'
+        | 'requestLimit'
+        | 'requestWindowMinutes'
         | 'discountRatio'
         | 'topupRatio'
         | 'defaultPricingGroup',
@@ -1066,9 +1111,7 @@ function UserGroupsTable({
 
   const updateRowBadge = useCallback(
     (id: string, badge?: UserGroupBadgeConfig) => {
-      emitRows(
-        rows.map((row) => (row._id === id ? { ...row, badge } : row))
-      )
+      emitRows(rows.map((row) => (row._id === id ? { ...row, badge } : row)))
     },
     [emitRows, rows]
   )
@@ -1123,6 +1166,9 @@ function UserGroupsTable({
         isDefault: false,
         name,
         description: '',
+        walletConcurrency: '0',
+        requestLimit: '0',
+        requestWindowMinutes: '0',
         discountRatio: '1',
         topupRatio: '1',
         defaultPricingGroup: pricingGroupNames.includes('default')
@@ -1191,9 +1237,7 @@ function UserGroupsTable({
                   className={cn('mr-2 h-4 w-4', evaluating && 'animate-spin')}
                   aria-hidden='true'
                 />
-                {evaluating
-                  ? t('Evaluating...')
-                  : t('Evaluate auto-promotion')}
+                {evaluating ? t('Evaluating...') : t('Evaluate auto-promotion')}
               </Button>
             )}
             <Button onClick={addRow} size='sm'>
@@ -1338,6 +1382,54 @@ function UserGroupsTable({
                       updateRow(row._id, 'topupRatio', event.target.value)
                     }
                   />
+                ),
+              },
+              {
+                id: 'account-limits',
+                header: t('Account limits'),
+                className: 'min-w-64',
+                cell: (row) => (
+                  <div className='grid gap-1'>
+                    {(
+                      [
+                        ['walletConcurrency', t('Wallet concurrency')],
+                        ['requestLimit', t('Requests per account')],
+                        ['requestWindowMinutes', t('Window in minutes')],
+                      ] as const
+                    ).map(([key, label]) => {
+                      const min =
+                        key === 'requestWindowMinutes' &&
+                        Number(row.requestLimit) > 0
+                          ? 1
+                          : 0
+                      return (
+                        <label
+                          key={key}
+                          className='flex items-center justify-between gap-2 text-xs'
+                        >
+                          {label}
+                          <Input
+                            className='w-24'
+                            type='number'
+                            min={min}
+                            step={1}
+                            aria-label={label}
+                            value={row[key]}
+                            aria-invalid={
+                              Number(row[key]) < min ||
+                              !Number.isSafeInteger(Number(row[key]))
+                            }
+                            onChange={(event) =>
+                              updateRow(row._id, key, event.target.value)
+                            }
+                          />
+                        </label>
+                      )
+                    })}
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Set a limit to zero to disable it.')}
+                    </span>
+                  </div>
                 ),
               },
               {

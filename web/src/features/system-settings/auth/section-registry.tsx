@@ -64,6 +64,10 @@ const AUTH_SECTIONS = [
             settings['oidc.authorization_endpoint'],
           'oidc.token_endpoint': settings['oidc.token_endpoint'],
           'oidc.user_info_endpoint': settings['oidc.user_info_endpoint'],
+          'oidc.select_account': settings['oidc.select_account'] ?? false,
+          'oidc.end_session_endpoint':
+            settings['oidc.end_session_endpoint'] ?? '',
+          'oidc.provider_logout': settings['oidc.provider_logout'] ?? false,
           TelegramOAuthEnabled: settings.TelegramOAuthEnabled,
           'telegram.client_id': settings['telegram.client_id'],
           'telegram.client_secret': settings['telegram.client_secret'],
