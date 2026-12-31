@@ -25,6 +25,8 @@ export type VerificationMethod =
   | 'oauth'
   | 'session'
 export type SecurityProofScope =
+  | 'channel.trace.read'
+  | 'channel.trace.configure'
   | 'channel.key.read'
   | 'passkey.register'
   | 'passkey.delete'
@@ -51,6 +53,17 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
+  | {
+      scope: 'channel.trace.configure'
+      context: {
+        revision: number
+        enabled: boolean
+        capture: boolean
+        redact: boolean
+        retention_hours: number
+        body_kib: number
+      }
+    }
   | { scope: 'channel.key.read'; context: { channel_id: number } }
   | {
       scope: 'account.binding.bind'
@@ -92,6 +105,7 @@ export type VerificationOperation =
       scope: Exclude<
         SecurityProofScope,
         | 'channel.key.read'
+        | 'channel.trace.configure'
         | 'account.binding.bind'
         | 'account.binding.unbind'
         | 'access_token.generate'

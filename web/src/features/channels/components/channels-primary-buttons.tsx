@@ -66,6 +66,8 @@ import {
   handleTestAllChannels,
   handleUpdateAllBalances,
 } from '../lib'
+import { ActivitySummary } from '../monitor/channel-activity'
+import { TraceTrigger } from '../monitor/trace-trigger'
 import type { ChannelSortBy } from '../types'
 import { ChannelSortControl } from './channel-priority-controls'
 import { useChannels } from './channels-provider'
@@ -110,6 +112,8 @@ export function ChannelsPrimaryButtons() {
   return (
     <>
       <div className='flex flex-wrap items-center gap-2'>
+        <ActivitySummary />
+        <TraceTrigger />
         <NodeSyncIndicator topics={['channels']} />
         <div ref={setPriorityActionContainer} className='empty:hidden' />
         {/* Desktop: Toggle switches visible */}

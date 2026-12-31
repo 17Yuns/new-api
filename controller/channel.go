@@ -91,9 +91,10 @@ func channelForReader(stored *model.Channel, sensitive bool) channelResponse {
 	}
 	view.HeaderOverride, view.ParamOverride, view.Setting = nil, nil, nil
 	var routing struct {
-		Plugin      string   `json:"task_plugin_key,omitempty"`
-		Extensions  []string `json:"task_extend_plugin_keys,omitempty"`
-		PassThrough bool     `json:"pass_through_body_enabled,omitempty"`
+		Plugin           string   `json:"task_plugin_key,omitempty"`
+		Extensions       []string `json:"task_extend_plugin_keys,omitempty"`
+		PassThrough      bool     `json:"pass_through_body_enabled,omitempty"`
+		ConcurrencyLimit int      `json:"concurrency_limit,omitempty"`
 	}
 	if stored.Setting != nil && common.UnmarshalJsonStr(*stored.Setting, &routing) == nil {
 		if data, err := common.Marshal(routing); err == nil {

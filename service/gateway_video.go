@@ -37,12 +37,13 @@ type InlineVideo struct {
 }
 
 type GatewayVideoJob struct {
-	req      *http.Request
-	client   http.Client
-	config   dto.VideoDeliverySettings
-	Deadline int64
-	Close    func()
-	start    sync.Once
+	observation *relayObservation
+	req         *http.Request
+	client      http.Client
+	config      dto.VideoDeliverySettings
+	Deadline    int64
+	Close       func()
+	start       sync.Once
 }
 
 var (
@@ -88,9 +89,9 @@ func NewGatewayVideoJob(c *gin.Context, info *relaycommon.RelayInfo, req *http.R
 		return nil, capacityErr
 	}
 	job := &GatewayVideoJob{
-		req: scope.Request, client: *client, config: config,
+		observation: observation(scope), req: scope.Request, client: *client, config: config,
 		Deadline: deadline.Add(time.Second).Unix(),
-		Close:    sync.OnceFunc(func() { cancel(); release() }),
+		Close:    sync.OnceFunc(func() { defer cancel(); release() }),
 	}
 	job.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return job, nil
@@ -99,8 +100,21 @@ func NewGatewayVideoJob(c *gin.Context, info *relaycommon.RelayInfo, req *http.R
 // Generate accepts raw MP4/WebM or the vLLM-Omni single-video JSON envelope.
 // A non-success response, a corrupt payload or an oversized reply is never
 // forwarded to the plugin, logged or interpreted as a task identifier.
-func (j *GatewayVideoJob) Generate() (*InlineVideo, error) {
+func (j *GatewayVideoJob) Generate() (generated *InlineVideo, resultErr error) {
+	if o := j.observation; o != nil {
+		o.observeTarget(j.req.URL, 0)
+		defer func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			if generated != nil && resultErr == nil {
+				o.attemptOutcome = "success"
+			}
+		}()
+	}
 	resp, err := j.client.Do(j.req)
+	if j.observation != nil && resp != nil {
+		j.observation.observeTarget(j.req.URL, resp.StatusCode)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, context.DeadlineExceeded

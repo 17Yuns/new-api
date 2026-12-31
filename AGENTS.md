@@ -19,6 +19,7 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 ## Architecture
 
 - The Go gateway handles management APIs, upstream relay, billing, and background tasks across `router/`, `middleware/`, `controller/`, `service/`, `model/`, and `relay/`.
+- Live channel counters and relay traces use `service/relay_observation.go`, `service/relay_capture.go` and `model/relay_trace.go`. The channel read permission exposes aggregates only. Keep encrypted headers and bodies in the main database, separate from usage and audit logs. Trace access is bound to a verified root dashboard session and configuration changes require their own one-time proof.
 - `relaykit/` is an independent Go module for protocol DTOs and conversions; transport, authentication, database access, and billing stay in the host.
 - `tokenkit/` is an independent Go module for text and image token counting and estimation; request parsing, file loading, and billing stay in the host.
 - `pluginkit/` is an independent Go module for the plugin API v1 contract, its documents, the plugin utilities and the moejs execution layer; `pkg/jsplugin/` keeps the registry, routing and CLI and re-exports pluginkit's names.

@@ -32,9 +32,9 @@ func SetUpLogger(server *gin.Engine) {
 				tag = "web"
 			}
 			path := param.Path
-			// OAuth callbacks carry one-time codes and state in the query string.
+			// Trace filters and OAuth callback parameters can contain private data.
 			// Redact the log value only; the handler still needs the original query.
-			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") || strings.HasPrefix(path, "/api/channel/traces") {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()

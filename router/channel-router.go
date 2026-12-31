@@ -39,6 +39,13 @@ func joinPaths(absolutePath, relativePath string) string {
 }
 
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
+	traces := apiRouter.Group("/channel/traces", middleware.DisableCache(), middleware.ProtectTraceLogs, middleware.RootAuth(), middleware.TraceSessionRequired)
+	traces.POST("/session", middleware.UserCriticalRateLimit("trace.open"), controller.OpenRelayTraces)
+	traces.POST("/close", controller.CloseRelayTraces)
+	traces.POST("/settings", middleware.UserCriticalRateLimit("trace.configure"), middleware.TraceAccessRequired, controller.UpdateRelayTraceSettings)
+	traces.GET("", middleware.TraceAccessRequired, controller.ListRelayTraces)
+	traces.GET("/:request_id", middleware.TraceAccessRequired, controller.GetRelayTrace)
+
 	channelRoute := apiRouter.Group("/channel")
 	channelRoute.Use(middleware.AdminAuth())
 
@@ -59,6 +66,7 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 }
 
 var channelPermissionRoutes = []permissionRoute{
+	{method: http.MethodGet, path: "/activity", permission: authz.ChannelRead, handler: controller.GetChannelActivity},
 	{method: http.MethodGet, path: "/:id/minimax/balance", permission: authz.ChannelSensitiveWrite, handler: controller.MiniMaxBalanceSettings},
 	{method: http.MethodPost, path: "/:id/minimax/balance", permission: authz.ChannelSensitiveWrite, handler: controller.MiniMaxBalanceSettings},
 	{method: http.MethodGet, path: "/priority/order", permission: authz.ChannelRead, handler: controller.GetChannelPriorityOrder},

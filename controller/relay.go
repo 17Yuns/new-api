@@ -304,6 +304,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				newAPIError = relayHandler(c, relayInfo)
 			}
 			finishReply()
+			service.ObserveRelayError(c, newAPIError)
 		}()
 
 		if newAPIError == nil {
@@ -484,6 +485,7 @@ func RelayMidjourney(c *gin.Context) {
 		} else {
 			mjErr = relay.RelayMidjourneySubmit(c, relayInfo)
 		}
+		service.ObserveRelayResult(c, 0, mjErr == nil)
 	}
 	//err = relayMidjourneySubmit(c, relayMode)
 	log.Println(mjErr)

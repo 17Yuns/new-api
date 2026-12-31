@@ -160,7 +160,7 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 		middleware.NativeRouteCredential(keys...),
 		middleware.TokenAuth(),
 		middleware.SystemPerformanceCheck(),
-		middleware.ModelRequestRateLimit(),
+		middleware.RelayObservation, middleware.ModelRequestRateLimit(),
 		middleware.PrepareTaskPluginRoute(),
 		middleware.Distribute(),
 		controller.RelayTask,

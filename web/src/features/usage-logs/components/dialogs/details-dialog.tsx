@@ -57,6 +57,7 @@ import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { TraceTrigger } from '@/features/channels/monitor/trace-trigger'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { BILLING_PRICING_VARS } from '@/features/pricing/lib/billing-expr'
@@ -742,6 +743,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
               mono
             />
           )}
+          {props.isRoot &&
+            props.isAdmin &&
+            props.log.request_id &&
+            (isConsume || props.log.type === 5) && (
+              <TraceTrigger requestId={props.log.request_id} />
+            )}
           {props.log.upstream_request_id && (
             <DetailRow
               label={t('Upstream Request ID')}

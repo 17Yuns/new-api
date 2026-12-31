@@ -34,6 +34,7 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 		{"/v1/models?alt=sse&api-version=2024-02-01", "/v1/models?alt=sse&api-version=2024-02-01"},
 		{"/api/verification?turnstile=private-code", "/api/verification?turnstile=%2A%2A%2Amasked%2A%2A%2A"},
 		{"/v1/models", "/v1/models"},
+		{"/api/channel/traces?user_id=21&model=private-filter", "/api/channel/traces"},
 		{"/%61pi/oauth/test?code=secret&state=secret", "/api/oauth/test"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
@@ -131,5 +132,31 @@ func TestSetUpLoggerOmitsQueryCredentialsTakenOutByHandlers(t *testing.T) {
 			require.True(t, found)
 			assert.Equal(t, tc.loggedPath, loggedPath)
 		})
+	}
+}
+
+func TestTracePanicLogExcludesCredentialsAndFilters(t *testing.T) {
+	previousMode := gin.Mode()
+	t.Cleanup(func() { gin.SetMode(previousMode) })
+	gin.SetMode(gin.DebugMode)
+	var output bytes.Buffer
+	engine := gin.New()
+	engine.Use(gin.RecoveryWithWriter(&output))
+	engine.POST("/api/channel/traces/:request_id", ProtectTraceLogs, func(c *gin.Context) {
+		require.Equal(t, "private-grant", c.GetHeader(TraceAccessHeader))
+		require.Equal(t, "private-filter", c.Query("model"))
+		panic("trace-handler-marker")
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/channel/traces/private-id?model=private-filter", nil)
+	req.Header.Set(TraceAccessHeader, "private-grant")
+	req.Header.Set("X-Security-Proof", "private-proof")
+	req.Header.Set("Cookie", "session=private-session")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, req)
+	require.Equal(t, http.StatusInternalServerError, response.Code)
+	assert.Contains(t, output.String(), "trace-handler-marker")
+	assert.Contains(t, output.String(), "/api/channel/traces/:request_id")
+	for _, value := range []string{"private-grant", "private-filter", "private-proof", "private-session", "private-id"} {
+		assert.NotContains(t, output.String(), value)
 	}
 }

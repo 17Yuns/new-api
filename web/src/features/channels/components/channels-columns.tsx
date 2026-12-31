@@ -94,6 +94,7 @@ import {
   getChannelBalanceUsedPercent,
 } from '../lib/channel-balance'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
+import { ChannelActivityCell } from '../monitor/channel-activity'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
@@ -851,6 +852,19 @@ export function useChannelsColumns(
         },
         size: 260,
         minSize: 200,
+      },
+
+      {
+        id: 'activity',
+        header: t('Live activity'),
+        enableSorting: false,
+        size: 154,
+        cell: ({ row }) => (
+          <ChannelActivityCell
+            channel={row.original}
+            showName={sensitiveVisible}
+          />
+        ),
       },
 
       // Type column

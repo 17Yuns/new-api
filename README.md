@@ -246,6 +246,17 @@ For production, put the console behind HTTPS and configure your reverse proxy fo
 
 Pin an image version from [Releases](https://github.com/QuantumNous/new-api/releases), review its upgrade notes, and back up before upgrading. The `latest` tag follows published builds and can change; migrations and compatibility must be assessed for your existing installation.
 
+### Live channel activity and request traces
+
+Open **Channels → Live activity** for current concurrency, the configured limit, attempts, retries, successes, failures, cancellations, rejections, average duration and response size over the last 60 seconds. Each admitted attempt counts toward the channel that handled it. The page refreshes every two seconds. Nodes publish aggregates to the main database every second and drop out after five seconds without an update. The channel read permission grants access to aggregates only.
+
+**Request traces** can be filtered by request ID, user ID, model, channel and status, or opened from usage log details. A root dashboard session and fresh identity verification grant five minutes of access in that session. Closing the window requests revocation. Each detail read requires a successful audit write. A separate verification binds changes to all submitted settings and their revision. Personal access tokens and relay keys cannot view traces or change their settings.
+
+- Recording and redaction default to on, with 24 hours of retention and 64 KiB per request or response body. Choose metadata only, disable tracing, or set retention to 1–720 hours and the body limit to 1–256 KiB. Settings cover all channels and normally propagate to other nodes within a second. Concurrency metrics remain available with tracing disabled.
+- Traces pair client request and gateway response headers and bodies with the channel, provider, destination host and status of each attempt. JSON and streaming events are filtered structurally. Oversized or unparseable bodies carry an omission reason. Multipart capture includes only text fields. Realtime WebSocket frames are excluded. Responses WebSocket text events are grouped by create request.
+- Disabling redaction requires confirmation. Authentication headers, cookies, unknown custom header values, recognized credentials and signed URLs remain filtered. Free text can still contain unrecognized secrets or personal data. Stopping original capture permanently hides previous originals in the console, including after a later opt-in.
+- Traces live in the main database. Headers and bodies are encrypted with AES-GCM. All nodes need the same persistent `CRYPTO_SECRET`, which defaults to `SESSION_SECRET`. Changing the effective secret makes previous payloads unreadable. Expired traces are excluded immediately and purged in batches every minute. Each process queues up to 4,096 traces with a 128 MiB reservation budget for headers and bodies. The page flags incomplete data when limits or write failures cause loss. A running request without an update for over 20 seconds appears interrupted.
+
 <a id="development"></a>
 
 ## Development and extensions

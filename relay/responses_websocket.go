@@ -243,6 +243,12 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
 	apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
+		service.ObserveResponsesCreate(c, message)
+		defer func() {
+			if state.terminal != nil && state.terminal.kind == websocket.TextMessage {
+				service.ObserveResponsesEvent(c, state.terminal.body)
+			}
+		}()
 		if parseErr != nil {
 			return newResponsesWSInvalidRequestError(parseErr)
 		}
@@ -269,10 +275,15 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	// stopErr is the error the client gets for a response a request plugin
 	// stopped while checking its text.
 	var stopErr *types.NewAPIError
+	var release func()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			state.closeCode = websocket.CloseInternalServerErr
+		}
+		if release != nil {
+			service.ObserveRelayError(c, cmp.Or(apiErr, stopErr))
+			release()
 		}
 		if info == nil && modelName != "" {
 			info = &relaycommon.RelayInfo{OriginModelName: modelName, UsingGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), StartTime: started}
@@ -328,11 +339,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return apiErr
 		}
 		billingPrepared = true
-		release, capacityErr := service.AcquireRelayCapacity(c, info)
+		var capacityErr *types.NewAPIError
+		release, capacityErr = service.AcquireRelayCapacity(c, info)
 		if capacityErr != nil {
 			return capacityErr
 		}
-		defer release()
+
 		var payload []byte
 		payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 		if apiErr != nil {
@@ -376,7 +388,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			retry.Attempt++
 			policy.FlushPendingError(c, true)
 			policy.BeginAttempt(channel, info.UsingGroup)
-			release, capacityErr := service.AcquireRelayCapacity(c, info)
+			var capacityErr *types.NewAPIError
+			release, capacityErr = service.AcquireRelayCapacity(c, info)
 			if capacityErr != nil {
 				if retry.SwitchBusyChannel(channel.Id, capacityErr) {
 					info.LastError = capacityErr
@@ -384,7 +397,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				return capacityErr
 			}
-			defer release()
+
 			var payload []byte
 			payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 			if apiErr != nil {
@@ -403,7 +416,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
 				if decision.Action == "retry" {
+					service.ObserveRelayError(c, apiErr)
 					release()
+					release = nil
 					continue
 				}
 				return apiErr
@@ -447,6 +462,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	socket := requestplugin.ResponsesSocket(c, info, func(message []byte) {
 		if err := s.writeClient(websocket.TextMessage, message); err != nil {
 			s.shutdown(websocket.CloseInternalServerErr, "")
+		} else {
+			service.ObserveResponsesEvent(c, message)
 		}
 	})
 	// terminalOf is the event that ends the response for the client: the
@@ -599,6 +616,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					stopErr = socket.Stopped()
 				} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
+				} else if incoming.kind == websocket.TextMessage {
+					service.ObserveResponsesEvent(c, incoming.body)
 				}
 			}
 			if accepted && pendingControl != nil {

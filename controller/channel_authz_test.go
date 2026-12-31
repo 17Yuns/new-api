@@ -214,7 +214,7 @@ func TestChannelReaderResponses(t *testing.T) {
 	row := model.Channel{
 		Type: 1, Name: "routing-only", Models: "test-model", Group: "default",
 		Key: "short-key\nlong-private-credential", ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
-		Setting:       new(`{"proxy":"http://hidden-proxy","task_extend_plugin_keys":["image"],"pass_through_body_enabled":true,"system_prompt":"hidden-prompt"}`),
+		Setting:       new(`{"proxy":"http://hidden-proxy","task_extend_plugin_keys":["image"],"pass_through_body_enabled":true,"concurrency_limit":12,"system_prompt":"hidden-prompt"}`),
 		OtherSettings: `{"plugin_config":{"key":"hidden-plugin"},"upstream_model_update_last_detected_models":["pending-model"]}`,
 		ParamOverride: new(`{"k":"hidden-param"}`), HeaderOverride: new(`{"X-Key":"hidden-header"}`),
 	}
@@ -271,6 +271,7 @@ func TestChannelReaderResponses(t *testing.T) {
 			assert.Contains(t, reply, "pending-model")
 			if tc.name != "upstream" {
 				assert.Contains(t, reply, "pass_through_body_enabled")
+				assert.Contains(t, reply, "concurrency_limit")
 				assert.Contains(t, reply, "task_extend_plugin_keys")
 				assert.Contains(t, reply, `"has_param_override":true`)
 			}

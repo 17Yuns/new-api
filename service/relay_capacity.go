@@ -60,6 +60,22 @@ return 1`)
 // AcquireRelayCapacity runs after funding is resolved and before a provider
 // receives this attempt. A capacity rejection never changes funding sources.
 func AcquireRelayCapacity(c *gin.Context, info *relaycommon.RelayInfo) (func(), *types.NewAPIError) {
+	release, err := acquireRelaySlots(c, info)
+	o := observation(c)
+	if o == nil || info.IsChannelTest {
+		return release, err
+	}
+	o.beginAttempt(c, info, err)
+	if err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() {
+		defer release()
+		o.endAttempt(c, info)
+	}), nil
+}
+
+func acquireRelaySlots(c *gin.Context, info *relaycommon.RelayInfo) (func(), *types.NewAPIError) {
 	var keys []string
 	var limits []int
 	if info.UserId > 0 {

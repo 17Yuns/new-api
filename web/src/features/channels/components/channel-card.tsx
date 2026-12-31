@@ -162,6 +162,11 @@ function ChannelCardComponent({
           </div>
         </StatusBadgeTypeContext.Provider>
 
+        <div className='flex flex-wrap items-center justify-between gap-1 border-t pt-2'>
+          <span className={labelClass}>{t('Live activity')}</span>
+          {renderCell('activity')}
+        </div>
+
         {/* Groups retain their compact, full-width footer. */}
         <div className='min-w-0'>
           {groups.length > 0 ? (
